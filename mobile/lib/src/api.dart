@@ -262,12 +262,32 @@ class CostInfo {
       requestsToday = (j['requests_today'] as num?)?.toInt() ?? 0,
       dailyBudget = _num(j['daily_budget']),
       remaining = _num(j['remaining_budget']),
-      free = j['free'] as bool? ?? false;
+      free = j['free'] as bool? ?? false,
+      providers = ((j['providers'] as List?) ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(ProviderHealth.fromJson)
+          .toList();
   final String provider;
   final double totalUsd, dailyBudget, remaining;
   final int requestsToday;
   final bool free;
+  /// Circuit breaker per AI provider (providers called since the server started).
+  final List<ProviderHealth> providers;
+  List<ProviderHealth> get paused => providers.where((p) => p.breaker == 'open').toList();
   double get used => dailyBudget <= 0 ? 0 : (totalUsd / dailyBudget).clamp(0, 1).toDouble();
+}
+
+/// One AI provider's circuit breaker: "closed", "open" (paused after
+/// repeated failures; requests go to the next provider) or "half-open".
+class ProviderHealth {
+  ProviderHealth.fromJson(Map<String, dynamic> j)
+    : name = j['name'] as String? ?? '',
+      host = j['host'] as String? ?? '',
+      breaker = j['breaker'] as String? ?? 'closed',
+      failures = (j['consecutive_failures'] as num?)?.toInt() ?? 0,
+      lastError = j['last_error'] as String? ?? '';
+  final String name, host, breaker, lastError;
+  final int failures;
 }
 
 class HealthCheck {

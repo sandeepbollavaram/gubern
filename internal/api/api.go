@@ -256,6 +256,20 @@ type AICostInfo struct {
 	DailyBudget     float64 `json:"daily_budget"`
 	RemainingBudget float64 `json:"remaining_budget"`
 	Free            bool    `json:"free"`
+	// Providers is each AI provider's circuit breaker, for providers called
+	// since the server started. An "open" breaker means the provider is
+	// paused after repeated failures and requests skip to the next one.
+	Providers []AIProviderHealth `json:"providers,omitempty"`
+}
+
+// AIProviderHealth is one AI provider's circuit breaker state.
+type AIProviderHealth struct {
+	Name      string     `json:"name"`
+	Host      string     `json:"host,omitempty"`
+	Breaker   string     `json:"breaker"` // closed | open | half-open
+	Failures  int        `json:"consecutive_failures"`
+	OpenUntil *time.Time `json:"open_until,omitempty"` // set only while open
+	LastError string     `json:"last_error,omitempty"`
 }
 
 // SetAICostProvider wires the GET /api/ai/cost data source. When nil, the

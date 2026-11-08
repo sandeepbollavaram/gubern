@@ -199,6 +199,22 @@ class _SpendPanel extends StatelessWidget {
             ),
           ] else
             Text('No daily budget is set.', style: TextStyle(color: g.muted, fontSize: 13)),
+          for (final p in c.paused) ...[
+            const SizedBox(height: 10),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.pause_circle_outline, size: 18, color: g.warn),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${p.name} is paused after ${p.failures} failures in a row; requests go to the next provider for now.',
+                    style: TextStyle(color: g.warn, fontSize: 13),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );

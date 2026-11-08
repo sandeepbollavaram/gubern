@@ -28,6 +28,9 @@ import type {
   TranscriptItem,
 } from "./model";
 
+/** One AI provider's circuit breaker, from GET /api/ai/cost. */
+type WireProviderHealth = { name: string; host?: string; breaker: "closed" | "open" | "half-open"; consecutive_failures: number; open_until?: string; last_error?: string };
+
 // ---- wire types -------------------------------------------------------------
 
 interface WirePending {
@@ -377,17 +380,21 @@ class HttpClient implements GubernClient {
   summary = async (): Promise<SystemSummary> => {
     const [status, cost] = await Promise.all([
       apiJSON<{ routes: number }>("/api/status").catch(() => ({ routes: 0 })),
-      apiJSON<{ total_usd: number; daily_budget: number }>("/api/ai/cost").catch(() => ({ total_usd: 0, daily_budget: 0 })),
+      apiJSON<{ total_usd: number; daily_budget: number; providers?: WireProviderHealth[] }>("/api/ai/cost").catch(() => ({ total_usd: 0, daily_budget: 0, providers: [] as WireProviderHealth[] })),
     ]);
     const health = await apiJSON<{ checks?: { healthy: boolean }[] }>("/api/healing/status").catch(() => ({ checks: [] as { healthy: boolean }[] }));
     const failing = (health.checks ?? []).filter((c) => !c.healthy).length;
+    const paused = (cost.providers ?? [])
+      .filter((p) => p.breaker === "open")
+      .map((p) => ({ name: p.name, until: p.open_until ? Date.parse(p.open_until) : undefined, lastError: p.last_error }));
     return {
-      worst: failing > 0 ? "degraded" : "ok",
+      worst: failing > 0 || paused.length > 0 ? "degraded" : "ok",
       routes: status.routes ?? 0,
       routesFailing: failing,
       nodes: 1,
       spendToday: cost.total_usd ?? 0,
       budgetDaily: cost.daily_budget ?? 0,
+      providersPaused: paused,
       updatedAt: Date.now(),
     };
   };

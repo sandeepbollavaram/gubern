@@ -1005,10 +1005,19 @@ func runStart(ctx context.Context, pidfile string) error {
 		gw := msg.gateway
 		apiSrv.SetAICostProvider(func() api.AICostInfo {
 			c := gw.CostToday()
-			return api.AICostInfo{
+			info := api.AICostInfo{
 				Provider: c.Provider, TotalUSD: c.TotalUSD, RequestsToday: c.RequestsToday,
 				DailyBudget: c.DailyBudget, RemainingBudget: c.RemainingBudget, Free: c.Free,
 			}
+			for _, h := range gw.ProviderHealth() {
+				p := api.AIProviderHealth{Name: h.Name, Host: h.Host, Breaker: h.Breaker, Failures: h.Failures, LastError: h.LastError}
+				if !h.OpenUntil.IsZero() {
+					until := h.OpenUntil
+					p.OpenUntil = &until
+				}
+				info.Providers = append(info.Providers, p)
+			}
+			return info
 		})
 		// OpenAI-compatible /v1/* surface (upgrade 3): any OpenAI-speaking tool
 		// can use Gubern as its AI backend with provider routing + cost tracking.

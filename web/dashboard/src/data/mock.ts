@@ -578,6 +578,7 @@ export const mockClient: GubernClient = {
       nodes: 3,
       spendToday: state.spendToday,
       budgetDaily: 10,
+      providersPaused: [],
       updatedAt: now(),
     }),
   sessions: () => delay([...state.sessions].sort((a, b) => b.updatedAt - a.updatedAt)),

@@ -28,6 +28,9 @@ export interface SystemSummary {
   nodes: number;
   spendToday: number;
   budgetDaily: number;
+  /** AI providers whose circuit breaker is open: paused after repeated
+   * failures, so requests skip to the next provider until `until`. */
+  providersPaused?: { name: string; until?: number; lastError?: string }[];
   updatedAt: number;
 }
 

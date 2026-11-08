@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"regexp"
 	"sort"
@@ -131,6 +132,8 @@ func (b *providerBreakers) done(ctx context.Context, p AIProvider, err error) {
 	s.lastErr = shortErr(err)
 	if s.trial || s.failures >= providerBreakerThreshold {
 		s.openUntil = b.now().Add(providerBreakerCooldown)
+		slog.Warn("AI provider paused after repeated failures", "provider", s.name, "host", s.host,
+			"failures", s.failures, "retry_in", providerBreakerCooldown)
 	}
 	s.trial = false
 }

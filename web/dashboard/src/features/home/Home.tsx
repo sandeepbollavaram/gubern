@@ -25,7 +25,10 @@ function StatusLine() {
       ? "All systems healthy"
       : data.routesFailing > 0
         ? `${data.routesFailing} route${data.routesFailing === 1 ? "" : "s"} need${data.routesFailing === 1 ? "s" : ""} attention`
-        : "Degraded";
+        : (data.providersPaused?.length ?? 0) > 0
+          ? `${data.providersPaused![0].name} paused after repeated failures`
+          : "Degraded";
+  const paused = data.providersPaused ?? [];
   return (
     <p className="flex flex-wrap items-center justify-center gap-x-2 text-sm text-muted">
       <span
@@ -37,6 +40,14 @@ function StatusLine() {
         <Icon className="h-4 w-4" aria-hidden />
         {lead}
       </span>
+      {paused.length > 0 && data.routesFailing > 0 && (
+        <>
+          <span aria-hidden>·</span>
+          <span className="text-warning" title={paused.map((p) => p.lastError).filter(Boolean).join(" · ") || undefined}>
+            {paused.map((p) => p.name).join(", ")} paused
+          </span>
+        </>
+      )}
       <span aria-hidden>·</span>
       <Link to="/operate/routes" className="hover:text-foreground">
         {data.routes} routes
