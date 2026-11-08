@@ -52,6 +52,8 @@ type Connector struct {
 	Trust   string `json:"trust"` // "untrusted" (default) or "trusted"
 	// ToolPolicy is per tool: "ask" (default), "allow" or "deny".
 	ToolPolicy map[string]string `json:"tool_policy,omitempty"`
+	// RatePerMinute caps calls to this connector (0: 60 a minute).
+	RatePerMinute int `json:"rate_per_minute,omitempty"`
 
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
@@ -119,6 +121,9 @@ func (c *Connector) Validate() error {
 	}
 	if c.Trust == "" {
 		c.Trust = "untrusted"
+	}
+	if c.RatePerMinute < 0 || c.RatePerMinute > 10000 {
+		return bad("rate_per_minute must be between 0 and 10000")
 	}
 	if c.Trust != "untrusted" && c.Trust != "trusted" {
 		return bad("trust must be untrusted or trusted")

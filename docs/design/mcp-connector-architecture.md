@@ -92,6 +92,14 @@ waiting for an approval. That keeps the same guarantee (nothing runs
 unapproved) without an extra enable step per tool; an operator can still
 `deny` any tool.
 
+Each connector also has a **circuit breaker** and a **rate limit**
+(plan §9): five transport failures in a row (errors and timeouts, not tool
+error results) pause it for 30 s, during which calls fail at once; then one
+trial call goes out, closing the breaker on success or reopening it on
+failure. Calls are capped per minute (`rate_per_minute`, default 60). Both
+show in the connector's status (`status.guard`), on the dashboard and the
+app; opening the breaker is audited (`mcp.breaker_open`).
+
 ## 7. Untrusted content
 
 Descriptions, schemas, results and resources are data. Tool results are

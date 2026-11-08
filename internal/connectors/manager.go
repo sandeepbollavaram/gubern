@@ -82,6 +82,7 @@ type Status struct {
 	DiscoveredAt time.Time `json:"discovered_at,omitempty"`
 	Stderr       string    `json:"stderr,omitempty"` // tail of a local server's stderr
 	Sandbox      string    `json:"sandbox,omitempty"`
+	Guard        GuardStatus `json:"guard"`
 	Error        string    `json:"error,omitempty"`
 }
 
@@ -90,6 +91,7 @@ type Manager struct {
 	cfg    Config
 	mu     sync.Mutex
 	live   map[string]*liveConn
+	guards map[string]*guard // per connector, kept across reconnects
 	closed bool // server shutting down: no reconnects
 }
 
@@ -123,7 +125,7 @@ func New(cfg Config) *Manager {
 	if cfg.RetryMax <= 0 {
 		cfg.RetryMax = 5 * time.Minute
 	}
-	return &Manager{cfg: cfg, live: map[string]*liveConn{}}
+	return &Manager{cfg: cfg, live: map[string]*liveConn{}, guards: map[string]*guard{}}
 }
 
 func (m *Manager) audit(action, id string, d map[string]any) {
@@ -161,6 +163,11 @@ func (m *Manager) Connect(ctx context.Context, id string) error {
 	lc := &liveConn{conn: c, stderr: newTailBuffer(8 << 10), status: Status{State: "connecting"}}
 	m.mu.Lock()
 	m.live[id] = lc
+	if g := m.guards[id]; g != nil { // a changed rate applies from now on
+		g.mu.Lock()
+		g.perMinute = newGuard(c.RatePerMinute).perMinute
+		g.mu.Unlock()
+	}
 	m.mu.Unlock()
 
 	cctx, cancel := context.WithTimeout(ctx, m.cfg.ConnectTimeout)
@@ -529,6 +536,9 @@ func (m *Manager) Status(id string) Status {
 		return Status{State: "disabled", Tools: []Tool{}}
 	}
 	st := lc.status
+	if g := m.guards[id]; g != nil {
+		st.Guard = g.status()
+	}
 	st.Tools = append([]Tool{}, st.Tools...)
 	st.Stderr = lc.stderr.String()
 	return st
@@ -588,9 +598,18 @@ func (m *Manager) call(ctx context.Context, id string, version int, name string,
 	if stale {
 		return nil, fmt.Errorf("MCP connector %s changed since this call was proposed; ask again", id)
 	}
+	g := m.guardFor(id)
+	if err := g.allow(id); err != nil {
+		return nil, err
+	}
 	cctx, cancel := context.WithTimeout(ctx, m.cfg.CallTimeout)
 	defer cancel()
-	return session.CallTool(cctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	res, err := session.CallTool(cctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	g.done(err)
+	if err != nil && g.status().Breaker == BreakerOpen {
+		m.audit("mcp.breaker_open", id, map[string]any{"failures": g.status().Failures})
+	}
+	return res, err
 }
 
 // readResource reads a resource from a live connector.
@@ -612,9 +631,31 @@ func (m *Manager) readResource(ctx context.Context, id string, version int, uri 
 	if stale {
 		return nil, fmt.Errorf("MCP connector %s changed since this call was proposed; ask again", id)
 	}
+	g := m.guardFor(id)
+	if err := g.allow(id); err != nil {
+		return nil, err
+	}
 	cctx, cancel := context.WithTimeout(ctx, m.cfg.CallTimeout)
 	defer cancel()
-	return session.ReadResource(cctx, &mcp.ReadResourceParams{URI: uri})
+	res, err := session.ReadResource(cctx, &mcp.ReadResourceParams{URI: uri})
+	g.done(err)
+	return res, err
+}
+
+// guardFor returns the connector's breaker and rate limiter.
+func (m *Manager) guardFor(id string) *guard {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	g := m.guards[id]
+	if g == nil {
+		per := 0
+		if lc := m.live[id]; lc != nil {
+			per = lc.conn.RatePerMinute
+		}
+		g = newGuard(per)
+		m.guards[id] = g
+	}
+	return g
 }
 
 // tailBuffer keeps the last n bytes written (a server's stderr).

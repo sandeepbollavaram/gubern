@@ -550,6 +550,13 @@ Updated 2026-11-08 04:35 IST. Local commits only.
   - the mobile browser-step card is unit-tested only (connectors panel seen on the emulator; `42d5743`).
 - **Rung 3** (accessibility tree) stays deferred.
 
+**N addition: MCP circuit breaker and per-connector rate limit (plan §9).**
+- Five transport failures in a row pause a connector for 30 s, then a trial call decides.
+- Calls are capped per minute (default 60).
+- Shown in the dashboard Connectors page and the app's Operate panel.
+- **Tests:** a state-machine test and a rate test with a fake clock, plus an end-to-end test where a timing-out tool trips the breaker and the next call fails at once.
+- **Still open from plan §9:** circuit breakers for model providers. The proxy-backend breaker is part of Track P.
+
 **Next:** Track P (scale-out), or the open decisions: switching the Windows default to AppContainer, and the network default.
 
 Then Phase 5: N (MCP client and connectors).

@@ -103,7 +103,7 @@ func (b *connectorsBackend) Update(ctx context.Context, id string, in connectors
 	var disabled bool
 	c, err := b.store.Update(id, func(c *connectors.Connector) (bool, error) {
 		before := transportFields(*c)
-		c.Name, c.Description, c.Trust = in.Name, in.Description, in.Trust
+		c.Name, c.Description, c.Trust, c.RatePerMinute = in.Name, in.Description, in.Trust, in.RatePerMinute
 		c.Transport, c.Command, c.Args, c.Env, c.ReadPaths, c.Network = in.Transport, in.Command, in.Args, in.Env, in.ReadPaths, in.Network
 		c.SecretEnv, c.URL, c.Local, c.BearerSecret = in.SecretEnv, in.URL, in.Local, in.BearerSecret
 		changed := !reflect.DeepEqual(before, transportFields(*c))
