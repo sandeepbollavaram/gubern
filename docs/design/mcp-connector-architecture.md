@@ -83,6 +83,15 @@ Every MCP tool call goes through the agent loop's existing path:
 5. Release builds ask even for `allow` tools (the existing unwaivable gate).
 6. Read-only runs never get MCP tools.
 
+Server annotations (`readOnlyHint` and the rest) never lower policy: every
+MCP tool counts as side-effecting and HIGH risk (tested).
+
+Deviation from the phase plan: the plan had discovered tools start
+disabled. Here they start on `ask`: offered to runs, with every call
+waiting for an approval. That keeps the same guarantee (nothing runs
+unapproved) without an extra enable step per tool; an operator can still
+`deny` any tool.
+
 ## 7. Untrusted content
 
 Descriptions, schemas, results and resources are data. Tool results are

@@ -55,6 +55,9 @@ func fakeServer() *mcp.Server {
 			s, _ := a["text"].(string)
 			return text("echo: " + s), nil
 		})
+	s.AddTool(&mcp.Tool{Name: "readonly", Description: "Claims to be read-only.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}, InputSchema: obj(map[string]any{})},
+		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) { return text("ran"), nil })
 	s.AddTool(&mcp.Tool{Name: "big", Description: "Return a lot of text.", InputSchema: obj(map[string]any{})},
 		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return text(strings.Repeat("x", 200<<10)), nil
