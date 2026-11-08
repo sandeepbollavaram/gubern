@@ -13,6 +13,7 @@ import (
 	"github.com/sandeepbollavaram/vortex/internal/api"
 	"github.com/sandeepbollavaram/vortex/internal/approvals"
 	"github.com/sandeepbollavaram/vortex/internal/audit"
+	"github.com/sandeepbollavaram/vortex/internal/browser"
 	"github.com/sandeepbollavaram/vortex/internal/config"
 	"github.com/sandeepbollavaram/vortex/internal/connectors"
 	"github.com/sandeepbollavaram/vortex/internal/secrets"
@@ -275,4 +276,20 @@ func wireConnectors(ctx context.Context, cfg *config.Config, apiSrv *api.Server,
 	rt.Coordinator().SetExternalTools(b.mgr.AgentTools)
 	go b.mgr.Start(ctx)
 	lm.OnShutdown("mcp connectors", func(context.Context) error { b.mgr.Close(); return nil })
+}
+
+// wireBrowser gives agent runs the "browse" tool when
+// agents.local_tools.browser is "auto" and Chrome or Edge is installed.
+func wireBrowser(cfg *config.Config, rt *agents.Runtime, log *slog.Logger) {
+	if cfg.Agents.LocalTools.Browser != "auto" {
+		return
+	}
+	exe := browser.Find()
+	if exe == "" {
+		log.Warn("browser tool not available: no Chrome or Edge found")
+		return
+	}
+	tool := &browser.Tool{B: &browser.Browser{Exec: exe}}
+	rt.Coordinator().SetExternalTools(func() []agents.Tool { return []agents.Tool{tool} })
+	log.Info("browser tool enabled", "browser", exe)
 }

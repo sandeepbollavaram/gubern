@@ -174,6 +174,10 @@ package vortex
 		trusted_root: string & !=""
 	}
 	sandbox: #Sandbox
+	// browser gives /agent runs a "browse" tool (Phase 5, O): a fresh
+	// headless Chrome or Edge per visit behind a filtering proxy, each visit
+	// approved. "auto" uses an installed browser; "off" (default) doesn't.
+	browser: *"off" | "auto"
 }
 
 // #Sandbox runs run_terminal commands inside an operating-system boundary

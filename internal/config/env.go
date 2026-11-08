@@ -84,4 +84,5 @@ func applyEnvOverrides(cfg *Config, env map[string]string) {
 	str("AGENTS_LOCAL_TOOLS_SANDBOX_MODE", &cfg.Agents.LocalTools.Sandbox.Mode)
 	str("AGENTS_LOCAL_TOOLS_SANDBOX_NETWORK", &cfg.Agents.LocalTools.Sandbox.Network)
 	str("AGENTS_LOCAL_TOOLS_SANDBOX_WINDOWS", &cfg.Agents.LocalTools.Sandbox.Windows)
+	str("AGENTS_LOCAL_TOOLS_BROWSER", &cfg.Agents.LocalTools.Browser)
 }

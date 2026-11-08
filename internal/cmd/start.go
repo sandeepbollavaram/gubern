@@ -1121,6 +1121,7 @@ func runStart(ctx context.Context, pidfile string) error {
 			localFS.Sandbox != nil && localFS.SandboxInfo.Network != "not enforced")
 		wireChannelApprovals(approvalSvc, agentRuntime, &msg, log)
 		wireConnectors(ctx, cfg, apiSrv, agentRuntime, approvalSvc, auditLog, localFS, mgr, log)
+		wireBrowser(cfg, agentRuntime, log)
 		adapter := &agentRuntimeAdapter{rt: agentRuntime}
 		apiSrv.SetAgentRuntime(adapter)
 		mgr.OnShutdown("agents", func(c context.Context) error { return agentRuntime.Stop(c) })

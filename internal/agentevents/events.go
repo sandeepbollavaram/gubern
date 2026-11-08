@@ -45,7 +45,14 @@ const (
 	// CheckpointCreated: the workspace was snapshotted (Phase 4). Label is
 	// what changed it, Status the step number, Text the commit.
 	CheckpointCreated Type = "checkpoint_created"
+	// BrowserStep: an agent visited a page (Phase 5, O). Label is the final
+	// URL, Text the title, Image a JPEG screenshot data URL, Output what was
+	// blocked.
+	BrowserStep Type = "browser_step"
 )
+
+// MaxImage caps an event's screenshot; a larger one is dropped.
+const MaxImage = 300 << 10
 
 // MaxOutput caps a tool_end output excerpt so one event stays small; the full
 // output remains in the text stream and the session history.
@@ -88,6 +95,9 @@ type Event struct {
 	DecidedBy  string   `json:"decided_by,omitempty"`
 	Text       string   `json:"text,omitempty"`
 	SkillHash  string   `json:"skill_hash,omitempty"`
+	// Image is a screenshot data URL (browser_step). Not redacted: it is a
+	// picture of a page the agent was approved to open.
+	Image string `json:"image,omitempty"`
 	At         int64    `json:"at"` // unix milliseconds
 }
 
@@ -122,6 +132,9 @@ func Emit(ctx context.Context, ev Event) {
 		ev.At = time.Now().UnixMilli()
 	}
 	ev.Output = Truncate(ev.Output, MaxOutput)
+	if len(ev.Image) > MaxImage {
+		ev.Image = ""
+	}
 	sink(ev)
 }
 

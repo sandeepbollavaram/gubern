@@ -168,6 +168,7 @@ type LocalTools struct {
 	TrustedRoot string  `json:"trusted_root"`
 	AutoMode    bool    `json:"auto_mode"`
 	Sandbox     Sandbox `json:"sandbox"`
+	Browser     string  `json:"browser"`
 }
 
 // Sandbox mirrors #Sandbox — the OS boundary for run_terminal commands.

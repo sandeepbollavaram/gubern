@@ -235,7 +235,7 @@ type Coordinator struct {
 
 	mu            sync.Mutex
 	netDefault    string // sandbox default network ("on"/"off"); see run_network.go
-	externalTools func() []Tool // MCP connector tools; see external_tools.go
+	externalTools []func() []Tool // MCP connectors, the browser; see external_tools.go
 	netEnforced   bool   // whether this server's sandbox enforces it
 	checkpoints   RunCheckpointStore // nil: /agent runs are not checkpointed
 	// Per-run workspaces (see workspace_tools.go).
