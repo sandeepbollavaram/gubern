@@ -383,11 +383,14 @@ class ConnectorInfo {
       enabled = j['enabled'] as bool? ?? false,
       state = (j['status'] as Map<String, dynamic>?)?['state'] as String? ?? 'disabled',
       error = (j['status'] as Map<String, dynamic>?)?['error'] as String? ?? '',
+      breaker = ((j['status'] as Map<String, dynamic>?)?['guard'] as Map<String, dynamic>?)?['breaker'] as String? ?? 'closed',
       tools = [
         for (final t in ((j['status'] as Map<String, dynamic>?)?['tools'] as List? ?? const []))
           if ((t as Map<String, dynamic>)['available'] == true && t['policy'] != 'deny') '${t['full_name']}',
       ];
   final String id, name, transport, state, error;
+  /// Circuit breaker: "closed", "open" (paused after failures) or "half-open".
+  final String breaker;
   final bool enabled;
   /// Tools offered to agents.
   final List<String> tools;

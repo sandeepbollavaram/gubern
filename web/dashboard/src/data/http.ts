@@ -110,6 +110,7 @@ interface WireConnector {
     error?: string;
     stderr?: string;
     tools: { name: string; full_name: string; title?: string; description: string; policy: ToolPolicy; available: boolean; problem?: string }[] | null;
+    guard?: { breaker: "closed" | "open" | "half-open"; open_until?: string; consecutive_failures: number; per_minute: number; calls_last_minute: number };
   };
 }
 
@@ -142,6 +143,13 @@ function connectorFromWire(w: WireConnector): Connector {
       sandbox: w.status.sandbox,
       error: w.status.error,
       stderr: w.status.stderr,
+      guard: w.status.guard && {
+        breaker: w.status.guard.breaker,
+        openUntil: w.status.guard.open_until && !w.status.guard.open_until.startsWith("0001") ? w.status.guard.open_until : undefined,
+        failures: w.status.guard.consecutive_failures,
+        perMinute: w.status.guard.per_minute,
+        lastMinute: w.status.guard.calls_last_minute,
+      },
       tools: (w.status.tools ?? []).map((t) => ({
         name: t.name,
         fullName: t.full_name,

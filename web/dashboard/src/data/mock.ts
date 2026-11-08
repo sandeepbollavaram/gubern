@@ -514,6 +514,7 @@ const mockConnectors: Connector[] = [
       serverVersion: "2.4.0",
       protocol: "2026-07-28",
       sandbox: "remote",
+      guard: { breaker: "open", openUntil: new Date(t0 + 30_000).toISOString(), failures: 5, perMinute: 60, lastMinute: 12 },
       tools: [
         { name: "list_issues", fullName: "mcp__github__list_issues", description: "List open issues in a repository.", policy: "allow", available: true },
         { name: "create_issue", fullName: "mcp__github__create_issue", description: "Open a new issue.", policy: "ask", available: true },

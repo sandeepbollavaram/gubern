@@ -19,7 +19,16 @@ void main() {
       },
     });
     expect(c.state, 'connected');
+    expect(c.breaker, 'closed');
     expect(c.tools, ['mcp__github__list_issues', 'mcp__github__create_issue']);
+  });
+
+  test('an open breaker is read', () {
+    final c = ConnectorInfo.fromJson({
+      'id': 'x', 'name': 'X', 'transport': 'http', 'enabled': true,
+      'status': {'state': 'connected', 'guard': {'breaker': 'open', 'consecutive_failures': 5}},
+    });
+    expect(c.breaker, 'open');
   });
 
   test('a connector without status reads as disabled', () {

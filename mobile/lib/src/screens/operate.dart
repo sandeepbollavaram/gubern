@@ -456,12 +456,14 @@ class _ConnectorsPanel extends StatelessWidget {
                       children: [
                         Text(c.name, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500)),
                         Text(
-                          c.state == 'error' && c.error.isNotEmpty
+                          c.breaker == 'open'
+                              ? 'Paused after repeated failures; calls fail at once for now'
+                              : c.state == 'error' && c.error.isNotEmpty
                               ? c.error
                               : '${c.transport == 'stdio' ? 'Local program' : 'Remote'} · ${c.tools.length} tool${c.tools.length == 1 ? '' : 's'} offered',
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: c.state == 'error' ? g.critical : g.muted, fontSize: 12.5),
+                          style: TextStyle(color: c.breaker == 'open' ? g.warn : (c.state == 'error' ? g.critical : g.muted), fontSize: 12.5),
                         ),
                       ],
                     ),

@@ -186,6 +186,25 @@ function ConnectorCard({ c, canManage }: { c: Connector; canManage: boolean }) {
               <span className="break-words">{st.error || c.lastError}</span>
             </p>
           )}
+          {st.guard && st.guard.breaker !== "closed" && (
+            <p className="mt-1 flex items-start gap-1.5 text-[12.5px] text-warning">
+              <AlertTriangle
+                className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                aria-hidden
+              />
+              <span>
+                {st.guard.breaker === "open"
+                  ? `Paused after ${st.guard.failures} failures in a row; calls fail at once until ${st.guard.openUntil ? new Date(st.guard.openUntil).toLocaleTimeString() : "the pause ends"}.`
+                  : "Recovering: the next call is a trial."}
+              </span>
+            </p>
+          )}
+          {st.guard && st.state === "connected" && (
+            <p className="mt-1 text-[12px] text-muted">
+              {st.guard.lastMinute} of {st.guard.perMinute} calls used this
+              minute
+            </p>
+          )}
           {missing.length > 0 && (
             <p className="mt-1 text-[12.5px] text-warning">
               Credential not set: {missing.join(", ")}

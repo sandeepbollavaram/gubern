@@ -158,6 +158,8 @@ export interface Connector extends ConnectorInput {
     error?: string;
     stderr?: string;
     tools: ConnectorTool[];
+    /** Circuit breaker and rate limit (plan §9). */
+    guard?: { breaker: "closed" | "open" | "half-open"; openUntil?: string; failures: number; perMinute: number; lastMinute: number };
   };
 }
 
