@@ -77,6 +77,7 @@ export interface WireEvent {
   decided_by?: string;
   text?: string;
   skill_hash?: string;
+  image?: string;
   at?: number;
 }
 
@@ -692,6 +693,18 @@ class HttpClient implements GubernClient {
           items[i] = { ...it, steps };
           break;
         }
+        break;
+      }
+      case "browser_step": {
+        items.push({
+          kind: "browser",
+          id: this.localId("br"),
+          url: ev.label ?? "",
+          title: ev.text ?? "",
+          image: ev.image?.startsWith("data:image/jpeg;base64,") ? ev.image : undefined,
+          status: ev.status ?? "ok",
+          note: ev.output,
+        });
         break;
       }
       case "checkpoint_created": {

@@ -210,6 +210,8 @@ export type TranscriptItem =
   | { kind: "skill"; id: string; name: string; hash: string }
   /** A run changed files in a git workspace; its checkpoints can be shown and undone. */
   | { kind: "changes"; id: string; runId: string }
+  /** The agent opened a page in its browser (Phase 5); image is a JPEG data URL. */
+  | { kind: "browser"; id: string; url: string; title: string; image?: string; status: string; note?: string }
   /** The server stopped during this run; it can be resumed from its checkpoint. */
   | { kind: "interrupted"; id: string; runId: string }
   | { kind: "status"; id: string; text: string; tone: "ai" | "warning" | "danger" }

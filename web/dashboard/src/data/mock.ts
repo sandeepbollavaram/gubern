@@ -215,6 +215,14 @@ state.transcripts["s-tls"] = [
   { kind: "user", id: "c3", text: "Now renew the wildcard certificate too.", at: t0 - 26 * 60 * MIN + 10 * MIN },
   { kind: "interrupted", id: "c4", runId: "r-demo-interrupted" },
   { kind: "changes", id: "c5", runId: "r-demo-changes" },
+  {
+    kind: "browser",
+    id: "c6",
+    url: "https://example.com/",
+    title: "Example Domain",
+    status: "ok",
+    note: "hosts: example.com; blocked requests: 0",
+  },
 ];
 
 state.transcripts["s-deps"] = [

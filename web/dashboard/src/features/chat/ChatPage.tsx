@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowDown, BookOpen, ChevronDown, ChevronRight, GitCommitHorizontal, PauseCircle, Undo2, Download, ListChecks, Pencil, Pin, Trash2 } from "lucide-react";
+import { ArrowDown, BookOpen, Globe, ChevronDown, ChevronRight, GitCommitHorizontal, PauseCircle, Undo2, Download, ListChecks, Pencil, Pin, Trash2 } from "lucide-react";
 import { client, useCan, useIsRunning, usePlan, useQuestions, useSessions, useTranscript } from "../../data/client";
 import type { TranscriptItem, ViewMode } from "../../data/model";
 import { useUIStore } from "../../store";
@@ -12,6 +12,27 @@ import { ApprovalCard } from "./ApprovalCard";
 import { Composer } from "./Composer";
 import { QuestionTray } from "./QuestionTray";
 import { ToolGroup } from "./ToolGroup";
+
+function BrowserCard({ item }: { item: Extract<TranscriptItem, { kind: "browser" }> }) {
+  return (
+    <div className="overflow-hidden rounded-xl border border-border bg-surface text-[13px]">
+      <div className="flex items-center gap-2 border-b border-border px-4 py-2.5">
+        <Globe className="h-4 w-4 text-muted" aria-hidden />
+        <span className="min-w-0 flex-1 truncate">
+          <span className="font-medium">{item.title || "Page"}</span>
+          <span className="ml-2 font-mono text-[12px] text-muted">{item.url}</span>
+        </span>
+        <span className={cx("text-[12px]", item.status === "ok" ? "text-muted" : "text-danger")}>
+          {item.status === "ok" ? "Opened in the agent's browser" : "Couldn't open"}
+        </span>
+      </div>
+      {item.image && (
+        <img src={item.image} alt={`Screenshot of ${item.title || item.url}`} className="block max-h-96 w-full bg-background object-contain object-top" />
+      )}
+      {item.note && <p className="border-t border-border px-4 py-2 text-[12px] text-muted">{item.note}</p>}
+    </div>
+  );
+}
 
 function ChangesCard({ runId }: { runId: string }) {
   const { data: cps } = useQuery({ queryKey: ["gubern", "changes", runId], queryFn: () => client.runChanges(runId) });
@@ -157,6 +178,8 @@ function Item({
       return <ToolGroup tool={item.tool} steps={item.steps} viewMode={viewMode} />;
     case "changes":
       return <ChangesCard runId={item.runId} />;
+    case "browser":
+      return <BrowserCard item={item} />;
     case "interrupted":
       return <InterruptedCard sessionId={sessionId} runId={item.runId} />;
     case "skill":

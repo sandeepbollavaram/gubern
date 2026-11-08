@@ -332,6 +332,25 @@ workspace check, the scrubbed environment and the process-tree kill apply
 with or without a sandbox. `GUBERN_AGENTS_LOCAL_TOOLS_SANDBOX_MODE` and
 `GUBERN_AGENTS_LOCAL_TOOLS_SANDBOX_NETWORK` override the mode and network.
 
+### Web: `web_fetch` and `browse` (Phase 5, O)
+
+- `web_fetch` (always available) fetches a page as text. It asks for approval
+  (MEDIUM), refuses when the run's network is off, goes through the SSRF-safe
+  dialer (no private, loopback or metadata addresses; redirects re-checked),
+  reads at most 2 MiB of text-like content and labels the result as
+  third-party data. It can be denied in `agents.policy`.
+- `browse` (opt-in: `agents.local_tools.browser: "auto"`, or
+  `GUBERN_AGENTS_LOCAL_TOOLS_BROWSER=auto`) opens a page in a fresh headless
+  Chrome or Edge (already installed; chromedp, no Node). Each visit gets a
+  throwaway profile, downloads are denied, and every request goes through a
+  proxy in the server that dials only checked, pinned addresses. The
+  browser's own background traffic (updates, sign-in) is refused. It asks for
+  approval (MEDIUM), refuses with network off, returns the visible text
+  labelled as third-party data, and records a `browser_step` event with a
+  screenshot, shown in the chat. Known limit: one background request to
+  `www.google.com` can slip in after the page opens. The browser process is
+  Chrome's own sandbox, not Gubern's command sandbox.
+
 ### Per-tool policy
 
 `agents.policy` turns tools off or makes them always ask, for chat commands,

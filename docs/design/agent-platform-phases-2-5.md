@@ -531,6 +531,25 @@ Updated 2026-11-08 04:35 IST. Local commits only.
 
 **MCP reconnect:** done (`d0cff2e`). A dropped connector reconnects with back-off; `go test -race` passes on Linux.
 
-**Next: O (browser), which needs decision D5 (Node/Playwright as an optional dependency).** Switching the Windows default to AppContainer also waits on a decision (§17 of the AppContainer doc).
+**O: browser ladder, rungs 1–2. Done.** D5 was decided: Go-only, with chromedp.
+- **Rung 1, `web_fetch`** (`c5f03a3`): hardened fetch, approval-gated; blocked when network is off.
+- **Rung 2, `browse`** (`919c93d`, `d21d0b8`): opt-in.
+  - A fresh profile per visit, downloads denied.
+  - All traffic goes through a pinned-dial proxy that refuses internal addresses, plus the browser's own background traffic.
+  - Each visit is a `browser_step` event with a screenshot, shown in the dashboard chat.
+- **Tested with the real Chrome:**
+  - internal subrequests blocked and internal targets refused;
+  - downloads denied and the profile removed;
+  - no phoning home for `about:blank`;
+  - removing the proxy fails the tests.
+- **Live on the real server:** the visit asked a MEDIUM approval and recorded a screenshot.
+- **Gaps:**
+  - one background `www.google.com` request can slip in after the page opens;
+  - the browser runs under Chrome's sandbox, not Gubern's;
+  - no click/type actions yet;
+  - no mobile view of browser steps.
+- **Rung 3** (accessibility tree) stays deferred.
+
+**Next:** Track P (scale-out), or the open decisions: switching the Windows default to AppContainer, and the network default.
 
 Then Phase 5: N (MCP client and connectors).
