@@ -300,9 +300,11 @@ for production fleets.
 
 ## Multi-node & containment (honest boundaries)
 
-Gubern is **production-ready for single-node** deployments. Cluster gossip/raft
-exist for discovery experiments, but keys, audit, and quota state remain
-node-local — do not treat multi-node as HA yet. Agent tools use allow-lists,
+Gubern is **production-ready for single-node** deployments. In a cluster,
+Raft keeps its log, term, vote and snapshots on disk (`<cache>/gubern/raft/
+<cluster>`, or `GUBERN_RAFT_DIR`), so a restarted node rejoins with its
+history. Keys, audit, approvals and quota state are still node-local — do not
+treat multi-node as HA yet (Track P). Agent tools use allow-lists,
 approval gates and environment scrubbing everywhere. On Linux, commands also
 run in a bubblewrap sandbox (namespaces, read-only system, private home); on
 Windows a Job Object contains processes and memory but not files or network

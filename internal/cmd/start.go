@@ -1582,13 +1582,22 @@ func buildCluster(ctx context.Context, cfg *config.Config, log *slog.Logger) (*c
 		return nil, err
 	}
 
+	// Raft keeps its log, term, vote and snapshots on disk so a restarted node
+	// rejoins with its history. GUBERN_RAFT_DIR overrides the location (for
+	// several nodes on one machine).
+	raftDir := os.Getenv("GUBERN_RAFT_DIR")
+	if raftDir == "" {
+		raftDir = filepath.Join(userdir.App(userdir.Cache()), "raft", cfg.Cluster.Name)
+	}
+
 	mgr, err := cluster.NewManager(cluster.Config{
-		Node:       node,
-		RaftPort:   cfg.Cluster.RaftPort,
-		GossipPort: cfg.Cluster.GossipPort,
-		Bootstrap:  bootstrap,
-		Peers:      peersExcludingSelf(cfg.Cluster.Nodes, bindAddr),
-		Logger:     log,
+		Node:        node,
+		RaftPort:    cfg.Cluster.RaftPort,
+		RaftDataDir: raftDir,
+		GossipPort:  cfg.Cluster.GossipPort,
+		Bootstrap:   bootstrap,
+		Peers:       peersExcludingSelf(cfg.Cluster.Nodes, bindAddr),
+		Logger:      log,
 	})
 	if err != nil {
 		return nil, err
@@ -1599,6 +1608,7 @@ func buildCluster(ctx context.Context, cfg *config.Config, log *slog.Logger) (*c
 	}
 	log.Info("cluster started",
 		"node_id", node.NodeID,
+		"raft_dir", raftDir,
 		"peers", len(cfg.Cluster.Nodes),
 		"leader", mgr.IsLeader(),
 	)
