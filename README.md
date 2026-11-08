@@ -57,9 +57,12 @@ it stores its own state, and nothing phones home.
 |---|---|
 | 🤖 **AI Agent** | Claude, DeepSeek, OpenAI, Gemini, Groq, AWS Bedrock, Azure OpenAI, OpenRouter, Ollama |
 | 🌐 **Reverse Proxy** | HTTP/HTTPS/TCP/UDP/QUIC with load balancing and health checks |
-| 🔒 **Access Control** | mTLS, API keys with roles, OPA policy engine, edge rate limiting |
+| 🔒 **Access Control** | mTLS, API keys bound to people and services with enforced roles, OPA policy engine, edge rate limiting |
 | ✋ **Approval Gate** | Agent shell commands wait for your approval; release builds can't turn it off |
-| 📱 **Telegram Control** | Drive the agent, approve its commands, and get alerts from your phone |
+| 📱 **Phone Approvals** | An Android app (`mobile/`) and Telegram: drive the agent, approve its commands, get alerts |
+| 🧱 **Command Sandbox** | Agent commands run fenced in (bubblewrap on Linux, Job Objects on Windows), network on or off |
+| 🔌 **MCP Connectors** | Plug in MCP servers; every tool call asks first unless you allow it, with a circuit breaker and rate limit per connector |
+| 🧭 **Browser Tool** | The agent can open web pages in a fresh, locked-down Chrome profile, after your approval |
 | 🏗️ **App Builds** | Gubern Forge builds apps (and Android APKs, with the Flutter SDK installed) from a prompt |
 | 🔍 **Research Agent** | Web search + summarize into reports (SSRF-hardened) |
 | 🖥️ **DevOps Agent** | SSH, Docker, Nginx management on your servers |
@@ -97,22 +100,25 @@ these before you deploy it:
 
 - **Single node.** Clustering code exists, but state is node-local; there is
   no high-availability setup yet.
-- **No container sandbox for agent tools.** Containment is the approval gate,
-  a command allow-list, Auto Mode limits inside a trusted workspace, and a
-  scrubbed environment for child processes. Don't point the agent at
-  untrusted input unattended.
-- **API key roles below admin aren't enforced yet.** Only admin-only routes
-  check a role; any valid key can use the other routes. Issue keys only to
-  people you'd trust with the agent.
+- **The command sandbox is strongest on Linux.** On Linux, bubblewrap runs
+  each agent command where only the workspace is writable, the home folder
+  and server state are hidden, and the network can be switched off. On
+  Windows, a Job Object caps processes and memory and kills the whole tree
+  with the command, but files and network are not fenced unless you opt in
+  to AppContainer (`agents.local_tools.sandbox.windows: "appcontainer"`).
+  macOS has no sandbox adapter yet. Approval stays the primary control
+  everywhere; don't point the agent at untrusted input unattended.
 - **Forge builds run generated code without a per-command prompt.** When you
-  ask Forge for an app, it compiles the generated project (`go build`, or
-  `flutter build apk`, which runs the generated Gradle scripts) in a temporary
-  directory with secrets removed from the environment, but not in a sandbox.
-- **WhatsApp and Slack are webhook adapters**, not full channels; Telegram is
-  the primary phone interface.
+  ask Forge for an app, it compiles the generated project in a temporary
+  directory with secrets removed from the environment, inside the command
+  sandbox. Flutter builds on Linux are the exception: Flutter writes into its
+  own SDK folder, so they run unsandboxed (and say so).
+- **WhatsApp and Slack are webhook adapters**, not full channels; the Android
+  app and Telegram are the phone interfaces. The app has an iOS project but
+  has only been built and tested on Android.
 
 The self-assessment audit, with every open finding, is in
-[GUBERN_PRODUCTION_AUDIT.md](GUBERN_PRODUCTION_AUDIT.md).
+[VORTEX_PRODUCTION_AUDIT.md](VORTEX_PRODUCTION_AUDIT.md) (written before the rename).
 
 ---
 

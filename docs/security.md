@@ -245,8 +245,9 @@ commands.
   project code; `flutter build apk` runs the project's Gradle scripts, which
   the AI wrote. Builds run in a temporary directory with the same scrubbed
   environment as agent tools plus toolchain settings (Go/Gradle/Android/Java/
-  Flutter paths and proxies), with no provider keys, tokens or master key. They
-  are not sandboxed.
+  Flutter paths and proxies), with no provider keys, tokens or master key.
+  They run in the command sandbox above, except Flutter builds on Linux, which
+  stay unsandboxed because Flutter writes into its own SDK folder.
 - DevOps package names, domains and upstreams are validated before they are
   shown for approval or sent to a host (no shell or nginx injection, no path
   traversal).
@@ -302,8 +303,10 @@ for production fleets.
 Gubern is **production-ready for single-node** deployments. Cluster gossip/raft
 exist for discovery experiments, but keys, audit, and quota state remain
 node-local — do not treat multi-node as HA yet. Agent tools use allow-lists,
-approval gates, and environment scrubbing; they are **not** container- or
-namespace-isolated.
+approval gates and environment scrubbing everywhere. On Linux, commands also
+run in a bubblewrap sandbox (namespaces, read-only system, private home); on
+Windows a Job Object contains processes and memory but not files or network
+unless AppContainer is enabled; macOS has no sandbox adapter yet.
 
 ## Reporting vulnerabilities
 
