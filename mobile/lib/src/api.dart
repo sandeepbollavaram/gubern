@@ -374,6 +374,25 @@ class SandboxInfo {
   String get short => switch (level) { 'isolated' => 'Isolated', 'contained' => 'Contained', _ => 'Not sandboxed' };
 }
 
+/// An MCP connector, read-only on the phone (Phase 5).
+class ConnectorInfo {
+  ConnectorInfo.fromJson(Map<String, dynamic> j)
+    : id = j['id'] as String? ?? '',
+      name = j['name'] as String? ?? '',
+      transport = j['transport'] as String? ?? '',
+      enabled = j['enabled'] as bool? ?? false,
+      state = (j['status'] as Map<String, dynamic>?)?['state'] as String? ?? 'disabled',
+      error = (j['status'] as Map<String, dynamic>?)?['error'] as String? ?? '',
+      tools = [
+        for (final t in ((j['status'] as Map<String, dynamic>?)?['tools'] as List? ?? const []))
+          if ((t as Map<String, dynamic>)['available'] == true && t['policy'] != 'deny') '${t['full_name']}',
+      ];
+  final String id, name, transport, state, error;
+  final bool enabled;
+  /// Tools offered to agents.
+  final List<String> tools;
+}
+
 /// One git checkpoint of a run (Phase 4).
 class RunCheckpoint {
   RunCheckpoint.fromJson(Map<String, dynamic> j)
@@ -415,6 +434,8 @@ class RunEvent {
   String get decidedBy => j['decided_by'] as String? ?? '';
   String get decidedVia => j['decided_via'] as String? ?? '';
   String get skillHash => j['skill_hash'] as String? ?? '';
+  /// browser_step: a JPEG screenshot as a data URL.
+  String get image => j['image'] as String? ?? '';
   DateTime get at => _time(j['at']);
 
   /// The pending approval carried by approval_required / approval_decided.
@@ -509,6 +530,11 @@ extension GubernReads on GubernApi {
   Future<List<WorkspaceInfo>> workspaces() async {
     final b = await _get('/api/workspaces');
     return [for (final w in (b['workspaces'] as List? ?? const [])) WorkspaceInfo.fromJson(w as Map<String, dynamic>)];
+  }
+
+  Future<List<ConnectorInfo>> connectors() async {
+    final b = await _get('/api/mcp/connectors');
+    return [for (final c in (b['connectors'] as List? ?? const [])) ConnectorInfo.fromJson(c as Map<String, dynamic>)];
   }
 
   /// The sandbox commands run in, or null when the server doesn't say.

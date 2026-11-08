@@ -25,6 +25,7 @@ class _OperateTabState extends State<OperateTab> {
   List<AgentInfo>? _agents;
   List<SkillInfo>? _skills;
   SandboxInfo? _sandbox;
+  List<ConnectorInfo>? _connectors;
   bool _loaded = false;
 
   @override
@@ -44,6 +45,7 @@ class _OperateTabState extends State<OperateTab> {
       opt(api.agents()),
       opt(api.skills()),
       opt(api.sandbox()),
+      opt(api.connectors()),
     ]);
     if (!mounted) return;
     setState(() {
@@ -54,6 +56,7 @@ class _OperateTabState extends State<OperateTab> {
       _agents = r[4] as List<AgentInfo>?;
       _skills = r[5] as List<SkillInfo>?;
       _sandbox = r[6] as SandboxInfo?;
+      _connectors = r[7] as List<ConnectorInfo>?;
       _loaded = true;
     });
   }
@@ -110,6 +113,7 @@ class _OperateTabState extends State<OperateTab> {
                         stag(_RunsPanel(runs: _runs, onCancel: _cancel, onOpen: (r) => widget.scope.openChat(context, sessionId: r.sessionId))),
                         if (_agents != null && _agents!.isNotEmpty) stag(_AgentsPanel(agents: _agents!)),
                         if (_sandbox != null) stag(_SandboxPanel(info: _sandbox!)),
+                        if (_connectors != null && _connectors!.isNotEmpty) stag(_ConnectorsPanel(connectors: _connectors!)),
                         if (_skills != null) stag(_SkillsPanel(skills: _skills!)),
                         if (s != null) stag(_ServerPanel(status: s)),
                       ],
@@ -405,6 +409,70 @@ class _AgentsPanel extends StatelessWidget {
                 ],
               ),
             ),
+        ],
+      ),
+    );
+  }
+}
+
+/// MCP connectors, read-only: managed from the dashboard; their tool calls
+/// arrive here as ordinary approvals.
+class _ConnectorsPanel extends StatelessWidget {
+  const _ConnectorsPanel({required this.connectors});
+  final List<ConnectorInfo> connectors;
+
+  @override
+  Widget build(BuildContext context) {
+    final g = context.g;
+    final up = connectors.where((c) => c.state == 'connected').length;
+    return Section(
+      title: 'Connectors',
+      icon: Icons.extension_outlined,
+      trailing: Text('$up of ${connectors.length} connected', style: TextStyle(color: g.muted, fontSize: 12)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final c in connectors)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 7),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 5),
+                    child: Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: switch (c.state) { 'connected' => g.ok, 'error' => g.critical, 'connecting' => g.warn, _ => g.muted },
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(c.name, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500)),
+                        Text(
+                          c.state == 'error' && c.error.isNotEmpty
+                              ? c.error
+                              : '${c.transport == 'stdio' ? 'Local program' : 'Remote'} · ${c.tools.length} tool${c.tools.length == 1 ? '' : 's'} offered',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: c.state == 'error' ? g.critical : g.muted, fontSize: 12.5),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Pill(label: c.enabled ? 'On' : 'Off', color: c.enabled ? g.ok : g.muted),
+                ],
+              ),
+            ),
+          const SizedBox(height: 4),
+          Text('Connectors are added and turned on from the dashboard. Their tool calls arrive here as approvals.',
+              style: TextStyle(color: g.muted, fontSize: 12)),
         ],
       ),
     );

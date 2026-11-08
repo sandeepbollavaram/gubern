@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -54,6 +55,14 @@ class ApprovalItem extends Item {
 class SkillItem extends Item {
   SkillItem(super.key, this.name, this.hash);
   final String name, hash;
+}
+
+/// A page the agent opened in its browser (Phase 5).
+class BrowserItem extends Item {
+  BrowserItem(super.key, this.url, this.title, this.image, this.ok);
+  final String url, title;
+  final Uint8List? image;
+  final bool ok;
 }
 
 class ChangesItem extends Item {
@@ -275,6 +284,15 @@ class ChatController extends ChangeNotifier {
         }
       case 'skill_activated':
         if (ev.label.isNotEmpty) items.add(SkillItem(_k('sk'), ev.label, ev.skillHash));
+      case 'browser_step':
+        Uint8List? img;
+        const prefix = 'data:image/jpeg;base64,';
+        if (ev.image.startsWith(prefix)) {
+          try {
+            img = base64Decode(ev.image.substring(prefix.length));
+          } catch (_) {}
+        }
+        items.add(BrowserItem(_k('br'), ev.label, ev.text, img, ev.status == 'ok'));
       case 'run_finished':
         _finish(ev.status);
         return;
@@ -515,6 +533,7 @@ class _ChatScreenState extends State<ChatScreen> {
                             ToolsItem() => _ToolsGroup(it, live: _c.running),
                             ApprovalItem() => _InlineApproval(it, onReview: () => _review(it)),
                             SkillItem() => _SkillChip(it),
+                            BrowserItem() => _BrowserCard(it),
                             ChangesItem() => _ChangesCard(api: widget.api, runId: it.runId),
                             StatusItem() => _StatusLine(it),
                           },
@@ -1094,6 +1113,53 @@ class _ChangesCardState extends State<_ChangesCard> {
               if (_open == c.step) Padding(padding: const EdgeInsets.fromLTRB(8, 0, 8, 8), child: CodeBlock(_diff, maxLines: 18)),
             ],
             const SizedBox(height: 4),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _BrowserCard extends StatelessWidget {
+  const _BrowserCard(this.it);
+  final BrowserItem it;
+  @override
+  Widget build(BuildContext context) {
+    final g = context.g;
+    return Padding(
+      padding: const EdgeInsets.only(left: 36),
+      child: Container(
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(color: g.surface, borderRadius: BorderRadius.circular(10), border: Border.all(color: g.border)),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+              child: Row(
+                children: [
+                  Icon(Icons.public_rounded, size: 16, color: g.muted),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(it.title.isEmpty ? 'Page' : it.title, maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500)),
+                        Text(it.url, maxLines: 1, overflow: TextOverflow.ellipsis, style: mono(context, size: 11.5, color: g.muted)),
+                      ],
+                    ),
+                  ),
+                  if (!it.ok) Text("Couldn't open", style: TextStyle(fontSize: 12, color: g.critical)),
+                ],
+              ),
+            ),
+            if (it.image != null)
+              Semantics(
+                image: true,
+                label: 'Screenshot of ${it.title.isEmpty ? it.url : it.title}',
+                child: Image.memory(it.image!, fit: BoxFit.cover, alignment: Alignment.topCenter, height: 220, gaplessPlayback: true),
+              ),
           ],
         ),
       ),
