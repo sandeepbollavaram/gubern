@@ -116,7 +116,12 @@ func (g *AIGateway) EachProvider() []ProviderTools {
 	return out
 }
 
+// chatToolsProvider makes one tool-calling request to p under its breaker.
 func (g *AIGateway) chatToolsProvider(ctx context.Context, p AIProvider, system string, msgs []ChatMessage, tools []ToolDef) (ToolChatResult, error) {
+	return guardedCall(g, ctx, p, func() (ToolChatResult, error) { return g.chatToolsDirect(ctx, p, system, msgs, tools) })
+}
+
+func (g *AIGateway) chatToolsDirect(ctx context.Context, p AIProvider, system string, msgs []ChatMessage, tools []ToolDef) (ToolChatResult, error) {
 	model := g.modelOf(p)
 	var res ToolChatResult
 	var err error

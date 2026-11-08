@@ -113,6 +113,8 @@ type AIGateway struct {
 	router   *gateway.Router
 	bridge   *gateway.ContextBridge
 	keyStore *gateway.KeyStore
+
+	breakers *providerBreakers // per-provider circuit breaker (provider_breaker.go)
 }
 
 // SetKeyRotation enables autonomous key rotation: Complete selects from
@@ -192,7 +194,8 @@ func NewAIGateway(cfg AIGatewayConfig) (*AIGateway, error) {
 		now = time.Now
 	}
 	streamClient := &http.Client{Transport: client.Transport}
-	return &AIGateway{cfg: cfg, client: client, streamClient: streamClient, now: now, dayStart: now()}, nil
+	return &AIGateway{cfg: cfg, client: client, streamClient: streamClient, now: now, dayStart: now(),
+		breakers: newProviderBreakers(now)}, nil
 }
 
 // ErrBudgetExceeded is returned when the daily cost budget is reached.
@@ -274,8 +277,9 @@ func (g *AIGateway) completeRotating(ctx context.Context, prompt, systemPrompt, 
 		latency := g.now().Sub(start).Milliseconds()
 		if cerr != nil {
 			lastErr = cerr
-			isRL := isRateLimit(cerr)
-			router.RecordError(slot.ID, cerr, isRL)
+			if !errors.Is(cerr, ErrProviderPaused) { // a paused provider is not a new failure of this key
+				router.RecordError(slot.ID, cerr, isRateLimit(cerr))
+			}
 			continue
 		}
 		cost := g.costOf(g.modelOf(p), tokens)
@@ -342,9 +346,14 @@ func (g *AIGateway) modelOf(p AIProvider) string {
 	return g.cfg.DefaultModel
 }
 
-// callProvider dispatches to the provider-specific request shape and returns
-// (text, approxTokens, error).
+// callProvider makes one buffered call to p under its circuit breaker and
+// returns (text, approxTokens, error).
 func (g *AIGateway) callProvider(ctx context.Context, p AIProvider, prompt, systemPrompt string) (string, int, error) {
+	return g.guarded(ctx, p, func() (string, int, error) { return g.callProviderDirect(ctx, p, prompt, systemPrompt) })
+}
+
+// callProviderDirect dispatches to the provider-specific request shape.
+func (g *AIGateway) callProviderDirect(ctx context.Context, p AIProvider, prompt, systemPrompt string) (string, int, error) {
 	switch p.Name {
 	case ProviderClaude:
 		return g.callClaude(ctx, p, prompt, systemPrompt)

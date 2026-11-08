@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -161,7 +162,9 @@ func (g *AIGateway) completeStreamRotating(ctx context.Context, prompt, systemPr
 		latency := g.now().Sub(start).Milliseconds()
 		if cerr != nil {
 			lastErr = cerr
-			router.RecordError(slot.ID, cerr, isRateLimit(cerr))
+			if !errors.Is(cerr, ErrProviderPaused) { // a paused provider is not a new failure of this key
+				router.RecordError(slot.ID, cerr, isRateLimit(cerr))
+			}
 			if emitted {
 				return "", cerr
 			}
@@ -201,6 +204,10 @@ func estimateTokens(prompt, completion string) int {
 // without a line-based streaming protocol fall back to the buffered call and
 // emit the whole reply as a single delta.
 func (g *AIGateway) streamProvider(ctx context.Context, p AIProvider, prompt, systemPrompt string, onDelta func(string)) (string, int, error) {
+	return g.guarded(ctx, p, func() (string, int, error) { return g.streamProviderDirect(ctx, p, prompt, systemPrompt, onDelta) })
+}
+
+func (g *AIGateway) streamProviderDirect(ctx context.Context, p AIProvider, prompt, systemPrompt string, onDelta func(string)) (string, int, error) {
 	switch p.Name {
 	case ProviderClaude:
 		return g.streamClaude(ctx, p, prompt, systemPrompt, onDelta)
@@ -213,7 +220,7 @@ func (g *AIGateway) streamProvider(ctx context.Context, p AIProvider, prompt, sy
 	case ProviderBedrock:
 		return g.streamBedrock(ctx, p, prompt, systemPrompt, onDelta)
 	default: // unknown providers: buffered call, whole reply as one delta
-		text, tokens, err := g.callProvider(ctx, p, prompt, systemPrompt)
+		text, tokens, err := g.callProviderDirect(ctx, p, prompt, systemPrompt)
 		if err == nil && text != "" {
 			onDelta(text)
 		}
