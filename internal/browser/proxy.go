@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,6 +37,12 @@ type proxy struct {
 	srv     *http.Server
 	allowLo bool // tests only: allow loopback destinations
 	blocked atomic.Int64
+	// target is the visit's host. Until the first request for it arrives
+	// only the browser itself is talking (update checks, sign-in, time
+	// sync), so nothing else passes; open is set then.
+	target     string
+	open       atomic.Bool
+	background atomic.Int64 // browser-initiated requests refused
 	mu      sync.Mutex
 	hosts   map[string]bool // hosts contacted, for the step record
 }
@@ -55,6 +62,26 @@ func startProxy(allowLoopback bool) (*proxy, error) {
 
 func (p *proxy) addr() string { return p.ln.Addr().String() }
 
+// browserService reports hosts the browser itself calls (updates, sign-in,
+// safe-browsing lists, model downloads, telemetry). Pages don't need them,
+// and an agent's browser must not phone home.
+func browserService(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	switch h {
+	case "accounts.google.com", "update.googleapis.com", "safebrowsing.googleapis.com",
+		"optimizationguide-pa.googleapis.com", "content-autofill.googleapis.com",
+		"edge.microsoft.com", "config.edge.skype.com", "edge-enterprise.activity.windows.com":
+		return true
+	}
+	for _, suf := range []string{".gvt1.com", ".gvt2.com", ".clients.google.com", ".update.microsoft.com", ".smartscreen.microsoft.com"} {
+		if strings.HasSuffix(h, suf) {
+			return true
+		}
+	}
+	// clients1..clients6.google.com: update and sync endpoints.
+	return strings.HasPrefix(h, "clients") && strings.HasSuffix(h, ".google.com") && len(h) <= len("clients6.google.com")
+}
+
 func (p *proxy) close() { _ = p.srv.Close() }
 
 // dial resolves host once, refuses blocked addresses, and dials a checked
@@ -63,6 +90,13 @@ func (p *proxy) dial(ctx context.Context, hostport string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(hostport)
 	if err != nil {
 		return nil, err
+	}
+	if !p.open.Load() && strings.EqualFold(strings.TrimSuffix(host, "."), p.target) {
+		p.open.Store(true)
+	}
+	if !p.open.Load() || browserService(host) {
+		p.background.Add(1)
+		return nil, fmt.Errorf("%w: browser background request to %s", errBlocked, host)
 	}
 	if n, err := strconv.Atoi(port); err != nil || (n != 80 && n != 443 && !p.allowLo) {
 		p.blocked.Add(1)

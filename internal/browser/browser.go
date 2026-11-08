@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	neturl "net/url"
+
 	"github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
@@ -20,12 +22,15 @@ import (
 
 // Page is what one visit returns.
 type Page struct {
-	URL        string   `json:"url"` // after redirects
-	Title      string   `json:"title"`
-	Text       string   `json:"text"`
-	Truncated  bool     `json:"truncated"`
-	Screenshot []byte   `json:"-"` // JPEG of the viewport
-	Blocked    int64    `json:"blocked_requests"`
+	URL        string `json:"url"` // after redirects
+	Title      string `json:"title"`
+	Text       string `json:"text"`
+	Truncated  bool   `json:"truncated"`
+	Screenshot []byte `json:"-"` // JPEG of the viewport
+	Blocked    int64  `json:"blocked_requests"`
+	// Background counts requests the browser itself tried (update checks,
+	// sign-in), all refused.
+	Background int64    `json:"background_refused"`
 	Hosts      []string `json:"hosts"`
 }
 
@@ -80,6 +85,9 @@ func (b *Browser) Visit(ctx context.Context, url string) (Page, error) {
 	if err != nil {
 		return Page{}, err
 	}
+	if u, err := neturl.Parse(url); err == nil {
+		px.target = strings.ToLower(u.Hostname())
+	}
 	defer px.close()
 	profile, err := os.MkdirTemp("", "gubern-browser-")
 	if err != nil {
@@ -99,6 +107,16 @@ func (b *Browser) Visit(ctx context.Context, url string) (Page, error) {
 		chromedp.Flag("disable-background-networking", true),
 		chromedp.Flag("disable-sync", true),
 		chromedp.Flag("no-first-run", true),
+		// No browser-initiated traffic: updates, sign-in, safe-browsing
+		// lists, metrics and the like (seen in the live check).
+		chromedp.Flag("disable-component-update", true),
+		chromedp.Flag("disable-domain-reliability", true),
+		chromedp.Flag("disable-client-side-phishing-detection", true),
+		chromedp.Flag("safebrowsing-disable-auto-update", true),
+		chromedp.Flag("no-default-browser-check", true),
+		chromedp.Flag("disable-default-apps", true),
+		chromedp.Flag("allow-browser-signin", "false"),
+		chromedp.Flag("disable-features", "Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,AutofillServerCommunication,CertificateTransparencyComponentUpdater,OptimizationGuideModelDownloading,InterestFeedContentSuggestions"),
 		chromedp.WindowSize(1280, 800),
 	)
 	vctx, cancel := context.WithTimeout(ctx, visitTimeout)
@@ -143,6 +161,7 @@ func (b *Browser) Visit(ctx context.Context, url string) (Page, error) {
 		}
 	}
 	pg.Blocked = px.blocked.Load()
+	pg.Background = px.background.Load()
 	px.mu.Lock()
 	for h := range px.hosts {
 		pg.Hosts = append(pg.Hosts, h)
