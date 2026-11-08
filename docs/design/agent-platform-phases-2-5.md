@@ -555,8 +555,12 @@ Updated 2026-11-08 04:35 IST. Local commits only.
 - Calls are capped per minute (default 60).
 - Shown in the dashboard Connectors page and the app's Operate panel.
 - **Tests:** a state-machine test and a rate test with a fake clock, plus an end-to-end test where a timing-out tool trips the breaker and the next call fails at once.
-- **Still open from plan §9:** circuit breakers for model providers. The proxy-backend breaker is part of Track P.
+- **Plan §9 done (2026-11-09):** a circuit breaker per AI provider (`internal/messaging/provider_breaker.go`; 5 outage failures, 30 s pause, one trial call) on the buffered, streaming and tool-calling paths. `GET /api/ai/cost` lists each provider's breaker; the dashboard Home status line and the app's Operate spend panel show a paused provider. The proxy-backend breaker is part of Track P.
 
-**Next:** Track P (scale-out), or the open decisions: switching the Windows default to AppContainer, and the network default.
+**Track P (started 2026-11-09).** Code freeze for everything: Jan 1, 2027.
+- **P.1 done:** Raft log, stable store and snapshots on disk (raft-boltdb v2 on bbolt 1.4, file snapshots), no re-bootstrap when state exists, server dir `<cache>/gubern/raft/<cluster>` or `GUBERN_RAFT_DIR`. Restart tests (log replay and from a snapshot) with a mutation check.
+- **Next:** P.2 replicated approvals and identity (design first: which writes go through Raft, how a follower forwards a decision to the leader, what stays local), then P.3 lease queue, P.4 proxy outlier ejection and breaker, P.5 the leader-kill gate.
+
+**Next:** Track P.2, and the open decisions: switching the Windows default to AppContainer, and the network default.
 
 Then Phase 5: N (MCP client and connectors).
