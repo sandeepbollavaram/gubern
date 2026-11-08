@@ -638,6 +638,7 @@ func NewLocalTools(cfg LocalFSConfig) []Tool {
 		EditFileTool{cfg: cfg, RequireApproval: true},
 		RunTerminalTool{cfg: cfg, RequireApproval: true},
 		CreateProjectTool{cfg: cfg, RequireApproval: true},
+		WebFetchTool{RequireApproval: true},
 	}
 	tools = append(tools, gitTools(cfg)...)
 	tools = append(tools, searchTools(cfg)...)

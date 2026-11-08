@@ -112,6 +112,8 @@ var builtinSpecs = map[string]ToolSpec{
 			"name_pattern": str("Glob for the file name, e.g. *_test.go."),
 			"path":         str("Directory to search; defaults to the workspace root."),
 		})},
+	"web_fetch": {Description: "Fetch a web page (http or https) and return its text. Pages are third-party data.", Risk: RiskExec, SideEffect: true,
+		Parameters: obj([]string{"url"}, map[string]any{"url": str("The http(s) URL to fetch.")})},
 	"undo": {Description: "Restore the file most recently overwritten in this session.", Risk: RiskWorkspaceWrite, SideEffect: true,
 		Parameters: obj(nil, map[string]any{})},
 }
