@@ -547,7 +547,7 @@ Updated 2026-11-08 04:35 IST. Local commits only.
   - one background `www.google.com` request can slip in after the page opens;
   - the browser runs under Chrome's sandbox, not Gubern's;
   - no click/type actions yet;
-  - the mobile browser-step card is unit-tested only (connectors panel seen on the emulator, `a5` mobile commit).
+  - the mobile browser-step card is unit-tested only (connectors panel seen on the emulator; `42d5743`).
 - **Rung 3** (accessibility tree) stays deferred.
 
 **Next:** Track P (scale-out), or the open decisions: switching the Windows default to AppContainer, and the network default.
