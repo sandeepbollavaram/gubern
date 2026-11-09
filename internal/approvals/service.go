@@ -98,6 +98,9 @@ type Approval struct {
 	DecidedBy   string     `json:"decided_by,omitempty"`
 	DecidedVia  string     `json:"decided_via,omitempty"`
 	Reason      string     `json:"reason,omitempty"`
+	// Node is the cluster node that created the approval ("" on a single
+	// node). Its hooks and audit entries fire there.
+	Node string `json:"node,omitempty"`
 }
 
 // Decider is who decides and through which channel. PrincipalID is set when
@@ -148,6 +151,9 @@ type Authorizer func(ctx context.Context, a Approval, d Decider) (Decider, error
 
 // Options configures a Service.
 type Options struct {
+	// Clustered leaves stale pending approvals alone at Open; Replicate
+	// cancels this node's own orphans through the cluster instead.
+	Clustered  bool
 	TTL        time.Duration
 	Authorizer Authorizer
 	// Audit, when set, receives every lifecycle event.
@@ -163,6 +169,8 @@ type Service struct {
 	mu      sync.Mutex
 	waiters map[string][]chan Approval
 	hooks   []func(Approval)
+	rep     Proposer // set by Replicate (cluster mode)
+	self    string   // this node's id in cluster mode
 }
 
 var migrations = []string{
@@ -188,6 +196,7 @@ CREATE TABLE approvals (
 CREATE INDEX approvals_status ON approvals(status, created_at);
 CREATE INDEX approvals_session ON approvals(session_id, created_at);
 `,
+	`ALTER TABLE approvals ADD COLUMN node TEXT NOT NULL DEFAULT '';`,
 }
 
 // Open opens (creating if needed) the store at path, applies migrations, and
@@ -211,6 +220,9 @@ func Open(path string, opts Options) (*Service, int, error) {
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, 0, err
+	}
+	if opts.Clustered {
+		return s, 0, nil
 	}
 	n, err := s.cancelStale()
 	if err != nil {
@@ -257,23 +269,13 @@ func (s *Service) migrate() error {
 // cancelStale cancels approvals a previous process left pending: their runs
 // are gone, so a decision on them must never execute anything.
 func (s *Service) cancelStale() (int, error) {
-	rows, err := s.db.Query(`SELECT ` + cols + ` FROM approvals WHERE status = 'pending'`)
+	out, err := s.Apply("cancel_orphans", []byte(`{"node":""}`), s.now(), "")
 	if err != nil {
 		return 0, err
 	}
-	stale, err := scanAll(rows)
-	if err != nil {
-		return 0, err
-	}
-	for _, a := range stale {
-		if _, err := s.db.Exec(`UPDATE approvals SET status = 'cancelled', decided_at = ?, decided_via = 'system', reason = 'server restarted' WHERE id = ? AND status = 'pending'`,
-			s.now().UnixMilli(), a.ID); err != nil {
-			return 0, err
-		}
-		a.Status, a.Reason = Cancelled, "server restarted"
-		s.audit("approval.cancelled", a)
-	}
-	return len(stale), nil
+	var n int
+	_ = json.Unmarshal(out, &n)
+	return n, nil
 }
 
 // OnChange registers fn to receive every approval when it is created or
@@ -316,7 +318,7 @@ func newID() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-const cols = `id, session_id, tool, risk, description, command, preview, workspace, action_hash, status, created_at, expires_at, decided_at, decided_by, decided_via, reason`
+const cols = `id, session_id, tool, risk, description, command, preview, workspace, action_hash, status, created_at, expires_at, decided_at, decided_by, decided_via, reason, node`
 
 func scanAll(rows *sql.Rows) ([]Approval, error) {
 	defer func() { _ = rows.Close() }()
@@ -327,7 +329,7 @@ func scanAll(rows *sql.Rows) ([]Approval, error) {
 		var created, expires int64
 		var decided sql.NullInt64
 		if err := rows.Scan(&a.ID, &a.SessionID, &a.Tool, &a.Risk, &a.Description, &a.Command, &a.Preview,
-			&a.Workspace, &a.ActionHash, &status, &created, &expires, &decided, &a.DecidedBy, &a.DecidedVia, &a.Reason); err != nil {
+			&a.Workspace, &a.ActionHash, &status, &created, &expires, &decided, &a.DecidedBy, &a.DecidedVia, &a.Reason, &a.Node); err != nil {
 			return nil, err
 		}
 		a.Status, a.CreatedAt, a.ExpiresAt = Status(status), time.UnixMilli(created), time.UnixMilli(expires)
@@ -341,7 +343,7 @@ func scanAll(rows *sql.Rows) ([]Approval, error) {
 }
 
 // Create opens a pending approval for req.
-func (s *Service) Create(_ context.Context, req CreateRequest) (Approval, error) {
+func (s *Service) Create(ctx context.Context, req CreateRequest) (Approval, error) {
 	if req.SessionID == "" || req.Action.Tool == "" {
 		return Approval{}, errors.New("approvals: session and tool are required")
 	}
@@ -353,20 +355,21 @@ func (s *Service) Create(_ context.Context, req CreateRequest) (Approval, error)
 	if req.TTL > 0 {
 		ttl = req.TTL
 	}
-	now := s.now()
-	a := Approval{
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	out, err := s.write(ctx, "create", createArgs{TTLms: ttl.Milliseconds(), A: Approval{
 		ID: id, SessionID: req.SessionID, Tool: req.Action.Tool, Risk: req.Risk,
 		Description: req.Action.Description, Command: req.Action.Command, Preview: req.Action.Preview,
-		Workspace: req.Workspace, ActionHash: HashAction(req.Action), Status: Pending,
-		CreatedAt: now, ExpiresAt: now.Add(ttl),
+		Workspace: req.Workspace, ActionHash: HashAction(req.Action),
+	}})
+	if err != nil {
+		return Approval{}, err
 	}
-	if _, err := s.db.Exec(`INSERT INTO approvals (`+cols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL,'','','')`,
-		a.ID, a.SessionID, a.Tool, a.Risk, a.Description, a.Command, a.Preview, a.Workspace, a.ActionHash,
-		string(a.Status), now.UnixMilli(), a.ExpiresAt.UnixMilli()); err != nil {
-		return Approval{}, fmt.Errorf("approvals: create: %w", err)
+	var a Approval
+	if err := json.Unmarshal(out, &a); err != nil {
+		return Approval{}, err
 	}
-	s.audit("approval.requested", a)
-	s.changed(a)
 	return a, nil
 }
 
@@ -396,7 +399,9 @@ type Filter struct {
 // List returns approvals, newest first. Pending approvals past their expiry
 // are reported (and stored) as expired.
 func (s *Service) List(f Filter) ([]Approval, error) {
-	s.expireDue()
+	if p, _ := s.replicated(); p == nil {
+		s.expireDue()
+	}
 	q := `SELECT ` + cols + ` FROM approvals WHERE 1=1`
 	var args []any
 	if f.Status != "" {
@@ -430,26 +435,32 @@ func (s *Service) expireDue() {
 		return
 	}
 	for _, a := range due {
-		s.finish(a, Expired, Decider{Channel: "system"}, "expired")
+		_, _ = s.expire(context.Background(), a.ID)
 	}
 }
 
-// finish moves a pending approval to a final status if it is still pending,
-// and reports whether this call did it.
-func (s *Service) finish(a Approval, st Status, d Decider, reason string) (Approval, bool) {
-	now := s.now()
-	res, err := s.db.Exec(`UPDATE approvals SET status = ?, decided_at = ?, decided_by = ?, decided_via = ?, reason = ? WHERE id = ? AND status = 'pending'`,
-		string(st), now.UnixMilli(), d.Label(), d.Channel, reason, a.ID)
+// expire ends approval id if it is past its expiry (by the writer's clock).
+func (s *Service) expire(ctx context.Context, id string) (Approval, error) {
+	return s.finish(ctx, finishArgs{ID: id, Status: Expired, DecidedVia: "system", Reason: "expired", IfDue: true})
+}
+
+// finish moves a pending approval to a final status; exactly one finish
+// wins, and the others get ErrNotPending with the current approval.
+func (s *Service) finish(ctx context.Context, f finishArgs) (Approval, error) {
+	out, err := s.write(ctx, "finish", f)
+	var a Approval
+	if len(out) > 0 {
+		_ = json.Unmarshal(out, &a)
+	}
 	if err != nil {
-		return a, false
+		if a.ID == "" {
+			if cur, gerr := s.Get(f.ID); gerr == nil {
+				a = cur
+			}
+		}
+		return a, err
 	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return a, false
-	}
-	a.Status, a.DecidedAt, a.DecidedBy, a.DecidedVia, a.Reason = st, &now, d.Label(), d.Channel, reason
-	s.audit("approval."+string(st), a)
-	s.changed(a)
-	return a, true
+	return a, nil
 }
 
 // Decide applies d to approval id. Exactly one decision on a pending,
@@ -465,7 +476,9 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision) (Approval, 
 		return a, fmt.Errorf("%w (%s)", ErrNotPending, a.Status)
 	}
 	if !s.now().Before(a.ExpiresAt) {
-		a, _ = s.finish(a, Expired, Decider{Channel: "system"}, "expired")
+		if done, err := s.expire(ctx, a.ID); err == nil {
+			a = done
+		}
 		return a, ErrExpired
 	}
 	if d.ActionHash != "" && !strings.EqualFold(d.ActionHash, a.ActionHash) {
@@ -497,13 +510,15 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision) (Approval, 
 	if len(reason) > 500 {
 		reason = reason[:500]
 	}
-	done, ok := s.finish(a, st, who, reason)
-	if !ok {
-		cur, gerr := s.Get(id)
-		if gerr != nil {
-			return a, gerr
+	done, err := s.finish(ctx, finishArgs{ID: id, Status: st, DecidedBy: who.Label(), DecidedVia: who.Channel, Reason: reason})
+	if err != nil {
+		if done.ID == "" {
+			done = a
 		}
-		return cur, fmt.Errorf("%w (%s)", ErrNotPending, cur.Status)
+		if errors.Is(err, ErrNotPending) || errors.Is(err, ErrNotFound) {
+			return done, err
+		}
+		return done, fmt.Errorf("approvals: deciding: %w", err)
 	}
 	return done, nil
 }
@@ -514,7 +529,7 @@ func (s *Service) Cancel(id, reason string) {
 	if err != nil || a.Status != Pending {
 		return
 	}
-	s.finish(a, Cancelled, Decider{Channel: "system"}, reason)
+	_, _ = s.finish(context.Background(), finishArgs{ID: id, Status: Cancelled, DecidedVia: "system", Reason: reason})
 }
 
 // Wait blocks until approval id reaches a final status and returns it. It
@@ -540,16 +555,19 @@ func (s *Service) Wait(ctx context.Context, id string) (Approval, error) {
 	case done := <-ch:
 		return done, nil
 	case <-timer.C:
-		s.expireDue()
+		_, _ = s.expire(context.Background(), id)
 	case <-ctx.Done():
 		s.Cancel(id, "run ended before a decision")
 	}
-	// The final status was just written by expireDue/Cancel or by a decision
-	// that raced them; either way it is in the store now.
+	// The final status was just written by the expiry or cancel above, or by
+	// a decision that raced them. On a single node it is already delivered;
+	// in a cluster it arrives when this node applies the entry.
+	settle := time.NewTimer(5 * time.Second)
+	defer settle.Stop()
 	select {
 	case done := <-ch:
 		return done, nil
-	default:
+	case <-settle.C:
 	}
 	s.dropWaiter(id, ch)
 	return s.Get(id)
