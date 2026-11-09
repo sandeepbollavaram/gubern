@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/brand/gubern-mark-on-dark.svg" width="112" alt="The Gubern mark: a hexagon G with a ship's helm inside"></p>
+
 # Gubern
 
 *An open source project by [Sandeep Kumar Bollavaram](https://github.com/sandeepbollavaram).*
