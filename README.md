@@ -32,8 +32,8 @@ Opens a throwaway cluster with live backends, TLS routes, and the dashboard at
 http://127.0.0.1:9090/dashboard/ — isolated from your real install. Details:
 [scripts/demo/README.md](scripts/demo/README.md).
 
-[![CI](https://github.com/sandeepbollavaram/vortex/actions/workflows/ci.yml/badge.svg)](https://github.com/sandeepbollavaram/vortex/actions/workflows/ci.yml)
-[![Security Scan](https://github.com/sandeepbollavaram/vortex/actions/workflows/security.yml/badge.svg)](https://github.com/sandeepbollavaram/vortex/actions/workflows/security.yml)
+[![CI](https://github.com/sandeepbollavaram/gubern/actions/workflows/ci.yml/badge.svg)](https://github.com/sandeepbollavaram/gubern/actions/workflows/ci.yml)
+[![Security Scan](https://github.com/sandeepbollavaram/gubern/actions/workflows/security.yml/badge.svg)](https://github.com/sandeepbollavaram/gubern/actions/workflows/security.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 ---
@@ -134,7 +134,7 @@ curl -fsSL https://vortex.run/install | sh
 ```
 
 **Windows:** download `gubern_windows_amd64.zip` from the
-[Releases](https://github.com/sandeepbollavaram/vortex/releases) page, extract
+[Releases](https://github.com/sandeepbollavaram/gubern/releases) page, extract
 `gubern.exe`, and run `gubern service install`.
 
 **Build from source? Add `gubern` to your PATH** so `gubern code` works from
@@ -275,7 +275,7 @@ and its limits — is explained in [docs/security.md](docs/security.md).
 ## Building from Source
 
 ```bash
-git clone https://github.com/sandeepbollavaram/vortex
+git clone https://github.com/sandeepbollavaram/gubern
 cd vortex
 task build      # produces ./bin/gubern
 task test       # unit tests
@@ -306,8 +306,9 @@ you touch `web/dashboard`) before opening a PR.
 
 Gubern is an open source project by Sandeep Kumar Bollavaram
 ([@sandeepbollavaram](https://github.com/sandeepbollavaram)). It was first
-published under the `vortex-run` GitHub organization; old
-`github.com/vortex-run/vortex` links redirect here.
+published as `vortex-run/vortex`, then `sandeepbollavaram/vortex`; both old
+addresses redirect here. The Go module path is still
+`github.com/sandeepbollavaram/vortex` for now.
 
 ---
 

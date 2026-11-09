@@ -49,7 +49,7 @@ Environment overrides: `GUBERN_VERSION`, `GUBERN_INSTALL_DIR`,
 ## Manual download
 
 Grab the archive for your platform from the
-[Releases](https://github.com/sandeepbollavaram/vortex/releases) page:
+[Releases](https://github.com/sandeepbollavaram/gubern/releases) page:
 
 | Platform | Asset |
 |---|---|

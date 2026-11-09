@@ -20,7 +20,7 @@ import (
 )
 
 // githubRepo is the source repository for Gubern releases.
-const githubRepo = "sandeepbollavaram/vortex"
+const githubRepo = "sandeepbollavaram/gubern"
 
 // errSelfUpdate signals a self-update failure whose detail was already printed.
 var errSelfUpdate = errors.New("self-update failed")

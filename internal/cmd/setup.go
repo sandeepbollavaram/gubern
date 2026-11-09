@@ -811,7 +811,7 @@ func verifyOpenRouter(key string) string {
 	return httpVerify(http.MethodPost, "https://openrouter.ai/api/v1/chat/completions",
 		map[string]string{
 			"Authorization": "Bearer " + key,
-			"HTTP-Referer":  "https://github.com/sandeepbollavaram/vortex",
+			"HTTP-Referer":  "https://github.com/sandeepbollavaram/gubern",
 			"X-Title":       "Gubern",
 		},
 		map[string]any{"model": "openai/gpt-4o", "max_tokens": 5,
