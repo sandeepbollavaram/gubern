@@ -137,9 +137,9 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 
 // applyEntry proposes a log entry on the leader and returns the FSM's
 // response once it is committed and applied.
-func (n *RaftNode) applyEntry(data []byte, timeout time.Duration) (interface{}, error) {
+func (n *RaftNode) applyEntry(data []byte, timeout time.Duration) (interface{}, uint64, error) {
 	if n.raft.State() != raft.Leader {
-		return nil, ErrNotLeader
+		return nil, 0, ErrNotLeader
 	}
 	if timeout <= 0 {
 		timeout = raftApplyTimeout
@@ -147,11 +147,24 @@ func (n *RaftNode) applyEntry(data []byte, timeout time.Duration) (interface{}, 
 	fut := n.raft.Apply(data, timeout)
 	if err := fut.Error(); err != nil {
 		if errors.Is(err, raft.ErrNotLeader) || errors.Is(err, raft.ErrLeadershipLost) {
-			return nil, ErrNotLeader
+			return nil, 0, ErrNotLeader
 		}
-		return nil, fmt.Errorf("cluster: applying command: %w", err)
+		return nil, 0, fmt.Errorf("cluster: applying command: %w", err)
 	}
-	return fut.Response(), nil
+	return fut.Response(), fut.Index(), nil
+}
+
+// waitApplied blocks until this node has applied the log up to index, so a
+// write forwarded to the leader is visible locally before the caller reads.
+func (n *RaftNode) waitApplied(index uint64, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for n.raft.AppliedIndex() < index {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("cluster: entry %d not applied locally within %s", index, timeout)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	return nil
 }
 
 // LeaderID returns the current leader's Raft server id, or "" if unknown.

@@ -75,6 +75,9 @@ type applyResult struct {
 	Data []byte `json:"data,omitempty"`
 	Code string `json:"code,omitempty"`
 	Err  string `json:"err,omitempty"`
+	// Index is the log index of the entry, so a follower can wait until it
+	// has applied it too (read your own writes).
+	Index uint64 `json:"index,omitempty"`
 }
 
 // ForwardFunc sends an encoded Command to the leader (by Raft server id) and
@@ -127,6 +130,9 @@ func (r *Replicator) Propose(ctx context.Context, store, op string, args any) ([
 		res, err = r.proposeLocal(cmd)
 	} else {
 		res, err = r.proposeRemote(ctx, cmd)
+		if err == nil && res.Index > 0 {
+			err = r.node.waitApplied(res.Index, raftApplyTimeout)
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -160,7 +166,7 @@ func (r *Replicator) proposeLocal(cmd Command) (applyResult, error) {
 	if err != nil {
 		return applyResult{}, err
 	}
-	resp, err := r.node.applyEntry(append(append([]byte(nil), cmdMagic...), body...), raftApplyTimeout)
+	resp, index, err := r.node.applyEntry(append(append([]byte(nil), cmdMagic...), body...), raftApplyTimeout)
 	if err != nil {
 		return applyResult{}, err
 	}
@@ -168,6 +174,7 @@ func (r *Replicator) proposeLocal(cmd Command) (applyResult, error) {
 	if !ok {
 		return applyResult{}, fmt.Errorf("cluster: unexpected apply response %T", resp)
 	}
+	res.Index = index
 	return res, nil
 }
 

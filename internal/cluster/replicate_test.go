@@ -275,3 +275,18 @@ type memSink struct{ bytes.Buffer }
 func (s *memSink) ID() string    { return "mem" }
 func (s *memSink) Cancel() error { return nil }
 func (s *memSink) Close() error  { return nil }
+
+// A follower that forwards a write sees it in its own store as soon as
+// Propose returns (read your own writes), not some time later.
+func TestReplicate_FollowerReadsItsOwnWrite(t *testing.T) {
+	ms := newCluster(t, 3)
+	for i := 0; i < 20; i++ {
+		k := fmt.Sprintf("k%d", i)
+		if _, err := ms[1].rep.Propose(context.Background(), "kv", "put", kvArgs{k, "v"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := ms[1].kv.get(k); !ok {
+			t.Fatalf("write %d not visible on the follower right after Propose", i)
+		}
+	}
+}
