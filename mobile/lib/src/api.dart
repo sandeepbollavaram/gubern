@@ -40,11 +40,15 @@ class ApprovalView {
       status = j['status'] as String? ?? 'pending',
       expiresAt = DateTime.tryParse(j['expires_at'] as String? ?? '') ?? DateTime.now(),
       decidedBy = j['decided_by'] as String?,
-      decidedVia = j['decided_via'] as String?;
+      decidedVia = j['decided_via'] as String?,
+      reason = j['reason'] as String?,
+      decidedAt = DateTime.tryParse(j['decided_at'] as String? ?? '')?.toLocal(),
+      createdAt = DateTime.tryParse(j['created_at'] as String? ?? '')?.toLocal();
 
   final String id, sessionId, tool, risk, description, actionHash, status;
-  final String? command, preview, workspace, decidedBy, decidedVia;
+  final String? command, preview, workspace, decidedBy, decidedVia, reason;
   final DateTime expiresAt;
+  final DateTime? decidedAt, createdAt;
 
   bool get highRisk => risk.toUpperCase().startsWith('HIGH') || risk.toUpperCase().startsWith('CRITICAL');
 
@@ -125,9 +129,14 @@ class GubernApi {
 
   Future<ApprovalView> approval(String id) async => ApprovalView.fromJson(await _send('GET', _url('/api/approvals/$id'), null));
 
-  /// Rejects: no step-up needed.
-  Future<ApprovalView> reject(ApprovalView a) async {
-    final body = await _send('POST', _url('/api/approvals/${a.id}/decision'), {'approved': false, 'action_hash': a.actionHash});
+  /// Rejects, with an optional reason the agent is told: no step-up needed.
+  Future<ApprovalView> reject(ApprovalView a, {String reason = ''}) async {
+    final body = await _send('POST', _url('/api/approvals/${a.id}/decision'), {
+      'approved': false,
+      'action_hash': a.actionHash,
+      if (reason.trim().isNotEmpty) 'reason': reason.trim(),
+      'via': 'mobile',
+    });
     return ApprovalView.fromJson(body['approval'] as Map<String, dynamic>);
   }
 
@@ -150,6 +159,7 @@ class GubernApi {
     final body = await _send('POST', _url('/api/approvals/${a.id}/decision'), {
       'approved': true,
       'action_hash': a.actionHash,
+      'via': 'mobile',
       'stepup': {'challenge_id': ch['challenge_id'], 'signature': sig},
     });
     return ApprovalView.fromJson(body['approval'] as Map<String, dynamic>);
@@ -433,9 +443,11 @@ class RunInfo {
     : id = j['id'] as String? ?? '',
       sessionId = j['session_id'] as String? ?? '',
       status = j['status'] as String? ?? '',
-      lastSeq = (j['last_seq'] as num?)?.toInt() ?? 0;
+      lastSeq = (j['last_seq'] as num?)?.toInt() ?? 0,
+      startedAt = DateTime.tryParse(j['started_at'] as String? ?? '')?.toLocal();
   final String id, sessionId, status;
   final int lastSeq;
+  final DateTime? startedAt;
   bool get live => liveRunStatuses.contains(status);
 }
 

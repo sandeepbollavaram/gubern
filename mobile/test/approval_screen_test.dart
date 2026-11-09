@@ -34,8 +34,9 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(430, 1400));
     await tester.pumpWidget(host(approval({'tool': 'run_terminal', 'risk': 'HIGH RISK', 'description': 'Delete the build directory', 'command': 'rm -rf build'})));
     expect(find.text('High risk'), findsOneWidget);
-    expect(find.textContaining('rm -rf build'), findsOneWidget);
-    expect(find.text('Fingerprint: ${'ab' * 8}'), findsOneWidget);
+    // In the title and in the command block.
+    expect(find.textContaining('rm -rf build'), findsNWidgets(2));
+    expect(find.text('${'ab' * 8}…'), findsOneWidget);
     expect(find.text('Slide to approve'), findsOneWidget);
     // No one-tap approve exists for high risk.
     expect(find.widgetWithText(ElevatedButton, 'Approve'), findsNothing);

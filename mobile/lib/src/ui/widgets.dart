@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'theme.dart';
 
@@ -15,10 +16,10 @@ bool reducedMotion(BuildContext context) => MediaQuery.maybeOf(context)?.disable
 
 IconData riskIcon(String risk) {
   final r = risk.toUpperCase();
-  if (r.startsWith('CRITICAL')) return Icons.gpp_maybe_outlined;
-  if (r.startsWith('HIGH')) return Icons.warning_amber_rounded;
-  if (r.startsWith('MEDIUM')) return Icons.info_outline_rounded;
-  return Icons.verified_user_outlined;
+  if (r.startsWith('CRITICAL')) return LucideIcons.octagonAlert;
+  if (r.startsWith('HIGH')) return LucideIcons.triangleAlert;
+  if (r.startsWith('MEDIUM')) return LucideIcons.circleAlert;
+  return LucideIcons.shieldCheck;
 }
 
 String riskLabel(String risk) {
@@ -30,43 +31,54 @@ String riskLabel(String risk) {
   return 'Low risk';
 }
 
-/// A small flat label: tinted fill, icon and word.
+/// A chip: tinted fill (14%), a 35% stroke, icon and word (Risk chip).
 class Pill extends StatelessWidget {
-  const Pill({super.key, required this.label, required this.color, this.icon, this.large = false});
+  const Pill({super.key, required this.label, required this.color, this.icon, this.large = false, this.textColor, this.height});
   final String label;
   final Color color;
   final IconData? icon;
   final bool large;
+  final Color? textColor;
+  final double? height;
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: EdgeInsets.symmetric(horizontal: large ? 10 : 8, vertical: large ? 5 : 3),
-    decoration: BoxDecoration(color: color.withValues(alpha: .13), borderRadius: BorderRadius.circular(6)),
+    height: height ?? (large ? 24 : 20),
+    padding: const EdgeInsets.symmetric(horizontal: 10),
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: .14),
+      borderRadius: BorderRadius.circular(Radii.pill),
+      border: Border.all(color: color.withValues(alpha: .35)),
+    ),
     child: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (icon != null) ...[Icon(icon, size: large ? 16 : 13, color: color), SizedBox(width: large ? 6 : 4)],
-        Text(label, style: TextStyle(color: color, fontWeight: FontWeight.w500, fontSize: large ? 14 : 12)),
+        if (icon != null) ...[Icon(icon, size: 14, color: textColor ?? color), const SizedBox(width: 6)],
+        Text(label, style: Type.captionStrong.copyWith(color: textColor ?? color)),
       ],
     ),
   );
 }
 
 class RiskBadge extends StatelessWidget {
-  const RiskBadge(this.risk, {super.key, this.large = false});
+  const RiskBadge(this.risk, {super.key, this.large = true});
   final String risk;
   final bool large;
 
   @override
-  Widget build(BuildContext context) => Pill(label: riskLabel(risk), color: context.g.risk(risk), icon: riskIcon(risk), large: large);
+  Widget build(BuildContext context) =>
+      Pill(label: riskLabel(risk), color: context.g.risk(risk), textColor: context.g.riskText(risk), icon: riskIcon(risk), large: large);
 }
 
 /// Time left until [until], ticking every second; warning-coloured in the
 /// last two minutes.
 class Countdown extends StatefulWidget {
-  const Countdown(this.until, {super.key, this.style});
+  const Countdown(this.until, {super.key, this.style, this.ring});
   final DateTime until;
   final TextStyle? style;
+
+  /// Draws the clock in a ring of this colour (the review screen).
+  final Color? ring;
 
   @override
   State<Countdown> createState() => _CountdownState();
@@ -93,24 +105,32 @@ class _CountdownState extends State<Countdown> {
   Widget build(BuildContext context) {
     final left = widget.until.difference(DateTime.now());
     final g = context.g;
-    final base = widget.style ?? const TextStyle(fontSize: 13);
-    if (left.isNegative) return Text('Expired', style: base.copyWith(color: g.critical));
+    final base = (widget.style ?? Type.codeSmall).copyWith(fontFamily: monoFamily, fontFeatures: const [FontFeature.tabularFigures()]);
+    if (left.isNegative) return Text('Expired', style: Type.captionStrong.copyWith(color: g.critical));
     final m = left.inMinutes, s = left.inSeconds % 60;
     final urgent = left.inSeconds < 120;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(Icons.schedule_rounded, size: 14, color: urgent ? g.warn : g.muted),
-        const SizedBox(width: 4),
-        Text(
-          '$m:${s.toString().padLeft(2, '0')}',
-          style: base.copyWith(
-            fontFamily: monoFamily,
-            color: urgent ? g.warn : g.muted,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
-        ),
-      ],
+    final c = urgent ? g.warnText : g.secondary;
+    final clock = Icon(LucideIcons.clock, size: 14, color: c);
+    return Semantics(
+      label: '$m minutes $s seconds left to decide',
+      excludeSemantics: true,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (widget.ring != null)
+            Container(
+              width: 20,
+              height: 20,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: widget.ring!.withValues(alpha: .35))),
+              child: clock,
+            )
+          else
+            clock,
+          const SizedBox(width: 6),
+          Text('$m:${s.toString().padLeft(2, '0')}', style: base.copyWith(color: c)),
+        ],
+      ),
     );
   }
 }
@@ -183,18 +203,19 @@ class _LiveDotState extends State<LiveDot> with SingleTickerProviderStateMixin {
 // Surfaces
 // ---------------------------------------------------------------------------
 
-/// A bordered surface, the dashboard's card.
+/// A card: surface/1, a 6% hairline, radius 18.
 class Panel extends StatelessWidget {
-  const Panel({super.key, required this.child, this.padding = const EdgeInsets.all(16), this.onTap, this.borderColor, this.color});
+  const Panel({super.key, required this.child, this.padding = const EdgeInsets.all(16), this.onTap, this.borderColor, this.color, this.radius = Radii.lg});
   final Widget child;
   final EdgeInsets padding;
+  final double radius;
   final VoidCallback? onTap;
   final Color? borderColor, color;
 
   @override
   Widget build(BuildContext context) {
     final g = context.g;
-    final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: BorderSide(color: borderColor ?? g.border));
+    final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(radius), side: BorderSide(color: borderColor ?? g.border));
     return Material(
       color: color ?? g.surface,
       shape: shape,
@@ -204,26 +225,46 @@ class Panel extends StatelessWidget {
   }
 }
 
-/// A small uppercase heading above a group.
+/// A section heading: an overline and, optionally, a count.
 class SectionLabel extends StatelessWidget {
-  const SectionLabel(this.text, {super.key, this.trailing});
+  const SectionLabel(this.text, {super.key, this.trailing, this.count, this.gap = 10});
   final String text;
   final Widget? trailing;
+  final int? count;
+  final double gap;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(2, 0, 2, 8),
-    child: Row(
-      children: [
-        Expanded(
-          child: Text(
-            text.toUpperCase(),
-            style: TextStyle(color: context.g.muted, fontSize: 12, fontWeight: FontWeight.w500, letterSpacing: .8),
-          ),
+  Widget build(BuildContext context) {
+    final g = context.g;
+    return Padding(
+      padding: EdgeInsets.only(bottom: gap),
+      child: SizedBox(
+        height: 18,
+        child: Row(
+          children: [
+            Expanded(child: Semantics(header: true, child: Text(text.toUpperCase(), style: Type.overline.copyWith(color: g.muted)))),
+            if (count != null) CountChip(count!),
+            ?trailing,
+          ],
         ),
-        ?trailing,
-      ],
-    ),
+      ),
+    );
+  }
+}
+
+/// A small count in a raised square (section headings).
+class CountChip extends StatelessWidget {
+  const CountChip(this.count, {super.key});
+  final int count;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    height: 20,
+    constraints: const BoxConstraints(minWidth: 22),
+    padding: const EdgeInsets.symmetric(horizontal: 6),
+    alignment: Alignment.center,
+    decoration: BoxDecoration(color: context.g.surface3, borderRadius: BorderRadius.circular(Radii.xs)),
+    child: Text('$count', style: Type.codeSmall.copyWith(color: context.g.secondary)),
   );
 }
 
@@ -257,48 +298,68 @@ class Section extends StatelessWidget {
   }
 }
 
-/// Command or preview text in a mono block with a copy button.
+/// Command or preview text in a mono block (surface/2, radius 12) with a
+/// copy button. Commands get light highlighting: the program in semibold,
+/// flags in brand.
 class CodeBlock extends StatelessWidget {
   const CodeBlock(this.text, {super.key, this.prompt = false, this.maxLines});
   final String text;
   final bool prompt;
   final int? maxLines;
 
+  List<TextSpan> _spans(GubernColors g) {
+    if (!prompt) return [TextSpan(text: text)];
+    final out = <TextSpan>[TextSpan(text: r'$ ', style: TextStyle(color: g.muted))];
+    var first = true;
+    for (final m in RegExp(r'\s+|\S+').allMatches(text)) {
+      final p = m[0]!;
+      if (p.trim().isEmpty) {
+        out.add(TextSpan(text: p));
+      } else if (first) {
+        out.add(TextSpan(text: p, style: const TextStyle(fontWeight: FontWeight.w600)));
+        first = false;
+      } else if (p.startsWith('-')) {
+        out.add(TextSpan(text: p, style: TextStyle(color: g.brandText)));
+      } else {
+        out.add(TextSpan(text: p));
+      }
+    }
+    return out;
+  }
+
   @override
   Widget build(BuildContext context) {
     final g = context.g;
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
-      decoration: BoxDecoration(color: g.canvas, borderRadius: BorderRadius.circular(8), border: Border.all(color: g.border)),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      decoration: BoxDecoration(color: g.surfaceHigh, borderRadius: BorderRadius.circular(Radii.code)),
+      child: Stack(
         children: [
-          Expanded(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 14, 44, 14),
             child: ConstrainedBox(
               // Long output scrolls inside the block instead of reserving space.
-              constraints: BoxConstraints(maxHeight: maxLines == null ? double.infinity : maxLines! * 13 * 1.55),
+              constraints: BoxConstraints(maxHeight: maxLines == null ? double.infinity : maxLines! * 21),
               child: SingleChildScrollView(
-                child: SelectableText.rich(
-                  TextSpan(
-                    children: [
-                      if (prompt) TextSpan(text: r'$ ', style: mono(context, color: g.muted)),
-                      TextSpan(text: text, style: mono(context)),
-                    ],
-                  ),
-                ),
+                child: SelectableText.rich(TextSpan(style: Type.code.copyWith(color: g.text), children: _spans(g))),
               ),
             ),
           ),
-          IconButton(
-            tooltip: 'Copy',
-            visualDensity: VisualDensity.compact,
-            icon: Icon(Icons.content_copy_rounded, size: 16, color: g.muted),
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: text));
-              HapticFeedback.selectionClick();
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Copied'), duration: Duration(seconds: 1)));
-            },
+          Positioned(
+            right: 0,
+            top: 0,
+            child: SizedBox.square(
+              dimension: 44,
+              child: IconButton(
+                tooltip: 'Copy',
+                icon: Icon(LucideIcons.copy, size: 16, color: g.muted),
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: text));
+                  HapticFeedback.selectionClick();
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Copied'), duration: Duration(seconds: 1)));
+                },
+              ),
+            ),
           ),
         ],
       ),
@@ -837,7 +898,7 @@ class _SlideToConfirmState extends State<SlideToConfirm> with SingleTickerProvid
   late final AnimationController _c = AnimationController.unbounded(vsync: this);
   double _max = 1;
   bool _hinted = false;
-  static const _thumb = 50.0;
+  static const _thumb = 48.0;
 
   @override
   void dispose() {
@@ -879,8 +940,8 @@ class _SlideToConfirmState extends State<SlideToConfirm> with SingleTickerProvid
         builder: (context, c) {
           _max = math.max(1, c.maxWidth - _thumb - 8);
           return Container(
-            height: 58,
-            decoration: BoxDecoration(color: color.withValues(alpha: .10), borderRadius: BorderRadius.circular(12), border: Border.all(color: color.withValues(alpha: .45))),
+            height: 56,
+            decoration: BoxDecoration(color: color.withValues(alpha: .12), borderRadius: BorderRadius.circular(Radii.tile), border: Border.all(color: color.withValues(alpha: .40))),
             child: AnimatedBuilder(
               animation: _c,
               builder: (context, _) {
@@ -894,19 +955,20 @@ class _SlideToConfirmState extends State<SlideToConfirm> with SingleTickerProvid
                       top: 0,
                       bottom: 0,
                       width: x + _thumb + 4,
-                      child: Container(decoration: BoxDecoration(color: color.withValues(alpha: .16), borderRadius: BorderRadius.circular(11))),
+                      child: Container(decoration: BoxDecoration(color: color.withValues(alpha: .16), borderRadius: BorderRadius.circular(Radii.md))),
                     ),
-                    Center(
+                    Positioned(
+                      left: 4 + _thumb + 14,
                       child: Opacity(
                         opacity: (1 - p * 1.6).clamp(0, 1),
                         child: ExcludeSemantics(
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const SizedBox(width: 40),
-                              Text(widget.label, style: TextStyle(color: color, fontWeight: FontWeight.w600, fontSize: 15)),
-                              const SizedBox(width: 6),
-                              Icon(Icons.keyboard_double_arrow_right_rounded, color: color.withValues(alpha: .7), size: 18),
+                              Text(widget.label, style: Type.bodyStrong.copyWith(color: g.text)),
+                              const SizedBox(width: 14),
+                              Icon(LucideIcons.chevronRight, color: g.text.withValues(alpha: .7), size: 18),
+                              Transform.translate(offset: const Offset(-8, 0), child: Icon(LucideIcons.chevronRight, color: g.text.withValues(alpha: .7), size: 18)),
                             ],
                           ),
                         ),
@@ -930,8 +992,8 @@ class _SlideToConfirmState extends State<SlideToConfirm> with SingleTickerProvid
                           key: const ValueKey('slide-thumb'),
                           width: _thumb,
                           height: _thumb,
-                          decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(9)),
-                          child: Icon(p > .9 ? Icons.check_rounded : Icons.fingerprint_rounded, color: Colors.white, size: 26),
+                          decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(Radii.md)),
+                          child: Icon(p > .9 ? LucideIcons.check : LucideIcons.fingerprint, color: Colors.white, size: 22),
                         ),
                       ),
                     ),
@@ -957,12 +1019,12 @@ String timeAgo(DateTime t) {
 }
 
 IconData toolIcon(String tool) => switch (tool) {
-  'run_terminal' || 'run_command' || 'shell' => Icons.terminal_rounded,
-  'write_file' || 'edit_file' || 'create_file' => Icons.edit_note_rounded,
-  'read_file' || 'list_files' || 'list_dir' => Icons.description_outlined,
-  'git_commit' || 'git_add' || 'git_push' => Icons.commit_rounded,
-  'web_search' || 'web_fetch' || 'research' => Icons.travel_explore_rounded,
-  'devops' => Icons.dns_outlined,
-  'skill_install' => Icons.menu_book_outlined,
-  _ => Icons.extension_outlined,
+  'run_terminal' || 'run_command' || 'shell' => LucideIcons.squareTerminal,
+  'write_file' || 'edit_file' || 'create_file' => LucideIcons.filePen,
+  'read_file' || 'list_files' || 'list_dir' => LucideIcons.fileText,
+  'git_commit' || 'git_add' || 'git_push' => LucideIcons.gitCommitHorizontal,
+  'web_search' || 'web_fetch' || 'research' => LucideIcons.globe,
+  'devops' => LucideIcons.server,
+  'skill_install' => LucideIcons.bookOpen,
+  _ => LucideIcons.puzzle,
 };

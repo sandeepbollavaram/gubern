@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 
-/// Gubern's tokens, the same values as the dashboard
-/// (web/dashboard/src/index.css): quiet neutral surfaces, one brand blue,
-/// a violet for agent activity, and status colours that always come with
-/// an icon and a word. Flat colour only: no gradients.
+/// Gubern's tokens, from the Figma file "Gubern · Visual foundations":
+/// four stepped surfaces, four text levels, one brand blue, and risk colours
+/// that always come with an icon and a word. Glass is for controls only
+/// (the tab bar, the decision bar), never for content.
 @immutable
 class GubernColors extends ThemeExtension<GubernColors> {
   const GubernColors({
@@ -11,65 +11,125 @@ class GubernColors extends ThemeExtension<GubernColors> {
     required this.rail,
     required this.surface,
     required this.surfaceHigh,
+    required this.surface3,
     required this.border,
+    required this.divider,
     required this.text,
+    required this.secondary,
     required this.muted,
+    required this.disabled,
     required this.brand,
+    required this.brandText,
+    required this.brandPressed,
     required this.selected,
     required this.ai,
     required this.aiText,
     required this.ok,
     required this.warn,
+    required this.warnText,
     required this.critical,
+    required this.codePath,
+    required this.glassBar,
+    required this.glassDecision,
+    required this.glassStroke,
+    required this.ambient,
   });
 
-  final Color canvas, rail, surface, surfaceHigh, border, text, muted;
-  final Color brand, selected, ai, aiText, ok, warn, critical;
+  /// surface/0..3: the canvas, cards, insets (code, chips), raised
+  /// (avatars, selected segments, counts).
+  final Color canvas, rail, surface, surfaceHigh, surface3;
 
-  /// High risk sits between warning and danger.
-  Color get high => Color.lerp(warn, critical, .55)!;
+  /// The hairline around cards (6%) and dividers inside them (5%).
+  final Color border, divider;
+
+  /// text/primary, secondary, tertiary, disabled.
+  final Color text, secondary, muted, disabled;
+
+  /// brand/500; the brand as text and links (300 on dark); pressed (600);
+  /// the selected tint (brand at 16%).
+  final Color brand, brandText, brandPressed, selected;
+  final Color ai, aiText;
+
+  /// Risk: low, medium (with its readable text tone), high.
+  final Color ok, warn, warnText, critical;
+  final Color codePath;
+  final Color glassBar, glassDecision, glassStroke;
+
+  /// Whether the canvas carries the ambient light (the dark "instrument panel").
+  final bool ambient;
+
+  Color get high => critical;
 
   static const dark = GubernColors(
-    canvas: Color(0xFF0D0D0D),
-    rail: Color(0xFF0A0A0A),
-    surface: Color(0xFF141414),
-    surfaceHigh: Color(0xFF1C1C1C),
-    border: Color(0xFF2A2A2A),
-    text: Color(0xFFE8E8E8),
-    muted: Color(0xFF8F8F8F),
+    canvas: Color(0xFF0A0B0E),
+    rail: Color(0xFF0A0B0E),
+    surface: Color(0xFF121418),
+    surfaceHigh: Color(0xFF181B21),
+    surface3: Color(0xFF20242C),
+    border: Color(0x0FFFFFFF),
+    divider: Color(0x0DFFFFFF),
+    text: Color(0xFFF2F2F3),
+    secondary: Color(0xFFB7BAC3),
+    muted: Color(0xFF8B8F99),
+    disabled: Color(0xFF5B5F69),
     brand: Color(0xFF378ADD),
-    selected: Color(0xFF1A2A3A),
+    brandText: Color(0xFF6FB0F0),
+    brandPressed: Color(0xFF2C74BD),
+    selected: Color(0x29378ADD),
     ai: Color(0xFF534AB7),
     aiText: Color(0xFFA9A3EE),
-    ok: Color(0xFF1D9E75),
-    warn: Color(0xFFEF9F27),
-    critical: Color(0xFFD85A30),
+    ok: Color(0xFF3FBF7F),
+    warn: Color(0xFFE8A33D),
+    warnText: Color(0xFFF0B55A),
+    critical: Color(0xFFEF5B4F),
+    codePath: Color(0xFFC9B98A),
+    glassBar: Color(0x9E12141A),
+    glassDecision: Color(0xC7101217),
+    glassStroke: Color(0x17FFFFFF),
+    ambient: true,
   );
 
   static const light = GubernColors(
-    canvas: Color(0xFFFAFAF9),
-    rail: Color(0xFFF2F2EF),
+    canvas: Color(0xFFF3F5F8),
+    rail: Color(0xFFF3F5F8),
     surface: Color(0xFFFFFFFF),
-    surfaceHigh: Color(0xFFF4F4F2),
-    border: Color(0xFFE2E2DD),
-    text: Color(0xFF121212),
-    muted: Color(0xFF5F5F5F),
-    brand: Color(0xFF1F6CC3),
-    selected: Color(0xFFDCEAF8),
+    surfaceHigh: Color(0xFFF7F8FA),
+    surface3: Color(0xFFEEF1F5),
+    border: Color(0x12000000),
+    divider: Color(0x0F000000),
+    text: Color(0xFF0F1218),
+    secondary: Color(0xFF3D434F),
+    muted: Color(0xFF667080),
+    disabled: Color(0xFFA0A7B4),
+    brand: Color(0xFF2C74BD),
+    brandText: Color(0xFF2C74BD),
+    brandPressed: Color(0xFF235E9A),
+    selected: Color(0x1F378ADD),
     ai: Color(0xFF4A42A8),
     aiText: Color(0xFF433B9C),
-    ok: Color(0xFF117957),
-    warn: Color(0xFFB4650A),
-    critical: Color(0xFFB8461E),
+    ok: Color(0xFF1E8F5A),
+    warn: Color(0xFFB7791F),
+    warnText: Color(0xFF8F5E12),
+    critical: Color(0xFFD23F34),
+    codePath: Color(0xFF7A5B12),
+    glassBar: Color(0xB8FFFFFF),
+    glassDecision: Color(0xDBFFFFFF),
+    glassStroke: Color(0x14000000),
+    ambient: false,
   );
 
   /// Colour for an approval risk label ("LOW RISK", "HIGH RISK", ...).
   Color risk(String risk) {
     final r = risk.toUpperCase();
-    if (r.startsWith('CRITICAL')) return critical;
-    if (r.startsWith('HIGH')) return high;
+    if (r.startsWith('CRITICAL') || r.startsWith('HIGH')) return critical;
     if (r.startsWith('MEDIUM')) return warn;
     return ok;
+  }
+
+  /// The readable text colour for a risk (medium uses its lighter text tone).
+  Color riskText(String risk) {
+    final c = this.risk(risk);
+    return c == warn ? warnText : c;
   }
 
   @override
@@ -85,16 +145,28 @@ class GubernColors extends ThemeExtension<GubernColors> {
       rail: l(rail, o.rail),
       surface: l(surface, o.surface),
       surfaceHigh: l(surfaceHigh, o.surfaceHigh),
+      surface3: l(surface3, o.surface3),
       border: l(border, o.border),
+      divider: l(divider, o.divider),
       text: l(text, o.text),
+      secondary: l(secondary, o.secondary),
       muted: l(muted, o.muted),
+      disabled: l(disabled, o.disabled),
       brand: l(brand, o.brand),
+      brandText: l(brandText, o.brandText),
+      brandPressed: l(brandPressed, o.brandPressed),
       selected: l(selected, o.selected),
       ai: l(ai, o.ai),
       aiText: l(aiText, o.aiText),
       ok: l(ok, o.ok),
       warn: l(warn, o.warn),
+      warnText: l(warnText, o.warnText),
       critical: l(critical, o.critical),
+      codePath: l(codePath, o.codePath),
+      glassBar: l(glassBar, o.glassBar),
+      glassDecision: l(glassDecision, o.glassDecision),
+      glassStroke: l(glassStroke, o.glassStroke),
+      ambient: t < .5 ? ambient : o.ambient,
     );
   }
 }
@@ -105,6 +177,31 @@ extension GubernTheme on BuildContext {
 
 const sansFamily = 'FiraSans';
 const monoFamily = 'FiraCode';
+
+/// Corner radii (radius/* in the foundations).
+class Radii {
+  static const xs = 6.0, sm = 10.0, code = 12.0, md = 14.0, tile = 16.0, lg = 18.0, xl = 22.0, xxl = 28.0, pill = 999.0;
+}
+
+/// The type scale (Typography in the foundations). Colour comes from the caller.
+class Type {
+  static const display = TextStyle(fontFamily: sansFamily, fontSize: 34, height: 40 / 34, fontWeight: FontWeight.w700, letterSpacing: -.6);
+  static const title1 = TextStyle(fontFamily: sansFamily, fontSize: 28, height: 34 / 28, fontWeight: FontWeight.w700, letterSpacing: -.4);
+  static const title2 = TextStyle(fontFamily: sansFamily, fontSize: 22, height: 28 / 22, fontWeight: FontWeight.w700, letterSpacing: -.2);
+  static const headline = TextStyle(fontFamily: sansFamily, fontSize: 18, height: 24 / 18, fontWeight: FontWeight.w600);
+  static const body = TextStyle(fontFamily: sansFamily, fontSize: 16, height: 23 / 16, fontWeight: FontWeight.w400);
+  static const bodyStrong = TextStyle(fontFamily: sansFamily, fontSize: 16, height: 23 / 16, fontWeight: FontWeight.w600);
+  static const callout = TextStyle(fontFamily: sansFamily, fontSize: 14, height: 20 / 14, fontWeight: FontWeight.w400);
+  static const calloutStrong = TextStyle(fontFamily: sansFamily, fontSize: 14, height: 20 / 14, fontWeight: FontWeight.w600);
+  static const caption = TextStyle(fontFamily: sansFamily, fontSize: 12, height: 16 / 12, fontWeight: FontWeight.w500, letterSpacing: .2);
+  static const captionStrong = TextStyle(fontFamily: sansFamily, fontSize: 12, height: 16 / 12, fontWeight: FontWeight.w600, letterSpacing: .2);
+  static const overline = TextStyle(fontFamily: sansFamily, fontSize: 11, height: 14 / 11, fontWeight: FontWeight.w600, letterSpacing: .8);
+  static const code = TextStyle(fontFamily: monoFamily, fontSize: 14, height: 21 / 14, fontWeight: FontWeight.w500);
+  static const codeInline = TextStyle(fontFamily: monoFamily, fontSize: 14, height: 23 / 14, fontWeight: FontWeight.w400);
+  static const codeSmall = TextStyle(fontFamily: monoFamily, fontSize: 12, height: 18 / 12, fontWeight: FontWeight.w500);
+  static const codeLarge = TextStyle(fontFamily: monoFamily, fontSize: 24, height: 30 / 24, fontWeight: FontWeight.w500);
+  static const stat = TextStyle(fontFamily: sansFamily, fontSize: 28, height: 32 / 28, fontWeight: FontWeight.w600);
+}
 
 TextStyle mono(BuildContext context, {double size = 13, Color? color, FontWeight weight = FontWeight.w400}) =>
     TextStyle(fontFamily: monoFamily, fontSize: size, height: 1.55, fontWeight: weight, color: color ?? context.g.text);
@@ -140,90 +237,86 @@ ThemeData buildTheme(Brightness brightness) {
     extensions: [g],
     splashFactory: InkSparkle.splashFactory,
     textTheme: t.copyWith(
-      headlineLarge: t.headlineLarge?.copyWith(fontWeight: FontWeight.w600, letterSpacing: -.6, height: 1.15),
-      headlineMedium: t.headlineMedium?.copyWith(fontWeight: FontWeight.w600, letterSpacing: -.4),
-      headlineSmall: t.headlineSmall?.copyWith(fontWeight: FontWeight.w600, letterSpacing: -.3),
-      titleLarge: t.titleLarge?.copyWith(fontWeight: FontWeight.w600, letterSpacing: -.2),
-      titleMedium: t.titleMedium?.copyWith(fontWeight: FontWeight.w600),
-      bodyLarge: t.bodyLarge?.copyWith(height: 1.55, fontSize: 16),
-      bodyMedium: t.bodyMedium?.copyWith(height: 1.5, fontSize: 15),
-      bodySmall: t.bodySmall?.copyWith(color: g.muted, fontSize: 13),
-      labelLarge: t.labelLarge?.copyWith(fontWeight: FontWeight.w500, fontSize: 15),
+      displaySmall: Type.display.copyWith(color: g.text),
+      headlineLarge: Type.title1.copyWith(color: g.text),
+      headlineMedium: Type.title1.copyWith(color: g.text),
+      headlineSmall: Type.title2.copyWith(color: g.text),
+      titleLarge: Type.headline.copyWith(color: g.text),
+      titleMedium: Type.bodyStrong.copyWith(color: g.text),
+      bodyLarge: Type.body.copyWith(color: g.text),
+      bodyMedium: Type.callout.copyWith(color: g.text, fontSize: 15, height: 1.5),
+      bodySmall: Type.caption.copyWith(color: g.muted),
+      labelLarge: Type.bodyStrong.copyWith(fontSize: 15),
     ),
     appBarTheme: AppBarTheme(
-      backgroundColor: g.canvas,
+      backgroundColor: Colors.transparent,
       surfaceTintColor: Colors.transparent,
       foregroundColor: g.text,
       elevation: 0,
       scrolledUnderElevation: 0,
-      centerTitle: false,
-      titleTextStyle: TextStyle(fontFamily: sansFamily, fontSize: 18, fontWeight: FontWeight.w600, color: g.text),
+      centerTitle: true,
+      titleTextStyle: Type.bodyStrong.copyWith(color: g.text),
     ),
-    navigationBarTheme: NavigationBarThemeData(
-      backgroundColor: g.rail,
-      surfaceTintColor: Colors.transparent,
-      indicatorColor: g.selected,
-      height: 68,
-      labelTextStyle: WidgetStateProperty.resolveWith(
-        (s) => TextStyle(fontFamily: sansFamily, fontSize: 12, fontWeight: s.contains(WidgetState.selected) ? FontWeight.w600 : FontWeight.w400, color: s.contains(WidgetState.selected) ? g.text : g.muted),
-      ),
-      iconTheme: WidgetStateProperty.resolveWith((s) => IconThemeData(size: 22, color: s.contains(WidgetState.selected) ? g.brand : g.muted)),
-    ),
-    cardTheme: CardThemeData(color: g.surface, elevation: 0, margin: EdgeInsets.zero, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: g.border))),
+    cardTheme: CardThemeData(color: g.surface, elevation: 0, margin: EdgeInsets.zero, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Radii.lg), side: BorderSide(color: g.border))),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: g.surface,
+      fillColor: g.surfaceHigh,
       labelStyle: TextStyle(color: g.muted),
       hintStyle: TextStyle(color: g.muted),
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: g.border)),
-      enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: g.border)),
-      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide(color: g.brand, width: 1.5)),
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(Radii.md), borderSide: BorderSide(color: g.border)),
+      enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(Radii.md), borderSide: BorderSide(color: g.border)),
+      focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(Radii.md), borderSide: BorderSide(color: g.brand, width: 1.5)),
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         backgroundColor: g.brand,
         foregroundColor: Colors.white,
-        disabledBackgroundColor: g.surfaceHigh,
-        minimumSize: const Size.fromHeight(50),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        textStyle: const TextStyle(fontFamily: sansFamily, fontSize: 16, fontWeight: FontWeight.w500),
+        disabledBackgroundColor: g.surface3,
+        minimumSize: const Size.fromHeight(52),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Radii.tile)),
+        textStyle: Type.bodyStrong,
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         foregroundColor: g.text,
-        minimumSize: const Size.fromHeight(50),
-        side: BorderSide(color: g.border),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        textStyle: const TextStyle(fontFamily: sansFamily, fontSize: 16, fontWeight: FontWeight.w500),
+        minimumSize: const Size.fromHeight(48),
+        side: BorderSide(color: brightness == Brightness.dark ? const Color(0x24FFFFFF) : const Color(0x24000000)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Radii.md)),
+        textStyle: Type.bodyStrong,
       ),
     ),
-    textButtonTheme: TextButtonThemeData(style: TextButton.styleFrom(foregroundColor: g.brand, minimumSize: const Size(44, 44))),
-    iconButtonTheme: IconButtonThemeData(style: IconButton.styleFrom(foregroundColor: g.muted, minimumSize: const Size(44, 44))),
+    textButtonTheme: TextButtonThemeData(style: TextButton.styleFrom(foregroundColor: g.brandText, minimumSize: const Size(44, 44), textStyle: Type.body)),
+    iconButtonTheme: IconButtonThemeData(style: IconButton.styleFrom(foregroundColor: g.secondary, minimumSize: const Size(44, 44))),
     bottomSheetTheme: BottomSheetThemeData(
       backgroundColor: g.surface,
       surfaceTintColor: Colors.transparent,
       showDragHandle: true,
-      dragHandleColor: g.border,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
+      dragHandleColor: g.surface3,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(Radii.xxl))),
     ),
-    dialogTheme: DialogThemeData(backgroundColor: g.surface, surfaceTintColor: Colors.transparent, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
+    dialogTheme: DialogThemeData(backgroundColor: g.surface, surfaceTintColor: Colors.transparent, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Radii.xl))),
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
-      backgroundColor: g.surfaceHigh,
-      contentTextStyle: TextStyle(fontFamily: sansFamily, color: g.text),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: BorderSide(color: g.border)),
+      backgroundColor: g.surface3,
+      contentTextStyle: Type.callout.copyWith(color: g.text),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Radii.md), side: BorderSide(color: g.border)),
     ),
-    dividerTheme: DividerThemeData(color: g.border, thickness: 1, space: 1),
+    dividerTheme: DividerThemeData(color: g.divider, thickness: 1, space: 1),
     chipTheme: ChipThemeData(
-      backgroundColor: g.surface,
+      backgroundColor: g.surfaceHigh,
       selectedColor: g.selected,
       side: BorderSide(color: g.border),
-      labelStyle: TextStyle(fontFamily: sansFamily, color: g.text, fontSize: 13),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      labelStyle: Type.caption.copyWith(color: g.secondary),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Radii.xs)),
     ),
-    progressIndicatorTheme: ProgressIndicatorThemeData(color: g.brand, linearTrackColor: g.surfaceHigh),
+    switchTheme: SwitchThemeData(
+      trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? g.brand : g.surface3),
+      thumbColor: const WidgetStatePropertyAll(Colors.white),
+      trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
+    ),
+    progressIndicatorTheme: ProgressIndicatorThemeData(color: g.brand, linearTrackColor: g.surface3),
     pageTransitionsTheme: const PageTransitionsTheme(builders: {
       TargetPlatform.android: FadeForwardsPageTransitionsBuilder(),
       TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
