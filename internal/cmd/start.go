@@ -971,6 +971,14 @@ func runStart(ctx context.Context, pidfile string) error {
 		out := make([]api.RouteHealth, len(stats))
 		for i, s := range stats {
 			out[i] = api.RouteHealth{Name: s.Name, Protocol: s.Protocol, Listen: s.Listen, Active: s.Active}
+			for _, b := range s.BackendHealth {
+				bh := api.BackendHealth{Addr: b.Addr, State: b.State, Failures: b.Failures, Ejections: b.Ejections, LastError: b.LastError}
+				if !b.EjectedUntil.IsZero() {
+					until := b.EjectedUntil
+					bh.EjectedUntil = &until
+				}
+				out[i].Backends = append(out[i].Backends, bh)
+			}
 		}
 		return out
 	})

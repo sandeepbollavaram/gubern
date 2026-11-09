@@ -562,7 +562,8 @@ Updated 2026-11-08 04:35 IST. Local commits only.
 - **P.2a done:** replication framework (`internal/cluster/replicate.go`, design `track-p2-replicated-state.md`): commands in the Raft log, leader-stamped time, coded errors across nodes, per-store snapshots, follower read-your-writes, forwarding over HTTP with an HMAC (`forward.go`).
 - **P.2b done:** approvals replicated (create, decide, cancel, expire, orphans); hooks and audit only on the owning node; the server wires it in cluster mode, which now requires `GUBERN_CLUSTER_SECRET`.
 - **P.2c done:** identity replicated as recorded SQL with row-count checks (`internal/identity/journal.go`), API keys as hashed put/revoke (`internal/auth/replicate.go`), a read barrier (`Replicator.Sync`) before writes that read, seeding from the bootstrap node, and cluster startup that flushes startup keys and binds keys once a leader exists.
-- **Next:** P.3 lease queue, P.4 proxy outlier ejection and breaker, P.5 the leader-kill gate.
+- **P.4 done:** HTTP/HTTPS/H3 routes keep failing backends out of rotation (`internal/proxy/http/outlier.go`): passive outlier ejection with a breaker per backend (5 failures in a row → out 30 s, doubling to 5 min, one trial request, never more than half the backends), and the route's `health_check`, which the proxy previously ignored, now actively probes each backend in parallel. Backend states reach `/health` and the dashboard Routes page, whose health dot was hard-coded green.
+- **Next:** P.3 lease queue, then P.5 the leader-kill gate.
 
 **Next:** Track P.2, and the open decisions: switching the Windows default to AppContainer, and the network default.
 

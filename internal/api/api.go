@@ -410,6 +410,20 @@ type RouteHealth struct {
 	Protocol string `json:"protocol"`
 	Listen   string `json:"listen"`
 	Active   int64  `json:"active"`
+	// Backends is each backend's state on HTTP routes: healthy, degraded,
+	// ejected (too many failures in a row), half-open or down (failing its
+	// health check).
+	Backends []BackendHealth `json:"backends,omitempty"`
+}
+
+// BackendHealth is one proxy backend's state.
+type BackendHealth struct {
+	Addr         string     `json:"addr"`
+	State        string     `json:"state"`
+	Failures     int        `json:"consecutive_failures"`
+	Ejections    int        `json:"ejections,omitempty"`
+	EjectedUntil *time.Time `json:"ejected_until,omitempty"`
+	LastError    string     `json:"last_error,omitempty"`
 }
 
 // SetRouteStats registers a callback supplying live per-route stats for the

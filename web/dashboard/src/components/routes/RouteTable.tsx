@@ -1,4 +1,12 @@
 import type { RouteHealth } from "../../types";
+import { routeHealthLevel } from "../../types";
+
+function healthTitle(r: RouteHealth): string {
+  const bs = r.backends ?? [];
+  if (bs.length === 0) return "No backend health data for this route";
+  const out = bs.filter((b) => b.state === "ejected" || b.state === "down").length;
+  return out === 0 ? `${bs.length} of ${bs.length} backends in rotation` : `${bs.length - out} of ${bs.length} backends in rotation`;
+}
 import { ProtocolBadge } from "./ProtocolBadge";
 import { StatusDot } from "../ui/StatusDot";
 
@@ -43,8 +51,8 @@ export function RouteTable({ routes, onRowClick }: Props) {
               </td>
               <td className="px-4 py-2 font-mono text-muted-foreground">{r.listen}</td>
               <td className="px-4 py-2">{r.active}</td>
-              <td className="px-4 py-2">
-                <StatusDot status="green" />
+              <td className="px-4 py-2" title={healthTitle(r)}>
+                <StatusDot status={routeHealthLevel(r)} />
               </td>
               <td className="px-4 py-2 text-right" onClick={(e) => e.stopPropagation()}>
                 <button className="text-xs text-muted-foreground hover:text-foreground" disabled>

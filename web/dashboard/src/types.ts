@@ -6,6 +6,29 @@ export interface RouteHealth {
   protocol: string;
   listen: string;
   active: number;
+  /** HTTP routes: each backend's state from the proxy's health tracking. */
+  backends?: BackendHealth[];
+}
+
+// BackendHealth mirrors api.BackendHealth.
+export interface BackendHealth {
+  addr: string;
+  state: "healthy" | "degraded" | "ejected" | "half-open" | "down";
+  consecutive_failures: number;
+  ejections?: number;
+  ejected_until?: string;
+  last_error?: string;
+}
+
+/** A route's overall health from its backends: all fine, some out, all out,
+ * or unknown (no backend data, e.g. tcp/udp routes). */
+export function routeHealthLevel(r: RouteHealth): "green" | "amber" | "red" | "gray" {
+  const bs = r.backends ?? [];
+  if (bs.length === 0) return "gray";
+  const out = bs.filter((b) => b.state === "ejected" || b.state === "down").length;
+  if (out === bs.length) return "red";
+  if (out > 0 || bs.some((b) => b.state !== "healthy")) return "amber";
+  return "green";
 }
 
 // HealthResponse mirrors api.healthResponse (GET /health).

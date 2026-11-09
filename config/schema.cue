@@ -70,6 +70,11 @@ package vortex
 }
 
 // #HealthCheck describes how a route's backends are probed.
+// #HealthCheck probes every backend of an http/https/h3 route with GET path
+// on the interval; a backend that doesn't answer 2xx or 3xx gets no traffic
+// until a probe passes. Without it, backends are still watched passively:
+// five failed requests in a row take a backend out for 30 s (doubling on
+// repeats, up to 5 min), never more than half the backends at once.
 #HealthCheck: {
 	path:     string & !="" | *"/health"
 	interval: #Duration | *"10s"

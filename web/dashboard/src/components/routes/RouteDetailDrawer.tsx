@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import type { RouteHealth } from "../../types";
+import type { BackendHealth, RouteHealth } from "../../types";
 import { ProtocolBadge } from "./ProtocolBadge";
 
 interface Props {
@@ -7,9 +7,9 @@ interface Props {
   onClose: () => void;
 }
 
-// RouteDetailDrawer slides in from the right showing a route's details. Backend
-// list, health checks, rate limits, and plugins are placeholders until the
-// management API exposes full route config (M8).
+// RouteDetailDrawer slides in from the right showing a route's details and
+// each backend's live health. Rate limits and plugins are placeholders until
+// the management API exposes full route config (M8).
 export function RouteDetailDrawer({ route, onClose }: Props) {
   if (!route) return null;
   return (
@@ -37,9 +37,25 @@ export function RouteDetailDrawer({ route, onClose }: Props) {
           </Field>
 
           <Section title="Backends">
-            <p className="text-muted-foreground">
-              Backend detail requires the route config API (coming in M8).
-            </p>
+            {(route.backends ?? []).length === 0 ? (
+              <p className="text-muted-foreground">No backend health data for this route.</p>
+            ) : (
+              <ul className="space-y-2">
+                {(route.backends ?? []).map((b) => (
+                  <li key={b.addr}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono">{b.addr}</span>
+                      <span className={backendClass(b.state)}>{backendLabel(b)}</span>
+                    </div>
+                    {b.state !== "healthy" && b.last_error && (
+                      <div className="mt-0.5 truncate text-xs text-muted-foreground" title={b.last_error}>
+                        {b.last_error}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
           </Section>
           <Section title="Rate limit">
             <p className="text-muted-foreground">Not exposed yet.</p>
@@ -51,6 +67,29 @@ export function RouteDetailDrawer({ route, onClose }: Props) {
       </div>
     </div>
   );
+}
+
+function backendLabel(b: BackendHealth): string {
+  switch (b.state) {
+    case "ejected":
+      return b.ejected_until
+        ? `Out until ${new Date(b.ejected_until).toLocaleTimeString()} (${b.consecutive_failures} failures in a row)`
+        : "Out after repeated failures";
+    case "half-open":
+      return "Trying one request";
+    case "down":
+      return "Failing its health check";
+    case "degraded":
+      return `${b.consecutive_failures} recent failure${b.consecutive_failures === 1 ? "" : "s"}`;
+    default:
+      return "Healthy";
+  }
+}
+
+function backendClass(state: BackendHealth["state"]): string {
+  if (state === "healthy") return "text-xs text-success";
+  if (state === "degraded" || state === "half-open") return "text-xs text-warning";
+  return "text-xs text-danger";
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {

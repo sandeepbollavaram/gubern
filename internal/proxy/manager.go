@@ -80,6 +80,8 @@ type RouteStats struct {
 	Active   int64
 	Total    int64
 	Backends int
+	// BackendHealth is each backend's state on HTTP routes (nil otherwise).
+	BackendHealth []proxyhttp.BackendHealth
 }
 
 // route is one configured route plus its live listener.
@@ -90,6 +92,7 @@ type route struct {
 	backends int
 	run      func(context.Context) error
 	stats    func() (active, total int64)
+	health   func() []proxyhttp.BackendHealth
 }
 
 // Manager owns all data-plane listeners derived from the config.
@@ -214,6 +217,7 @@ func (m *Manager) buildHTTP(rc config.Route, useTLS bool) (*route, error) {
 		Timeout:      parseTimeout(rc.Timeout),
 		HookChain:    hookChain,
 		RouteName:    rc.Name,
+		HealthCheck:  healthCheckConfig(rc.HealthCheck),
 	})
 	if err != nil {
 		return nil, err
@@ -264,12 +268,29 @@ func (m *Manager) buildHTTP(rc config.Route, useTLS bool) (*route, error) {
 	}
 	return &route{
 		cfg: rc, protocol: proto, listen: srvCfg.Addr, backends: len(rc.Backends),
-		run: srv.ListenAndServe,
+		run: func(ctx context.Context) error {
+			go handler.RunHealthChecks(ctx)
+			return srv.ListenAndServe(ctx)
+		},
 		stats: func() (int64, int64) {
 			s := srv.Stats()
 			return s.ActiveConns, s.TotalReqs
 		},
+		health: handler.BackendHealth,
 	}, nil
+}
+
+// healthCheckConfig turns a route's health_check into the proxy's (nil when
+// the route has none). An unparsable interval falls back to 10 s.
+func healthCheckConfig(hc *config.HealthCheck) *proxyhttp.HealthCheckConfig {
+	if hc == nil || hc.Path == "" {
+		return nil
+	}
+	iv, err := time.ParseDuration(hc.Interval)
+	if err != nil || iv <= 0 {
+		iv = 10 * time.Second
+	}
+	return &proxyhttp.HealthCheckConfig{Path: hc.Path, Interval: iv}
 }
 
 // l7TLSConfig returns the edge TLS config for an https/h3 route. With
@@ -406,6 +427,7 @@ func (m *Manager) buildH3(rc config.Route) (*route, error) {
 		Timeout:      parseTimeout(rc.Timeout),
 		HookChain:    hookChain,
 		RouteName:    rc.Name,
+		HealthCheck:  healthCheckConfig(rc.HealthCheck),
 	})
 	if err != nil {
 		return nil, err
@@ -441,11 +463,15 @@ func (m *Manager) buildH3(rc config.Route) (*route, error) {
 	}
 	return &route{
 		cfg: rc, protocol: "h3", listen: m.listenAddr(rc.Listen), backends: len(rc.Backends),
-		run: ds.ListenAndServe,
+		run: func(ctx context.Context) error {
+			go handler.RunHealthChecks(ctx)
+			return ds.ListenAndServe(ctx)
+		},
 		stats: func() (int64, int64) {
 			s := ds.Stats()
 			return s.TCP.ActiveConns, s.TCP.TotalReqs
 		},
+		health: handler.BackendHealth,
 	}, nil
 }
 
@@ -510,14 +536,18 @@ func (m *Manager) Stats() []RouteStats {
 	out := make([]RouteStats, 0, len(m.routes))
 	for _, r := range m.routes {
 		active, total := r.stats()
-		out = append(out, RouteStats{
+		rs := RouteStats{
 			Name:     r.cfg.Name,
 			Protocol: r.protocol,
 			Listen:   r.listen,
 			Active:   active,
 			Total:    total,
 			Backends: r.backends,
-		})
+		}
+		if r.health != nil {
+			rs.BackendHealth = r.health()
+		}
+		out = append(out, rs)
 	}
 	return out
 }

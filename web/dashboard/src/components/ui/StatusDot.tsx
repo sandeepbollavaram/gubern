@@ -1,9 +1,10 @@
-type Status = "green" | "amber" | "red";
+type Status = "green" | "amber" | "red" | "gray";
 
 const COLOR: Record<Status, string> = {
   green: "bg-green-500",
   amber: "bg-amber-500",
   red: "bg-red-500",
+  gray: "bg-zinc-500",
 };
 
 // StatusDot is a small coloured liveness indicator.
