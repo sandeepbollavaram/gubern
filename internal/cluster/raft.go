@@ -7,7 +7,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -37,7 +36,7 @@ type RaftNode struct {
 	cfg   RaftConfig
 	raft  *raft.Raft
 	trans *raft.NetworkTransport
-	fsm   *configFSM
+	fsm   *multiFSM
 	addr  string
 	store io.Closer // the BoltDB store when DataDir is set
 }
@@ -112,7 +111,7 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 		return fail(fmt.Errorf("cluster: reading raft state: %w", err))
 	}
 
-	fsm := &configFSM{}
+	fsm := newMultiFSM()
 	r, err := raft.NewRaft(rc, fsm, logStore, stableStore, snapStore, trans)
 	if err != nil {
 		return fail(fmt.Errorf("cluster: creating raft: %w", err))
@@ -134,6 +133,31 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 	}
 
 	return &RaftNode{cfg: cfg, raft: r, trans: trans, fsm: fsm, addr: string(trans.LocalAddr()), store: closer}, nil
+}
+
+// applyEntry proposes a log entry on the leader and returns the FSM's
+// response once it is committed and applied.
+func (n *RaftNode) applyEntry(data []byte, timeout time.Duration) (interface{}, error) {
+	if n.raft.State() != raft.Leader {
+		return nil, ErrNotLeader
+	}
+	if timeout <= 0 {
+		timeout = raftApplyTimeout
+	}
+	fut := n.raft.Apply(data, timeout)
+	if err := fut.Error(); err != nil {
+		if errors.Is(err, raft.ErrNotLeader) || errors.Is(err, raft.ErrLeadershipLost) {
+			return nil, ErrNotLeader
+		}
+		return nil, fmt.Errorf("cluster: applying command: %w", err)
+	}
+	return fut.Response(), nil
+}
+
+// LeaderID returns the current leader's Raft server id, or "" if unknown.
+func (n *RaftNode) LeaderID() string {
+	_, id := n.raft.LeaderWithID()
+	return string(id)
 }
 
 // Apply submits a command to the Raft log. It returns ErrNotLeader when this
@@ -226,53 +250,3 @@ func (n *RaftNode) Snapshot() error {
 	}
 	return nil
 }
-
-// configFSM is a minimal Raft FSM that holds the latest replicated config bytes.
-// Config replication is last-write-wins: each Apply replaces the stored state.
-type configFSM struct {
-	mu    sync.Mutex
-	state []byte
-}
-
-// Apply stores the committed command as the current config state.
-func (f *configFSM) Apply(log *raft.Log) interface{} {
-	f.mu.Lock()
-	f.state = append([]byte(nil), log.Data...)
-	f.mu.Unlock()
-	return nil
-}
-
-// Snapshot returns a point-in-time copy of the config state.
-func (f *configFSM) Snapshot() (raft.FSMSnapshot, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return &configSnapshot{state: append([]byte(nil), f.state...)}, nil
-}
-
-// Restore replaces the config state from a snapshot.
-func (f *configFSM) Restore(rc io.ReadCloser) error {
-	defer func() { _ = rc.Close() }()
-	data, err := io.ReadAll(rc)
-	if err != nil {
-		return err
-	}
-	f.mu.Lock()
-	f.state = data
-	f.mu.Unlock()
-	return nil
-}
-
-// configSnapshot persists the config state to a snapshot sink.
-type configSnapshot struct {
-	state []byte
-}
-
-func (s *configSnapshot) Persist(sink raft.SnapshotSink) error {
-	if _, err := sink.Write(s.state); err != nil {
-		_ = sink.Cancel()
-		return err
-	}
-	return sink.Close()
-}
-
-func (s *configSnapshot) Release() {}
