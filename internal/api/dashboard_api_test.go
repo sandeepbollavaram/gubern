@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sandeepbollavaram/vortex/internal/audit"
@@ -55,6 +56,25 @@ func TestAPI_StatusReturnsNodeID(t *testing.T) {
 	}
 	if body.NodeID != "abc123" {
 		t.Errorf("node_id = %q, want abc123", body.NodeID)
+	}
+}
+
+func TestAPI_RoutesListsRouteHealth(t *testing.T) {
+	s := dashServer(t)
+	rec := serve(s, loopbackReq(http.MethodGet, "/api/routes"))
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"routes":[]}` {
+		t.Fatalf("no route stats: %d %q, want an empty list", rec.Code, rec.Body.String())
+	}
+	s.SetRouteStats(func() []RouteHealth {
+		return []RouteHealth{{Name: "api", Protocol: "https", Listen: ":8444", Backends: []BackendHealth{{Addr: "10.0.0.7:8080", State: "degraded"}}}}
+	})
+	rec = serve(s, loopbackReq(http.MethodGet, "/api/routes"))
+	var body struct{ Routes []RouteHealth }
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Routes) != 1 || body.Routes[0].Listen != ":8444" || body.Routes[0].Backends[0].State != "degraded" {
+		t.Errorf("routes = %+v", body.Routes)
 	}
 }
 

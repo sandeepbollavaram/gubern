@@ -493,6 +493,7 @@ func New(addr string, holder *config.Holder, version string, log *slog.Logger) *
 
 	// Dashboard data endpoints (protected: localhost or valid key).
 	s.route(mux, "GET /api/status", http.HandlerFunc(s.handleStatus))
+	s.route(mux, "GET /api/routes", http.HandlerFunc(s.handleRoutes))
 	s.route(mux, "GET /api/ai/cost", http.HandlerFunc(s.handleAICost))
 	s.route(mux, "GET /api/keys/status", http.HandlerFunc(s.handleKeyStatus))
 	s.route(mux, "GET /api/healing/status", http.HandlerFunc(s.handleHealingStatus))

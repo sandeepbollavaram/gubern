@@ -438,6 +438,43 @@ class RunCheckpoint {
   final List<String> files;
 }
 
+/// One proxy route's live health (GET /api/routes).
+class RouteInfo {
+  RouteInfo.fromJson(Map<String, dynamic> j)
+    : name = j['name'] as String? ?? '',
+      protocol = j['protocol'] as String? ?? '',
+      listen = j['listen'] as String? ?? '',
+      active = (j['active'] as num?)?.toInt() ?? 0,
+      backends = [for (final b in (j['backends'] as List? ?? const [])) BackendInfo.fromJson(b as Map<String, dynamic>)];
+  final String name, protocol, listen;
+  final int active;
+  final List<BackendInfo> backends;
+
+  /// Backends not serving normally (slow, ejected, half-open or down).
+  List<BackendInfo> get unhealthy => backends.where((b) => b.state != 'healthy').toList();
+
+  /// "healthy", "degraded" (some backends unhealthy) or "down" (none healthy).
+  String get health {
+    if (backends.isEmpty) return 'healthy';
+    final bad = unhealthy.length;
+    if (bad == 0) return 'healthy';
+    return bad == backends.length ? 'down' : 'degraded';
+  }
+}
+
+class BackendInfo {
+  BackendInfo.fromJson(Map<String, dynamic> j)
+    : addr = j['addr'] as String? ?? '',
+      state = j['state'] as String? ?? 'healthy',
+      failures = (j['consecutive_failures'] as num?)?.toInt() ?? 0,
+      ejections = (j['ejections'] as num?)?.toInt() ?? 0,
+      ejectedUntil = DateTime.tryParse(j['ejected_until'] as String? ?? '')?.toLocal(),
+      lastError = j['last_error'] as String? ?? '';
+  final String addr, state, lastError;
+  final int failures, ejections;
+  final DateTime? ejectedUntil;
+}
+
 class RunInfo {
   RunInfo.fromJson(Map<String, dynamic> j)
     : id = j['id'] as String? ?? '',
@@ -544,6 +581,11 @@ extension GubernReads on GubernApi {
   }
 
   Future<StatusInfo> status() async => StatusInfo.fromJson(await _get('/api/status'));
+  Future<List<RouteInfo>> routes() async {
+    final b = await _get('/api/routes');
+    return [for (final r in (b['routes'] as List? ?? const [])) RouteInfo.fromJson(r as Map<String, dynamic>)];
+  }
+
   Future<CostInfo> cost() async => CostInfo.fromJson(await _get('/api/ai/cost'));
   Future<HealingInfo> healing() async => HealingInfo.fromJson(await _get('/api/healing/status'));
 

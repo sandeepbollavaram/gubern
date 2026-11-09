@@ -13,7 +13,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gubern_mobile/src/api.dart';
 import 'package:gubern_mobile/src/credential_store.dart';
+import 'package:gubern_mobile/src/hub.dart';
 import 'package:gubern_mobile/src/screens/approval.dart';
+import 'package:gubern_mobile/src/screens/operate.dart';
 import 'package:gubern_mobile/src/screens/shell.dart';
 import 'package:gubern_mobile/src/stepup.dart';
 import 'package:gubern_mobile/src/ui/theme.dart';
@@ -67,19 +69,76 @@ final approvalJson = <Map<String, dynamic>>[
 ];
 
 /// A local stand-in for the server's read API, with the design's sample data.
-Object? respond(String path) {
+Object? respond(Uri uri) {
+  final path = uri.path;
+  final sid = uri.queryParameters['session_id'];
   final now = DateTime.now().toUtc().toIso8601String();
   if (path.startsWith('/api/approvals/')) return approvalJson.firstWhere((a) => a['id'] == path.split('/').last);
   return switch (path) {
-    '/api/approvals' => {'approvals': approvalJson},
+    '/api/approvals' => {'approvals': [for (final a in approvalJson) if (sid == null || a['session_id'] == sid) a]},
     '/api/attention' => {
       'items': [
         {'id': 'r1', 'kind': 'route', 'severity': 'warning', 'title': 'Route api: 1 of 4 backends slow', 'detail': '10.0.0.7:8080 · p95 2.1 s · error rate 1.4%', 'href': '/routes/api', 'at': now},
       ],
     },
+    '/api/routes' => {
+      'routes': [
+        {'name': 'frontend', 'protocol': 'https', 'listen': ':8443', 'active': 38, 'backends': [{'addr': '10.0.0.4:3000', 'state': 'healthy'}]},
+        {
+          'name': 'api',
+          'protocol': 'https',
+          'listen': ':8444',
+          'active': 142,
+          'backends': [
+            {'addr': '10.0.0.5:8080', 'state': 'healthy'},
+            {'addr': '10.0.0.6:8080', 'state': 'healthy'},
+            {'addr': '10.0.0.7:8080', 'state': 'degraded', 'consecutive_failures': 3, 'last_error': 'upstream timeout after 2s'},
+            {'addr': '10.0.0.8:8080', 'state': 'healthy'},
+          ],
+        },
+        {'name': 'staging', 'protocol': 'http', 'listen': ':8080', 'active': 21},
+        {'name': 'postgres', 'protocol': 'tcp', 'listen': ':15432', 'active': 0},
+      ],
+    },
+    '/api/workspaces' => {
+      'workspaces': [
+        {'name': 'gubern', 'path': '/home/sandy/gubern', 'default': true},
+      ],
+      'sandbox': {
+        'label': 'Isolated (Linux)',
+        'adapter': 'bubblewrap',
+        'level': 'isolated',
+        'platform': 'linux',
+        'network': 'on',
+        'enforced': ['only the workspace is writable', 'home folder and server state are hidden', 'system folders are read-only', 'separate process namespace', 'at most 256 processes'],
+        'not_enforced': ['memory cap (needs cgroups)', 'system call filter (seccomp)'],
+      },
+    },
+    '/api/mcp/connectors' => {
+      'connectors': [
+        {
+          'id': 'github',
+          'name': 'GitHub',
+          'transport': 'http',
+          'enabled': true,
+          'status': {'state': 'connected', 'tools': ['mcp__github__list_issues', 'mcp__github__create_pr'], 'guard': {'breaker': 'open'}},
+        },
+        {'id': 'files', 'name': 'Local files', 'transport': 'stdio', 'enabled': false, 'status': {'state': 'disabled'}},
+      ],
+    },
     '/api/me' => {'principal_id': 'p1', 'kind': 'person', 'name': 'Sandy', 'scopes': <String>[]},
     '/api/healing/status' => {'healthy': true, 'checks': <Object>[]},
-    '/api/ai/cost' => {'provider': 'Sonnet 5.5', 'total_usd': 1.2, 'daily_budget': 10, 'remaining_budget': 8.8, 'requests_today': 2481},
+    '/api/ai/cost' => {
+      'provider': 'Sonnet 5.5',
+      'total_usd': 1.2,
+      'daily_budget': 10,
+      'remaining_budget': 8.8,
+      'requests_today': 2481,
+      'providers': [
+        {'name': 'claude', 'host': 'api.anthropic.com', 'breaker': 'open', 'consecutive_failures': 5},
+        {'name': 'openai', 'host': 'api.openai.com', 'breaker': 'closed'},
+      ],
+    },
     '/api/status' => {'version': 'v1.0.0', 'cluster_name': 'home', 'routes': 12},
     '/api/agents/history' => {
       'sessions': [
@@ -87,6 +146,16 @@ Object? respond(String path) {
           {'session_id': 's$i', 'summary': t, 'updated_at': _in(Duration(minutes: -6 - i * 90))},
       ],
     },
+    '/api/agents/history/nightly-backups-1794169529' => {
+      'messages': [
+        {'role': 'user', 'content': 'set up backups'},
+        {
+          'role': 'assistant',
+          'content': 'I checked the local sources below. Creating automations/nightly-backup.cue needs your approval. Network is off; no web sources were fetched.',
+        },
+      ],
+    },
+    '/api/runs' when sid != null => {'runs': <Object>[]},
     '/api/runs' => {
       'runs': [
         {'id': 'run1', 'session_id': 's3', 'status': 'running', 'started_at': _in(const Duration(minutes: -2, seconds: -14))},
@@ -146,7 +215,7 @@ void main() {
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((r) {
       r.response.headers.contentType = ContentType.json;
-      r.response.write(jsonEncode(respond(r.uri.path)));
+      r.response.write(jsonEncode(respond(r.uri)));
       r.response.close();
     });
   });
@@ -178,6 +247,53 @@ void main() {
         await t.pump(const Duration(milliseconds: 300));
       }
     });
+  }, skip: !on);
+
+  testWidgets('chats', (t) async {
+    await shot(t, AppShell(api: fakeApi(), deviceKey: NoKey(), onUnpaired: () {}, themeMode: ValueNotifier(ThemeMode.dark)), 'chats', then: () async {
+      await t.tap(find.text('Chats').last);
+      for (var i = 0; i < 4; i++) {
+        await t.pump(const Duration(milliseconds: 300));
+      }
+    });
+  }, skip: !on);
+
+  testWidgets('new chat', (t) async {
+    await shot(t, AppShell(api: fakeApi(), deviceKey: NoKey(), onUnpaired: () {}, themeMode: ValueNotifier(ThemeMode.dark)), 'newchat', then: () async {
+      await t.tap(find.text('Chats').last);
+      await t.pump(const Duration(milliseconds: 300));
+      await t.tap(find.bySemanticsLabel('New chat'));
+      for (var i = 0; i < 5; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+        await t.pump(const Duration(milliseconds: 300));
+      }
+    });
+  }, skip: !on);
+
+  testWidgets('chat', (t) {
+    final scope = AppScope(
+      api: fakeApi(),
+      deviceKey: NoKey(),
+      hub: Hub(fakeApi(), onRevoked: () {}),
+      themeMode: ValueNotifier(ThemeMode.dark),
+      onUnpaired: () {},
+    );
+    return shot(t, scope.chatScreen(sessionId: 'nightly-backups-1794169529', title: 'set up backups'), 'chat');
+  }, skip: !on);
+
+  testWidgets('operate', (t) async {
+    await shot(t, AppShell(api: fakeApi(), deviceKey: NoKey(), onUnpaired: () {}, themeMode: ValueNotifier(ThemeMode.dark)), 'operate', then: () async {
+      await t.tap(find.text('Operate').last);
+      for (var i = 0; i < 4; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+        await t.pump(const Duration(milliseconds: 300));
+      }
+    });
+  }, skip: !on);
+
+  testWidgets('route detail', (t) async {
+    final r = (respond(Uri.parse('/api/routes'))! as Map)['routes'][1] as Map<String, dynamic>;
+    await shot(t, RouteDetailScreen(route: RouteInfo.fromJson(r)), 'route');
   }, skip: !on);
 
   testWidgets('review', (t) => shot(t, ApprovalDetailScreen(api: fakeApi(), deviceKey: NoKey(), approval: firstApproval), 'review'), skip: !on);

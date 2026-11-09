@@ -34,7 +34,7 @@ class Hub extends ChangeNotifier {
     final known = {for (final s in sessions) s.id};
     final extra = <SessionSummary>[];
     for (final a in pending) {
-      if (known.add(a.sessionId)) extra.add(SessionSummary.local(a.sessionId, a.description.isEmpty ? a.tool : a.description));
+      if (known.add(a.sessionId)) extra.add(SessionSummary.local(a.sessionId, a.description.isEmpty ? a.tool : a.description.replaceAll('`', '')));
     }
     return [...extra, ...sessions];
   }

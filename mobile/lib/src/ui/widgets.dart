@@ -268,34 +268,24 @@ class CountChip extends StatelessWidget {
   );
 }
 
-/// A titled panel.
+/// A section: an overline heading (with an optional trailing note) above a
+/// card.
 class Section extends StatelessWidget {
-  const Section({super.key, required this.title, required this.child, this.icon, this.trailing});
+  const Section({super.key, required this.title, required this.child, this.icon, this.trailing, this.padding = const EdgeInsets.all(16)});
   final String title;
   final Widget child;
   final IconData? icon;
   final Widget? trailing;
+  final EdgeInsets padding;
 
   @override
-  Widget build(BuildContext context) {
-    final g = context.g;
-    return Panel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              if (icon != null) ...[Icon(icon, size: 16, color: g.muted), const SizedBox(width: 8)],
-              Expanded(child: Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600))),
-              ?trailing,
-            ],
-          ),
-          const SizedBox(height: 12),
-          child,
-        ],
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      SectionLabel(title, trailing: trailing == null ? null : DefaultTextStyle.merge(style: Type.caption.copyWith(color: context.g.muted), child: trailing!)),
+      Panel(padding: padding, child: child),
+    ],
+  );
 }
 
 /// Command or preview text in a mono block (surface/2, radius 12) with a

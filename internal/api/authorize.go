@@ -36,6 +36,7 @@ var routeScopes = map[string]authz.Scope{
 	"POST /internal/shutdown": authz.SystemManage,
 	"GET /metrics":            authz.SystemRead,
 	"GET /api/status":         authz.SystemRead,
+	"GET /api/routes":         authz.SystemRead,
 	"GET /api/plugins":        authz.SystemRead,
 	"GET /api/secrets/status": authz.SecurityRead,
 	"GET /api/audit":          authz.AuditRead,
@@ -143,7 +144,7 @@ const scopeAuthenticated authz.Scope = ""
 // widen it.
 var loopbackRoutes = map[string]bool{
 	"POST /internal/reload": true, "POST /internal/shutdown": true, "GET /metrics": true,
-	"GET /api/status": true, "GET /api/plugins": true, "GET /api/secrets/status": true,
+	"GET /api/status": true, "GET /api/routes": true, "GET /api/plugins": true, "GET /api/secrets/status": true,
 	"GET /api/audit": true, "POST /api/audit/verify": true,
 }
 

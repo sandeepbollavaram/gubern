@@ -32,6 +32,20 @@ class AppScope {
     ),
   );
 
+  /// The chat screen, optionally starting with a first message (New chat).
+  Widget chatScreen({String? sessionId, String? title, ChatMode mode = ChatMode.chat, String? initialText, String? workspace, String? network, String? check}) => ChatScreen(
+    api: api,
+    deviceKey: deviceKey,
+    onRevoked: onUnpaired,
+    sessionId: sessionId,
+    title: title,
+    initialMode: mode,
+    initialText: initialText,
+    initialWorkspace: workspace,
+    initialNetwork: network,
+    initialCheck: check,
+  );
+
   Future<void> openApproval(BuildContext context, ApprovalView a, {String back = 'Inbox'}) async {
     await Navigator.push(context, MaterialPageRoute(builder: (_) => ApprovalDetailScreen(api: api, deviceKey: deviceKey, approval: a, back: back)));
     unawaited(hub.refresh());
