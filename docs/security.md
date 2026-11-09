@@ -303,8 +303,20 @@ for production fleets.
 Gubern is **production-ready for single-node** deployments. In a cluster,
 Raft keeps its log, term, vote and snapshots on disk (`<cache>/gubern/raft/
 <cluster>`, or `GUBERN_RAFT_DIR`), so a restarted node rejoins with its
-history. Keys, audit, approvals and quota state are still node-local — do not
-treat multi-node as HA yet (Track P). Agent tools use allow-lists,
+history. **Approvals are replicated** through Raft: a decision made on any
+node wins exactly once everywhere and wakes the run on the node where it
+waits; a minority partition can read approvals but not decide them.
+
+- Cluster mode needs `GUBERN_CLUSTER_SECRET` (32 random bytes as hex, the same
+  on every node, e.g. `openssl rand -hex 32`); a cluster won't start without
+  it. It encrypts gossip and signs writes a follower forwards to the leader
+  (`POST /internal/cluster/apply`, HMAC-SHA256 over a timestamp and the body,
+  60 s window). On a single node that route doesn't exist.
+- Forwarded writes travel over the management API in plain HTTP: they are
+  authenticated, not encrypted, so keep cluster traffic on a private network.
+
+Keys, identity, the audit and event logs, and quota state are still
+node-local — do not treat multi-node as HA yet (Track P). Agent tools use allow-lists,
 approval gates and environment scrubbing everywhere. On Linux, commands also
 run in a bubblewrap sandbox (namespaces, read-only system, private home); on
 Windows a Job Object contains processes and memory but not files or network

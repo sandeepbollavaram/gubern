@@ -559,7 +559,9 @@ Updated 2026-11-08 04:35 IST. Local commits only.
 
 **Track P (started 2026-11-09).** Code freeze for everything: Jan 1, 2027.
 - **P.1 done:** Raft log, stable store and snapshots on disk (raft-boltdb v2 on bbolt 1.4, file snapshots), no re-bootstrap when state exists, server dir `<cache>/gubern/raft/<cluster>` or `GUBERN_RAFT_DIR`. Restart tests (log replay and from a snapshot) with a mutation check.
-- **Next:** P.2 replicated approvals and identity (design first: which writes go through Raft, how a follower forwards a decision to the leader, what stays local), then P.3 lease queue, P.4 proxy outlier ejection and breaker, P.5 the leader-kill gate.
+- **P.2a done:** replication framework (`internal/cluster/replicate.go`, design `track-p2-replicated-state.md`): commands in the Raft log, leader-stamped time, coded errors across nodes, per-store snapshots, follower read-your-writes, forwarding over HTTP with an HMAC (`forward.go`).
+- **P.2b done:** approvals replicated (create, decide, cancel, expire, orphans); hooks and audit only on the owning node; the server wires it in cluster mode, which now requires `GUBERN_CLUSTER_SECRET`.
+- **Next:** P.2c identity and API keys, then P.3 lease queue, P.4 proxy outlier ejection and breaker, P.5 the leader-kill gate.
 
 **Next:** Track P.2, and the open decisions: switching the Windows default to AppContainer, and the network default.
 

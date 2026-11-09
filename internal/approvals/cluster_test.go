@@ -84,7 +84,8 @@ func startCluster(t *testing.T, n int, ttl time.Duration) []*cnode {
 	for _, c := range ns {
 		c := c
 		until(t, func() bool { return c.raft.LeaderID() == "node0" }, c.id+" sees the leader")
-		if _, err := c.svc.Replicate(context.Background(), c.rep); err != nil {
+		c.svc.Replicate(c.rep)
+		if _, err := c.svc.CancelOrphans(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -239,7 +240,7 @@ func TestCluster_RestartCancelsOnlyThisNodesOrphans(t *testing.T) {
 		c := c
 		until(t, func() bool { return statusOn(c, theirs.ID) == Pending }, "replicated")
 	}
-	n, err := ns[1].svc.Replicate(ctx, ns[1].rep) // node1 comes back after a restart
+	n, err := ns[1].svc.CancelOrphans(ctx) // node1 comes back after a restart
 	if err != nil || n != 1 {
 		t.Fatalf("cancelled %d (err %v), want 1", n, err)
 	}
@@ -270,5 +271,21 @@ func TestCluster_ExpiryIsReplicated(t *testing.T) {
 	}
 	if _, err := ns[2].svc.Decide(ctx, a.ID, Decision{Approve: true, Decider: Decider{PrincipalID: "late", Channel: "api"}}); err == nil {
 		t.Error("an expired approval was decided")
+	}
+}
+
+// A store opened for a cluster refuses writes until the replicator is
+// attached: a local write then would never reach the other nodes.
+func TestCluster_NoLocalWritesBeforeAttach(t *testing.T) {
+	svc, _, err := Open(filepath.Join(t.TempDir(), "a.db"), Options{Clustered: true, Authorizer: allowAll})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc.Close() }()
+	if _, err := svc.Create(context.Background(), request("early")); !errors.Is(err, ErrClusterNotReady) {
+		t.Fatalf("create before attach: %v, want ErrClusterNotReady", err)
+	}
+	if all, _ := svc.List(Filter{}); len(all) != 0 {
+		t.Errorf("a write landed locally: %v", all)
 	}
 }

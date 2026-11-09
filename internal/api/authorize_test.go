@@ -115,6 +115,9 @@ func TestEveryProtectedRouteHasARule(t *testing.T) {
 	public := map[string]bool{
 		"GET /health": true, "GET /ready": true, "GET /dashboard/": true,
 		"/webhook/": true, "/studio/": true, "/a2a/": true, "POST /api/pairing/redeem": true,
+		// Self-verifying: cluster.ApplyHandler checks an HMAC keyed by the
+		// cluster secret; on a single node the route answers 404.
+		"POST /internal/cluster/apply": true,
 	}
 	files, _ := filepath.Glob("*.go")
 	fset := token.NewFileSet()

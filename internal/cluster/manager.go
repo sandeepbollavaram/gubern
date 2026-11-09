@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"sync"
 	"time"
 )
@@ -14,13 +15,18 @@ import (
 // Config configures a cluster Manager.
 type Config struct {
 	Node        *NodeConfig
-	RaftDataDir string   // "" = in-memory raft stores
-	RaftPort    int      // default 7947
-	GossipPort  int      // default 7946 (falls back to Node.BindPort)
-	SecretKey   []byte   // gossip encryption key (16/24/32 bytes)
-	Bootstrap   bool     // bootstrap a new cluster (first node)
-	Peers       []string // gossip peer addresses to join
-	Logger      *slog.Logger
+	RaftDataDir string // "" = in-memory raft stores
+	RaftPort    int    // default 7947
+	GossipPort  int    // default 7946 (falls back to Node.BindPort)
+	SecretKey   []byte // gossip encryption key (16/24/32 bytes); also signs forwarded writes
+	Bootstrap   bool   // bootstrap a new cluster (first node)
+	// APIAddr is this node's management API address (host:port), shared
+	// through gossip so followers can forward writes to the leader.
+	APIAddr string
+	// Stores are replicated through Raft (registered before Raft starts).
+	Stores map[string]Applier
+	Peers  []string // gossip peer addresses to join
+	Logger *slog.Logger
 }
 
 // Manager orchestrates the gossip membership layer and the Raft consensus layer,
@@ -30,6 +36,7 @@ type Manager struct {
 	log    *slog.Logger
 	gossip *Gossip
 	raft   *RaftNode
+	rep    *Replicator
 
 	mu      sync.Mutex
 	started bool
@@ -54,6 +61,7 @@ func NewManager(cfg Config) (*Manager, error) {
 		NodeConfig: cfg.Node,
 		SecretKey:  cfg.SecretKey,
 		LogOutput:  io.Discard,
+		Meta:       []byte(cfg.APIAddr),
 	})
 	if err != nil {
 		return nil, err
@@ -64,19 +72,26 @@ func NewManager(cfg Config) (*Manager, error) {
 		DataDir:   cfg.RaftDataDir,
 		BindAddr:  fmt.Sprintf("%s:%d", cfg.Node.BindAddr, cfg.RaftPort),
 		Bootstrap: cfg.Bootstrap,
+		Stores:    cfg.Stores,
 	})
 	if err != nil {
 		_ = gossip.Shutdown()
 		return nil, err
 	}
 
-	return &Manager{
+	m := &Manager{
 		cfg:    cfg,
 		log:    cfg.Logger,
 		gossip: gossip,
 		raft:   raftNode,
 		stopCh: make(chan struct{}),
-	}, nil
+	}
+	var forward ForwardFunc
+	if len(cfg.SecretKey) > 0 {
+		forward = HTTPForwarder(cfg.SecretKey, m.apiAddrOf, nil)
+	}
+	m.rep = NewReplicator(raftNode, forward)
+	return m, nil
 }
 
 // Start joins the configured peers via gossip and launches the reconcile loop
@@ -172,6 +187,29 @@ func (m *Manager) ApplyConfig(data []byte) error {
 
 // Members returns the current gossip view of the cluster.
 func (m *Manager) Members() []Member { return m.gossip.Members() }
+
+// Replicator proposes writes to the replicated stores.
+func (m *Manager) Replicator() *Replicator { return m.rep }
+
+// ApplyHandler serves writes forwarded by followers (nil without a secret,
+// in which case followers can't forward and only the leader can write).
+func (m *Manager) ApplyHandler() http.Handler {
+	if len(m.cfg.SecretKey) == 0 {
+		return nil
+	}
+	return ApplyHandler(m.cfg.SecretKey, m.rep)
+}
+
+// apiAddrOf returns a member's management API address from its gossip
+// metadata.
+func (m *Manager) apiAddrOf(nodeID string) string {
+	for _, mem := range m.gossip.Members() {
+		if mem.NodeID == nodeID {
+			return string(mem.Meta)
+		}
+	}
+	return ""
+}
 
 // IsLeader reports whether this node is the Raft leader.
 func (m *Manager) IsLeader() bool { return m.raft.IsLeader() }

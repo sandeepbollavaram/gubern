@@ -14,7 +14,23 @@ type GossipConfig struct {
 	NodeConfig *NodeConfig
 	SecretKey  []byte    // 16/24/32 bytes for encrypted gossip; nil = unencrypted
 	LogOutput  io.Writer // where memberlist logs go; nil = default
+	// Meta is shared with every peer (this node's management API address).
+	Meta []byte
 }
+
+// metaDelegate hands memberlist this node's metadata.
+type metaDelegate struct{ meta []byte }
+
+func (d metaDelegate) NodeMeta(limit int) []byte {
+	if len(d.meta) > limit {
+		return d.meta[:limit]
+	}
+	return d.meta
+}
+func (metaDelegate) NotifyMsg([]byte)                           {}
+func (metaDelegate) GetBroadcasts(overhead, limit int) [][]byte { return nil }
+func (metaDelegate) LocalState(join bool) []byte                { return nil }
+func (metaDelegate) MergeRemoteState(buf []byte, join bool)     {}
 
 // MemberStatus is a node's gossip-observed liveness.
 type MemberStatus string
@@ -32,6 +48,7 @@ type Member struct {
 	NodeID string
 	Addr   string
 	Status MemberStatus
+	Meta   []byte // the peer's metadata (its management API address)
 }
 
 // Gossip wraps a memberlist for SWIM-based node discovery and failure
@@ -62,6 +79,9 @@ func NewGossip(cfg GossipConfig) (*Gossip, error) {
 	}
 	if cfg.LogOutput != nil {
 		mlCfg.LogOutput = cfg.LogOutput
+	}
+	if len(cfg.Meta) > 0 {
+		mlCfg.Delegate = metaDelegate{meta: cfg.Meta}
 	}
 
 	list, err := memberlist.Create(mlCfg)
@@ -97,6 +117,7 @@ func (g *Gossip) Members() []Member {
 			NodeID: n.Name,
 			Addr:   n.Address(),
 			Status: statusOf(n.State),
+			Meta:   append([]byte(nil), n.Meta...),
 		})
 	}
 	return out

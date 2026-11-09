@@ -44,8 +44,9 @@ func approvalTTL(log *slog.Logger) time.Duration {
 // openApprovalService opens the persistent approval service with the
 // identity-aware authorizer and mirrors every lifecycle event into the
 // HMAC-chained audit log.
-func openApprovalService(keyStorePath string, ids *identity.Store, auditLog *audit.Log, log *slog.Logger) (*approvals.Service, error) {
+func openApprovalService(keyStorePath string, ids *identity.Store, auditLog *audit.Log, log *slog.Logger, clustered bool) (*approvals.Service, error) {
 	opts := approvals.Options{
+		Clustered:  clustered,
 		TTL:        approvalTTL(log),
 		Authorizer: approvalAuthorizer(ids, envTrue("GUBERN_REQUIRE_LINKED_APPROVERS")),
 	}

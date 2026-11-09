@@ -13,6 +13,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -36,6 +37,10 @@ type codedErr struct {
 func (e *codedErr) Error() string { return e.err.Error() }
 func (e *codedErr) Code() string  { return e.code }
 func (e *codedErr) Unwrap() error { return e.err }
+
+// ErrClusterNotReady is returned by writes on a clustered store before the
+// cluster replicator is attached (during startup).
+var ErrClusterNotReady = errors.New("approvals: the cluster isn't ready yet; try again in a moment")
 
 // ErrorCodes maps the codes Apply returns to their sentinels, for
 // registering with the cluster so errors.Is works on every node.
@@ -63,20 +68,33 @@ type orphanArgs struct {
 	Node string `json:"node"`
 }
 
-// Replicate switches the Service to cluster mode: writes go through p, and
-// pending approvals this node created before it restarted are cancelled
-// cluster-wide (their runs died with the old process).
-func (s *Service) Replicate(ctx context.Context, p Proposer) (int, error) {
+// Replicate switches the Service to cluster mode: from now on every write
+// goes through p. Call it before the service is used.
+func (s *Service) Replicate(p Proposer) {
 	s.mu.Lock()
 	s.rep, s.self = p, p.NodeID()
 	s.mu.Unlock()
-	out, err := p.Propose(ctx, StoreName, "cancel_orphans", orphanArgs{Node: p.NodeID()})
-	if err != nil {
-		return 0, fmt.Errorf("approvals: cancelling this node's orphaned approvals: %w", err)
+}
+
+// CancelOrphans cancels, cluster-wide, the pending approvals this node
+// created before it restarted (their runs died with the old process), and
+// any left from before the node joined a cluster. It needs a leader.
+func (s *Service) CancelOrphans(ctx context.Context) (int, error) {
+	p, self := s.replicated()
+	if p == nil {
+		return 0, nil
 	}
-	var n int
-	_ = json.Unmarshal(out, &n)
-	return n, nil
+	total := 0
+	for _, node := range []string{self, ""} {
+		out, err := p.Propose(ctx, StoreName, "cancel_orphans", orphanArgs{Node: node})
+		if err != nil {
+			return total, fmt.Errorf("approvals: cancelling orphaned approvals: %w", err)
+		}
+		var n int
+		_ = json.Unmarshal(out, &n)
+		total += n
+	}
+	return total, nil
 }
 
 func (s *Service) replicated() (Proposer, string) {
@@ -90,6 +108,11 @@ func (s *Service) replicated() (Proposer, string) {
 func (s *Service) write(ctx context.Context, op string, args any) ([]byte, error) {
 	if p, _ := s.replicated(); p != nil {
 		return p.Propose(ctx, StoreName, op, args)
+	}
+	if s.opts.Clustered {
+		// Opened for a cluster but not attached yet: a local write would
+		// never reach the other nodes.
+		return nil, ErrClusterNotReady
 	}
 	raw, err := json.Marshal(args)
 	if err != nil {

@@ -28,6 +28,9 @@ type RaftConfig struct {
 	DataDir   string // on-disk log, stable and snapshot stores; "" keeps them in memory (tests)
 	BindAddr  string // Raft TCP bind address (host:port); port defaults to 7947
 	Bootstrap bool   // true for the first node, which bootstraps the cluster
+	// Stores are the replicated stores. They are registered before Raft
+	// starts, so entries replayed at startup reach them.
+	Stores map[string]Applier
 }
 
 // RaftNode wraps a hashicorp/raft instance plus its transport and FSM, providing
@@ -112,6 +115,9 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 	}
 
 	fsm := newMultiFSM()
+	for name, a := range cfg.Stores {
+		fsm.register(name, a)
+	}
 	r, err := raft.NewRaft(rc, fsm, logStore, stableStore, snapStore, trans)
 	if err != nil {
 		return fail(fmt.Errorf("cluster: creating raft: %w", err))
@@ -158,7 +164,7 @@ func (n *RaftNode) applyEntry(data []byte, timeout time.Duration) (interface{}, 
 // write forwarded to the leader is visible locally before the caller reads.
 func (n *RaftNode) waitApplied(index uint64, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
-	for n.raft.AppliedIndex() < index {
+	for n.fsm.applied.Load() < index {
 		if time.Now().After(deadline) {
 			return fmt.Errorf("cluster: entry %d not applied locally within %s", index, timeout)
 		}

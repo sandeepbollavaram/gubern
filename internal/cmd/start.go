@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +28,7 @@ import (
 	"github.com/sandeepbollavaram/vortex/internal/a2a"
 	"github.com/sandeepbollavaram/vortex/internal/agents"
 	"github.com/sandeepbollavaram/vortex/internal/api"
+	"github.com/sandeepbollavaram/vortex/internal/approvals"
 	"github.com/sandeepbollavaram/vortex/internal/audit"
 	"github.com/sandeepbollavaram/vortex/internal/auth"
 	"github.com/sandeepbollavaram/vortex/internal/cluster"
@@ -669,7 +671,7 @@ func runStart(ctx context.Context, pidfile string) error {
 	mgr.OnShutdown("identity", func(context.Context) error { return idStore.Close() })
 	// Approvals (milestone B): one persistent service decides every
 	// approval-gated action, whichever channel the decision comes from.
-	approvalSvc, err := openApprovalService(keyStorePath, idStore, auditLog, log)
+	approvalSvc, err := openApprovalService(keyStorePath, idStore, auditLog, log, clusterEnabled(cfg))
 	if err != nil {
 		display.StepFail("Approvals", err.Error())
 		return fmt.Errorf("initialising approval service: %w", err)
@@ -853,10 +855,21 @@ func runStart(ctx context.Context, pidfile string) error {
 	tenantRegistry, tenantEnforcer := buildTenancy(log)
 
 	// --- cluster: gossip + raft when multi-node, else single-node mode ------
-	clusterMgr, err := buildCluster(ctx, cfg, log)
+	clusterMgr, err := buildCluster(ctx, cfg, log, map[string]cluster.Applier{approvals.StoreName: approvalSvc})
 	if err != nil {
 		display.StepFail("Cluster", err.Error())
 		return fmt.Errorf("initialising cluster: %w", err)
+	}
+	if clusterMgr != nil {
+		// Track P.2: approvals are replicated through Raft. Followers forward
+		// writes to the leader, which serves them on the internal route.
+		rep := clusterMgr.Replicator()
+		for code, sentinel := range approvals.ErrorCodes() {
+			rep.RegisterError(code, sentinel)
+		}
+		approvalSvc.Replicate(rep)
+		apiSrv.SetClusterApplyHandler(clusterMgr.ApplyHandler())
+		go cancelOrphanedApprovals(ctx, approvalSvc, log)
 	}
 
 	// --- optional autoscaler (after cluster, so node count is real) ---------
@@ -1566,11 +1579,20 @@ func openRuntimeAuditLog(log *slog.Logger) (*audit.Log, error) {
 // multi-node (cfg.Cluster.Nodes has more than one entry) or GUBERN_BOOTSTRAP is
 // set. Single-node deployments skip all clustering overhead and just log the
 // mode. The returned manager is nil in single-node mode.
-func buildCluster(ctx context.Context, cfg *config.Config, log *slog.Logger) (*cluster.Manager, error) {
+func buildCluster(ctx context.Context, cfg *config.Config, log *slog.Logger, stores map[string]cluster.Applier) (*cluster.Manager, error) {
 	bootstrap := os.Getenv("GUBERN_BOOTSTRAP") == "true"
-	if len(cfg.Cluster.Nodes) <= 1 && !bootstrap {
+	if !clusterEnabled(cfg) {
 		log.Info("running in single-node mode")
 		return nil, nil
+	}
+	secret, err := clusterSecret()
+	if err != nil {
+		return nil, err
+	}
+	for name, s := range stores {
+		if s == nil {
+			delete(stores, name)
+		}
 	}
 
 	bindAddr := os.Getenv("GUBERN_CLUSTER_BIND")
@@ -1580,6 +1602,11 @@ func buildCluster(ctx context.Context, cfg *config.Config, log *slog.Logger) (*c
 	node, err := cluster.NewNodeConfig(cfg.Cluster.Name, bindAddr, cfg.Cluster.GossipPort)
 	if err != nil {
 		return nil, err
+	}
+	apiAddr := os.Getenv("GUBERN_CLUSTER_API_ADDR")
+	if apiAddr == "" {
+		_, port, _ := net.SplitHostPort(managementAPIListenAddr())
+		apiAddr = net.JoinHostPort(bindAddr, port)
 	}
 
 	// Raft keeps its log, term, vote and snapshots on disk so a restarted node
@@ -1596,6 +1623,9 @@ func buildCluster(ctx context.Context, cfg *config.Config, log *slog.Logger) (*c
 		RaftDataDir: raftDir,
 		GossipPort:  cfg.Cluster.GossipPort,
 		Bootstrap:   bootstrap,
+		SecretKey:   secret,
+		APIAddr:     apiAddr,
+		Stores:      stores,
 		Peers:       peersExcludingSelf(cfg.Cluster.Nodes, bindAddr),
 		Logger:      log,
 	})
@@ -1613,6 +1643,49 @@ func buildCluster(ctx context.Context, cfg *config.Config, log *slog.Logger) (*c
 		"leader", mgr.IsLeader(),
 	)
 	return mgr, nil
+}
+
+// clusterEnabled reports whether this server runs as a cluster member: more
+// than one configured node, or GUBERN_BOOTSTRAP for the first node.
+func clusterEnabled(cfg *config.Config) bool {
+	return len(cfg.Cluster.Nodes) > 1 || os.Getenv("GUBERN_BOOTSTRAP") == "true"
+}
+
+// clusterSecret reads GUBERN_CLUSTER_SECRET: 32 random bytes, hex encoded,
+// the same on every node. It encrypts gossip and signs writes forwarded to
+// the leader, so a cluster won't start without it.
+func clusterSecret() ([]byte, error) {
+	v := strings.TrimSpace(os.Getenv("GUBERN_CLUSTER_SECRET"))
+	if v == "" {
+		return nil, errors.New("cluster mode needs GUBERN_CLUSTER_SECRET: 32 random bytes as hex (64 characters), the same on every node; e.g. `openssl rand -hex 32`")
+	}
+	b, err := hex.DecodeString(v)
+	if err != nil || len(b) != 32 {
+		return nil, errors.New("GUBERN_CLUSTER_SECRET must be 32 bytes as hex (64 characters)")
+	}
+	return b, nil
+}
+
+// cancelOrphanedApprovals cancels, once a leader exists, the approvals this
+// node left pending before it restarted. It retries until it succeeds.
+func cancelOrphanedApprovals(ctx context.Context, svc *approvals.Service, log *slog.Logger) {
+	for attempt := 0; ; attempt++ {
+		n, err := svc.CancelOrphans(ctx)
+		if err == nil {
+			if n > 0 {
+				log.Warn("approvals this node left pending before it restarted were cancelled; their actions did not run", "count", n)
+			}
+			return
+		}
+		if attempt%10 == 0 {
+			log.Info("waiting for a cluster leader to clean up this node's old approvals", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
 }
 
 // peersExcludingSelf returns the configured node addresses minus this node's

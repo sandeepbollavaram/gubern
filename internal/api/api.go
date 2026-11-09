@@ -15,6 +15,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sandeepbollavaram/vortex/internal/audit"
@@ -38,6 +39,10 @@ const correlationHeader = "X-Correlation-ID"
 
 // Server is the management HTTP server.
 type Server struct {
+	// clusterApply serves writes forwarded by cluster followers (Track P.2);
+	// nil on a single node. Set after the server starts, so it's atomic.
+	clusterApply atomic.Pointer[http.Handler]
+
 	srv       *http.Server
 	ln        net.Listener // set by Listen; Start serves on it
 	holder    *config.Holder
@@ -270,6 +275,24 @@ type AIProviderHealth struct {
 	Failures  int        `json:"consecutive_failures"`
 	OpenUntil *time.Time `json:"open_until,omitempty"` // set only while open
 	LastError string     `json:"last_error,omitempty"`
+}
+
+// SetClusterApplyHandler enables POST /internal/cluster/apply (cluster mode).
+func (s *Server) SetClusterApplyHandler(h http.Handler) {
+	if h == nil {
+		s.clusterApply.Store(nil)
+		return
+	}
+	s.clusterApply.Store(&h)
+}
+
+func (s *Server) handleClusterApply(w http.ResponseWriter, r *http.Request) {
+	h := s.clusterApply.Load()
+	if h == nil {
+		http.NotFound(w, r)
+		return
+	}
+	(*h).ServeHTTP(w, r)
 }
 
 // SetAICostProvider wires the GET /api/ai/cost data source. When nil, the
@@ -511,6 +534,10 @@ func New(addr string, holder *config.Holder, version string, log *slog.Logger) *
 	// Redeeming a pairing code is the one unauthenticated write: the code is
 	// the credential. It is rate limited per address.
 	mux.HandleFunc("POST /api/pairing/redeem", s.handlePairingRedeem)
+	// Writes forwarded by cluster followers authenticate with an HMAC keyed
+	// by the cluster secret, not an API key (cluster.ApplyHandler checks it).
+	// On a single node the route doesn't exist (404).
+	mux.HandleFunc("POST /internal/cluster/apply", s.handleClusterApply)
 	s.route(mux, "GET /api/runs", http.HandlerFunc(s.handleRunsList))
 	s.route(mux, "GET /api/runs/{id}", http.HandlerFunc(s.handleRunGet))
 	s.route(mux, "GET /api/runs/{id}/events", http.HandlerFunc(s.handleRunEvents))

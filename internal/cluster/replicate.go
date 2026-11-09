@@ -17,6 +17,7 @@ import (
 	"io"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -212,6 +213,10 @@ type multiFSM struct {
 	mu       sync.Mutex
 	state    []byte // legacy config (ApplyConfig)
 	appliers map[string]Applier
+	// applied is the index of the last entry this FSM actually applied.
+	// Raft's AppliedIndex moves when entries are handed to the FSM, before
+	// they are applied, so read-your-writes waits on this instead.
+	applied atomic.Uint64
 }
 
 func newMultiFSM() *multiFSM { return &multiFSM{appliers: map[string]Applier{}} }
@@ -223,6 +228,7 @@ func (f *multiFSM) register(store string, a Applier) {
 }
 
 func (f *multiFSM) Apply(l *raft.Log) interface{} {
+	defer f.markApplied(l.Index)
 	if !bytes.HasPrefix(l.Data, cmdMagic) {
 		f.mu.Lock()
 		f.state = append([]byte(nil), l.Data...)
@@ -251,6 +257,15 @@ func (f *multiFSM) Apply(l *raft.Log) interface{} {
 		return res
 	}
 	return applyResult{Data: data}
+}
+
+func (f *multiFSM) markApplied(index uint64) {
+	for {
+		cur := f.applied.Load()
+		if index <= cur || f.applied.CompareAndSwap(cur, index) {
+			return
+		}
+	}
 }
 
 type fsmSnapshot struct {
