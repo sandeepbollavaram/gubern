@@ -26,6 +26,15 @@ type ApprovalBroker interface {
 	Cancel(id, reason string)
 }
 
+// ApprovalConsumer is implemented by the approval service: an approved
+// approval is acted on once (Track P.3/P.5). Consume claims it for the run
+// that waited; Reuse lets a run resumed on another node, after its first
+// node died, act on a decision made for the identical action.
+type ApprovalConsumer interface {
+	Consume(ctx context.Context, id, run string) (approvals.Approval, error)
+	Reuse(ctx context.Context, session, actionHash, run string) (approvals.Approval, error)
+}
+
 // SetApprovals wires the persistent approval service. Call before serving.
 func (c *Coordinator) SetApprovals(b ApprovalBroker) {
 	c.mu.Lock()
@@ -167,6 +176,21 @@ func (c *Coordinator) requestApprovalBrokered(ctx context.Context, b ApprovalBro
 // service: the run waits for the stored approval's final status.
 func (c *Coordinator) loopApproverBrokered(b ApprovalBroker, sessionID string, emit func(string)) ApprovalFunc {
 	return func(ctx context.Context, req ApprovalRequest) bool {
+		consumer, _ := b.(ApprovalConsumer)
+		run := agentevents.RunIDFrom(ctx)
+		// A resumed run first looks for a decision already made for exactly
+		// this action (its previous node may have died while waiting).
+		if consumer != nil && run != "" && agentevents.ResumeFrom(ctx) != "" {
+			hash := approvals.HashAction(approvalAction(req.Tool, req.Params, req))
+			if prev, err := consumer.Reuse(ctx, sessionID, hash, run); err == nil {
+				emit("✓ Using the approval decided while this run was moving between nodes")
+				agentevents.Emit(ctx, agentevents.Event{
+					Type: agentevents.ApprovalDecided, SessionID: sessionID, Tool: req.Tool, Status: string(prev.Status),
+					DecidedVia: prev.DecidedVia, DecidedBy: prev.DecidedBy,
+				})
+				return true
+			}
+		}
 		pa, a, err := c.openApproval(ctx, b, sessionID, req.Tool, nil, req.Params, req)
 		if err != nil {
 			emit("⚠ approval service unavailable; action not run")
@@ -189,6 +213,15 @@ func (c *Coordinator) loopApproverBrokered(b ApprovalBroker, sessionID string, e
 		if approved && approvals.HashAction(approvalAction(req.Tool, req.Params, req)) != final.ActionHash {
 			slog.Default().Error("approved action changed before it ran; refusing", "approval", a.ID)
 			approved = false
+		}
+		// Claim the decision for this run, so it is acted on once: if this run
+		// was already resumed elsewhere and that run used it, don't run again.
+		if approved && consumer != nil && run != "" {
+			if _, cerr := consumer.Consume(ctx, a.ID, run); cerr != nil {
+				slog.Default().Warn("approval already used by another run; not running it again", "approval", a.ID, "err", cerr)
+				emit("✗ This approval was already used by the resumed copy of this run; not running it twice")
+				approved = false
+			}
 		}
 		status := string(final.Status)
 		if status == "" {

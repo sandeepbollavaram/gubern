@@ -48,6 +48,7 @@ import (
 	"github.com/sandeepbollavaram/vortex/internal/proxy"
 	"github.com/sandeepbollavaram/vortex/internal/proxy/tcp"
 	"github.com/sandeepbollavaram/vortex/internal/research"
+	"github.com/sandeepbollavaram/vortex/internal/runs"
 	"github.com/sandeepbollavaram/vortex/internal/sandbox"
 	"github.com/sandeepbollavaram/vortex/internal/secrets"
 	"github.com/sandeepbollavaram/vortex/internal/security"
@@ -861,8 +862,11 @@ func runStart(ctx context.Context, pidfile string) error {
 	tenantRegistry, tenantEnforcer := buildTenancy(log)
 
 	// --- cluster: gossip + raft when multi-node, else single-node mode ------
+	var runNode *runs.Node // set in cluster mode (Track P.3)
+	runRegistry := runs.NewRegistry(0)
 	clusterMgr, err := buildCluster(ctx, cfg, log, map[string]cluster.Applier{
 		approvals.StoreName: approvalSvc, identity.StoreName: idStore, auth.KeyStoreName: keyStore,
+		runs.StoreName: runRegistry,
 	})
 	if err != nil {
 		display.StepFail("Cluster", err.Error())
@@ -872,7 +876,7 @@ func runStart(ctx context.Context, pidfile string) error {
 		// Track P.2: approvals are replicated through Raft. Followers forward
 		// writes to the leader, which serves them on the internal route.
 		rep := clusterMgr.Replicator()
-		for _, codes := range []map[string]error{approvals.ErrorCodes(), identity.ErrorCodes(), auth.KeyErrorCodes()} {
+		for _, codes := range []map[string]error{approvals.ErrorCodes(), identity.ErrorCodes(), auth.KeyErrorCodes(), runs.ErrorCodes()} {
 			for code, sentinel := range codes {
 				rep.RegisterError(code, sentinel)
 			}
@@ -882,6 +886,33 @@ func runStart(ctx context.Context, pidfile string) error {
 		keyStore.Replicate(rep)
 		apiSrv.SetClusterApplyHandler(clusterMgr.ApplyHandler())
 		go clusterBootstrap(ctx, clusterMgr, idStore, keyStore, approvalSvc, log)
+		// Track P.3: runs are recorded in the replicated registry; a run whose
+		// node leaves is resumed on the session's home node among the rest.
+		runNode = runs.NewNode(runs.NodeConfig{
+			Registry: runRegistry, Proposer: rep, Logger: log,
+			Live: func() []string {
+				var ids []string
+				for _, m := range clusterMgr.Members() {
+					if m.Status == cluster.StatusAlive {
+						ids = append(ids, m.NodeID)
+					}
+				}
+				return ids
+			},
+			Resume: func(ctx context.Context, run runs.Run) (string, error) {
+				return apiSrv.ResumeDetached(ctx, run.ID, run.Principal, run.Checkpoint)
+			},
+		})
+		apiSrv.SetRunHooks(api.RunHooks{
+			Started: func(ctx context.Context, id, session, principal, message string) {
+				if err := runNode.Started(ctx, id, session, principal, message); err != nil {
+					log.Warn("recording the run in the cluster failed; it won't move if this node dies", "run", id, "err", err)
+				}
+			},
+			Finished:    func(ctx context.Context, id, status string) { _ = runNode.Finished(ctx, id, status) },
+			ClaimManual: runNode.ClaimManual,
+		})
+		go runNode.Run(ctx)
 	}
 
 	// --- optional autoscaler (after cluster, so node count is real) ---------
@@ -1156,7 +1187,7 @@ func runStart(ctx context.Context, pidfile string) error {
 	agentRuntime := buildAgentRuntime(ctx, log, apiSrv.Addr(), auditLog, gateway, msg.approvalFn, forgeBuildApp(forgeJobs), workDir, localFS, clarifying, pending, researchFn, devopsFn, pipelineFn, orchestrateFn)
 	if agentRuntime != nil {
 		agentRuntime.Coordinator().SetApprovals(approvalSvc)
-		agentRuntime.Coordinator().SetRunCheckpoints(runCheckpoints{log: eventLog})
+		agentRuntime.Coordinator().SetRunCheckpoints(runCheckpoints{log: eventLog, cluster: runNode})
 		// Per-run network (M.4): widening the default needs an approval,
 		// and only where the sandbox can enforce it.
 		agentRuntime.Coordinator().SetNetworkPolicy(string(localFS.SandboxConfig.Network),

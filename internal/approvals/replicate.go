@@ -45,7 +45,7 @@ var ErrClusterNotReady = errors.New("approvals: the cluster isn't ready yet; try
 // ErrorCodes maps the codes Apply returns to their sentinels, for
 // registering with the cluster so errors.Is works on every node.
 func ErrorCodes() map[string]error {
-	return map[string]error{"approval_not_pending": ErrNotPending, "approval_not_found": ErrNotFound}
+	return map[string]error{"approval_not_pending": ErrNotPending, "approval_not_found": ErrNotFound, "approval_not_consumable": ErrNotConsumable}
 }
 
 type createArgs struct {
@@ -66,6 +66,44 @@ type finishArgs struct {
 
 type orphanArgs struct {
 	Node string `json:"node"`
+}
+
+type consumeArgs struct {
+	ID      string `json:"id,omitempty"`      // a specific approval, or
+	Session string `json:"session,omitempty"` // with Hash: reuse an earlier decision
+	Hash    string `json:"hash,omitempty"`
+	Run     string `json:"run"`
+}
+
+// ErrNotConsumable is returned when an approval isn't approved, or another
+// run already acted on it.
+var ErrNotConsumable = errors.New("approvals: this approval is not approved or was already used")
+
+// Consume marks approved approval id as used by run. It succeeds once: a
+// second run (say, one resumed on another node) can't act on it again.
+func (s *Service) Consume(ctx context.Context, id, run string) (Approval, error) {
+	return s.consume(ctx, consumeArgs{ID: id, Run: run})
+}
+
+// Reuse finds an approved, unused approval for exactly this action in the
+// session and consumes it for run. A run resumed on another node after its
+// first node died uses it instead of asking again; it succeeds once.
+func (s *Service) Reuse(ctx context.Context, session, actionHash, run string) (Approval, error) {
+	return s.consume(ctx, consumeArgs{Session: session, Hash: actionHash, Run: run})
+}
+
+func (s *Service) consume(ctx context.Context, c consumeArgs) (Approval, error) {
+	if p, _ := s.replicated(); p != nil {
+		if sy, ok := p.(interface{ Sync(context.Context) error }); ok {
+			_ = sy.Sync(ctx)
+		}
+	}
+	out, err := s.write(ctx, "consume", c)
+	if err != nil {
+		return Approval{}, err
+	}
+	var a Approval
+	return a, json.Unmarshal(out, &a)
 }
 
 // Replicate switches the Service to cluster mode: from now on every write
@@ -141,7 +179,7 @@ func (s *Service) Apply(op string, args []byte, at time.Time, node string) ([]by
 		a := c.A
 		a.Status, a.CreatedAt, a.ExpiresAt, a.Node = Pending, at, at.Add(time.Duration(c.TTLms)*time.Millisecond), node
 		a.DecidedAt, a.DecidedBy, a.DecidedVia, a.Reason = nil, "", "", ""
-		if _, err := s.db.Exec(`INSERT INTO approvals (`+cols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL,'','','',?)`,
+		if _, err := s.db.Exec(`INSERT INTO approvals (`+cols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL,'','','',?,'')`,
 			a.ID, a.SessionID, a.Tool, a.Risk, a.Description, a.Command, a.Preview, a.Workspace, a.ActionHash,
 			string(a.Status), a.CreatedAt.UnixMilli(), a.ExpiresAt.UnixMilli(), a.Node); err != nil {
 			return nil, fmt.Errorf("approvals: create: %w", err)
@@ -163,6 +201,34 @@ func (s *Service) Apply(op string, args []byte, at time.Time, node string) ([]by
 			return nil, err
 		}
 		return json.Marshal(a)
+
+	case "consume":
+		var c consumeArgs
+		if err := json.Unmarshal(args, &c); err != nil {
+			return nil, err
+		}
+		q := `UPDATE approvals SET consumed_by = ? WHERE id = ? AND status = 'approved' AND consumed_by = ''`
+		qargs := []any{c.Run, c.ID}
+		if c.ID == "" { // reuse: the oldest approved, unused approval for this exact action
+			q = `UPDATE approvals SET consumed_by = ? WHERE id = (SELECT id FROM approvals WHERE session_id = ? AND action_hash = ? AND status = 'approved' AND consumed_by = '' ORDER BY created_at LIMIT 1)`
+			qargs = []any{c.Run, c.Session, c.Hash}
+		}
+		res, err := s.db.Exec(q, qargs...)
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return nil, &codedErr{"approval_not_consumable", ErrNotConsumable}
+		}
+		rows, err := s.db.Query(`SELECT `+cols+` FROM approvals WHERE consumed_by = ? ORDER BY decided_at DESC LIMIT 1`, c.Run)
+		if err != nil {
+			return nil, err
+		}
+		got, err := scanAll(rows)
+		if err != nil || len(got) == 0 {
+			return nil, fmt.Errorf("approvals: consumed approval not found: %v", err)
+		}
+		return json.Marshal(got[0])
 
 	case "cancel_orphans":
 		var o orphanArgs
@@ -258,9 +324,9 @@ func (s *Service) Restore(r io.Reader) error {
 		if a.DecidedAt != nil {
 			decided = sql.NullInt64{Int64: a.DecidedAt.UnixMilli(), Valid: true}
 		}
-		if _, err := tx.Exec(`INSERT INTO approvals (`+cols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		if _, err := tx.Exec(`INSERT INTO approvals (`+cols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			a.ID, a.SessionID, a.Tool, a.Risk, a.Description, a.Command, a.Preview, a.Workspace, a.ActionHash,
-			string(a.Status), a.CreatedAt.UnixMilli(), a.ExpiresAt.UnixMilli(), decided, a.DecidedBy, a.DecidedVia, a.Reason, a.Node); err != nil {
+			string(a.Status), a.CreatedAt.UnixMilli(), a.ExpiresAt.UnixMilli(), decided, a.DecidedBy, a.DecidedVia, a.Reason, a.Node, a.ConsumedBy); err != nil {
 			return err
 		}
 	}

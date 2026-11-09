@@ -42,6 +42,8 @@ type Server struct {
 	// clusterApply serves writes forwarded by cluster followers (Track P.2);
 	// nil on a single node. Set after the server starts, so it's atomic.
 	clusterApply atomic.Pointer[http.Handler]
+	// runHooks record logged runs in the cluster's run registry (P.3).
+	runHooks RunHooks
 
 	srv       *http.Server
 	ln        net.Listener // set by Listen; Start serves on it

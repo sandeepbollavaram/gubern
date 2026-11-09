@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sandeepbollavaram/vortex/internal/agentevents"
 	"github.com/sandeepbollavaram/vortex/internal/approvals"
 )
 
@@ -186,5 +187,78 @@ func TestBrokered_LoopWaitsForDecisionAndExpiry(t *testing.T) {
 	list, _ := svc.List(approvals.Filter{SessionID: "loop"})
 	if len(list) != 2 || list[0].Status != approvals.Expired {
 		t.Errorf("loop approvals = %+v", list)
+	}
+}
+
+// Track P.3/P.5: an approved decision is acted on once. The run that waited
+// claims it; a run resumed elsewhere (its node died before acting) reuses a
+// decision made for exactly the same action instead of asking again, and
+// that also works only once.
+func TestBrokered_ApprovalIsUsedOnce(t *testing.T) {
+	c, svc, _ := brokeredCoord(t, time.Minute)
+	approve := c.loopApprover("s", func(string) {})
+	req := ApprovalRequest{Tool: "run_terminal", Params: map[string]any{"command": "make deploy"}, Description: "Deploy"}
+
+	// The first run waits, the person approves, the run claims it.
+	decided := make(chan string, 1)
+	go func() {
+		for i := 0; i < 400; i++ {
+			if p := c.PendingApprovals(); len(p) == 1 {
+				_, _, _ = c.DecideApproval(context.Background(), DecideRequest{ApprovalID: p[0].ActionID, Approve: true, Decider: owner})
+				decided <- p[0].ActionID
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	ctx1 := agentevents.WithRunID(context.Background(), "run-1")
+	if !approve(ctx1, req) {
+		t.Fatal("the first run wasn't approved")
+	}
+	id := <-decided
+	if a, _ := svc.Get(id); a.ConsumedBy != "run-1" {
+		t.Fatalf("approval consumed by %q, want run-1", a.ConsumedBy)
+	}
+
+	// A resumed run may not reuse a decision another run already used: it asks.
+	ctx2 := agentevents.WithResume(agentevents.WithRunID(context.Background(), "run-2"), "run-1")
+	asked := make(chan struct{}, 1)
+	go func() {
+		for i := 0; i < 400; i++ {
+			if p := c.PendingApprovals(); len(p) == 1 {
+				asked <- struct{}{}
+				_, _, _ = c.DecideApproval(context.Background(), DecideRequest{ApprovalID: p[0].ActionID, Approve: false, Decider: owner})
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	if approve(ctx2, req) {
+		t.Fatal("a resumed run reused a decision that was already used")
+	}
+	select {
+	case <-asked:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the resumed run didn't ask for a new approval")
+	}
+
+	// An approved decision nobody used yet (its run's node died) is reused
+	// by the resumed run, without a new request; a second resume can't.
+	a, err := svc.Create(context.Background(), approvals.CreateRequest{SessionID: "s", Risk: "HIGH RISK", Action: approvalAction(req.Tool, req.Params, req)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Decide(context.Background(), a.ID, approvals.Decision{Approve: true, Decider: owner}); err != nil {
+		t.Fatal(err)
+	}
+	ctx3 := agentevents.WithResume(agentevents.WithRunID(context.Background(), "run-3"), "run-dead")
+	if !approve(ctx3, req) {
+		t.Fatal("the resumed run didn't reuse the waiting decision")
+	}
+	if got, _ := svc.Get(a.ID); got.ConsumedBy != "run-3" {
+		t.Fatalf("consumed by %q, want run-3", got.ConsumedBy)
+	}
+	if _, err := svc.Reuse(context.Background(), "s", a.ActionHash, "run-4"); !errors.Is(err, approvals.ErrNotConsumable) {
+		t.Errorf("a second reuse: %v, want ErrNotConsumable", err)
 	}
 }

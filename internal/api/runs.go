@@ -89,6 +89,9 @@ func (s *Server) startLoggedRun(w http.ResponseWriter, r *http.Request, message,
 			ctx = agentevents.WithResume(ctx, resumeFrom)
 		}
 		ch, serr := s.agentRuntime.Submit(ctx, message, sessionID)
+		if serr == nil {
+			s.runStarted(run.ID, sessionID, principalID(r), message)
+		}
 		if serr != nil {
 			s.events.Finish(run.ID, eventlog.StatusFailed)
 			if errors.Is(serr, ErrAgentBusy) {
@@ -106,6 +109,7 @@ func (s *Server) startLoggedRun(w http.ResponseWriter, r *http.Request, message,
 				status = eventlog.StatusCancelled
 			}
 			s.events.Finish(run.ID, status)
+			s.runFinished(run.ID, status)
 		}()
 	}
 	w.Header().Set("X-Gubern-Run-Id", run.ID)
@@ -280,8 +284,8 @@ func (s *Server) handleRunCancel(w http.ResponseWriter, r *http.Request) {
 // resumableCheckpoint is the part of an agent checkpoint the API needs to
 // restart the run's task (the agents package owns the full format).
 type resumableCheckpoint struct {
-	Session  string `json:"session"`
-	Task     string `json:"task"`
+	Session   string `json:"session"`
+	Task      string `json:"task"`
 	Check     string `json:"check"`
 	ReadOnly  bool   `json:"read_only"`
 	Workspace string `json:"workspace"`
@@ -333,6 +337,12 @@ func (s *Server) handleRunResume(w http.ResponseWriter, r *http.Request) {
 	if s.agentRuntime == nil {
 		http.Error(w, "agent runtime not available", http.StatusServiceUnavailable)
 		return
+	}
+	if h := s.hooks(); h.ClaimManual != nil {
+		if err := h.ClaimManual(r.Context(), run.ID); err != nil {
+			s.writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+			return
+		}
 	}
 	s.audit(principalID(r), "run.resumed", run.ID, map[string]any{"session": run.SessionID})
 	if cp.Workspace != "" {

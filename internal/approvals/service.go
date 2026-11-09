@@ -101,6 +101,10 @@ type Approval struct {
 	// Node is the cluster node that created the approval ("" on a single
 	// node). Its hooks and audit entries fire there.
 	Node string `json:"node,omitempty"`
+	// ConsumedBy is the run that acted on this approval. An approved
+	// approval is used exactly once: by the run that waited for it, or, if
+	// that run's node died first, by the run that resumed it elsewhere.
+	ConsumedBy string `json:"consumed_by,omitempty"`
 }
 
 // Decider is who decides and through which channel. PrincipalID is set when
@@ -197,6 +201,7 @@ CREATE INDEX approvals_status ON approvals(status, created_at);
 CREATE INDEX approvals_session ON approvals(session_id, created_at);
 `,
 	`ALTER TABLE approvals ADD COLUMN node TEXT NOT NULL DEFAULT '';`,
+	`ALTER TABLE approvals ADD COLUMN consumed_by TEXT NOT NULL DEFAULT '';`,
 }
 
 // Open opens (creating if needed) the store at path, applies migrations, and
@@ -318,7 +323,7 @@ func newID() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-const cols = `id, session_id, tool, risk, description, command, preview, workspace, action_hash, status, created_at, expires_at, decided_at, decided_by, decided_via, reason, node`
+const cols = `id, session_id, tool, risk, description, command, preview, workspace, action_hash, status, created_at, expires_at, decided_at, decided_by, decided_via, reason, node, consumed_by`
 
 func scanAll(rows *sql.Rows) ([]Approval, error) {
 	defer func() { _ = rows.Close() }()
@@ -329,7 +334,7 @@ func scanAll(rows *sql.Rows) ([]Approval, error) {
 		var created, expires int64
 		var decided sql.NullInt64
 		if err := rows.Scan(&a.ID, &a.SessionID, &a.Tool, &a.Risk, &a.Description, &a.Command, &a.Preview,
-			&a.Workspace, &a.ActionHash, &status, &created, &expires, &decided, &a.DecidedBy, &a.DecidedVia, &a.Reason, &a.Node); err != nil {
+			&a.Workspace, &a.ActionHash, &status, &created, &expires, &decided, &a.DecidedBy, &a.DecidedVia, &a.Reason, &a.Node, &a.ConsumedBy); err != nil {
 			return nil, err
 		}
 		a.Status, a.CreatedAt, a.ExpiresAt = Status(status), time.UnixMilli(created), time.UnixMilli(expires)

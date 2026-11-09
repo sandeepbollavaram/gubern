@@ -326,8 +326,13 @@ bootstraps a cluster seeds it with its existing people and keys.
 - `gubern identity` (the local, offline admin command) edits only this
   node's files; in a cluster, manage identity through the API instead.
 
-The audit and event logs, run state and quota state are still node-local —
-do not treat multi-node as HA yet (Track P). Agent tools use allow-lists,
+**Runs move when a node dies:** each /agent run's lease and latest
+checkpoint are replicated; when its node leaves, the session's home node
+among the survivors resumes it from the checkpoint (nothing that may already
+have run is repeated). An approval is acted on once: by the run that waited
+for it, or by the resumed run if that node died first, never both.
+
+The audit and event logs and quota state are still per node. Agent tools use allow-lists,
 approval gates and environment scrubbing everywhere. On Linux, commands also
 run in a bubblewrap sandbox (namespaces, read-only system, private home); on
 Windows a Job Object contains processes and memory but not files or network
