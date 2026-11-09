@@ -42,6 +42,7 @@ type RaftNode struct {
 	fsm   *multiFSM
 	addr  string
 	store io.Closer // the BoltDB store when DataDir is set
+	fresh bool      // this node bootstrapped a brand-new cluster
 }
 
 // NewRaftNode builds and starts a Raft node. With a DataDir, the log and
@@ -138,7 +139,8 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 		}
 	}
 
-	return &RaftNode{cfg: cfg, raft: r, trans: trans, fsm: fsm, addr: string(trans.LocalAddr()), store: closer}, nil
+	return &RaftNode{cfg: cfg, raft: r, trans: trans, fsm: fsm, addr: string(trans.LocalAddr()), store: closer,
+		fresh: cfg.Bootstrap && !existing}, nil
 }
 
 // applyEntry proposes a log entry on the leader and returns the FSM's
@@ -172,6 +174,18 @@ func (n *RaftNode) waitApplied(index uint64, timeout time.Duration) error {
 	}
 	return nil
 }
+
+// barrier waits until the leader has applied everything it committed.
+func (n *RaftNode) barrier(timeout time.Duration) error {
+	if err := n.raft.Barrier(timeout).Error(); err != nil {
+		return fmt.Errorf("cluster: barrier: %w", err)
+	}
+	return nil
+}
+
+// Fresh reports whether this node bootstrapped a brand-new cluster on this
+// start (no Raft state existed). That node seeds the replicated stores.
+func (n *RaftNode) Fresh() bool { return n.fresh }
 
 // LeaderID returns the current leader's Raft server id, or "" if unknown.
 func (n *RaftNode) LeaderID() string {

@@ -315,8 +315,19 @@ waits; a minority partition can read approvals but not decide them.
 - Forwarded writes travel over the management API in plain HTTP: they are
   authenticated, not encrypted, so keep cluster traffic on a private network.
 
-Keys, identity, the audit and event logs, and quota state are still
-node-local — do not treat multi-node as HA yet (Track P). Agent tools use allow-lists,
+**Identity and API keys are replicated** too: a key or paired phone works on
+every node, a revoked key is refused everywhere, and a pairing code can be
+redeemed once cluster-wide. Only bcrypt hashes travel; plaintext keys never
+leave the node that issued them. Identity writes replicate as recorded SQL
+statements with row-count checks, so a write that raced another node's fails
+with a conflict on every node instead of half-applying. The node that
+bootstraps a cluster seeds it with its existing people and keys.
+
+- `gubern identity` (the local, offline admin command) edits only this
+  node's files; in a cluster, manage identity through the API instead.
+
+The audit and event logs, run state and quota state are still node-local —
+do not treat multi-node as HA yet (Track P). Agent tools use allow-lists,
 approval gates and environment scrubbing everywhere. On Linux, commands also
 run in a bubblewrap sandbox (namespaces, read-only system, private home); on
 Windows a Job Object contains processes and memory but not files or network

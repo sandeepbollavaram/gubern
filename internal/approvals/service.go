@@ -468,6 +468,13 @@ func (s *Service) finish(ctx context.Context, f finishArgs) (Approval, error) {
 // hash it must match. Every other attempt returns an error and changes
 // nothing.
 func (s *Service) Decide(ctx context.Context, id string, d Decision) (Approval, error) {
+	// In a cluster, catch up first so an approval created on another node a
+	// moment ago is found (the decision itself is still conditional).
+	if p, _ := s.replicated(); p != nil {
+		if sy, ok := p.(interface{ Sync(context.Context) error }); ok {
+			_ = sy.Sync(ctx)
+		}
+	}
 	a, err := s.Get(id)
 	if err != nil {
 		return Approval{}, err

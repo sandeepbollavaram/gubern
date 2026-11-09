@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -56,6 +57,11 @@ type APIKeyStore struct {
 	keys    map[string]APIKey    // keyed by APIKey.ID
 	revoked map[string]time.Time // revoked IDs (persisted tombstones)
 	path    string               // persistence path; empty disables auto-save
+
+	// Cluster mode (replicate.go).
+	rep       KeyProposer
+	clustered bool
+	pending   []APIKey // created before the cluster was attached
 }
 
 // NewAPIKeyStore returns an empty store.
@@ -108,16 +114,10 @@ func (s *APIKeyStore) Issue(userID, orgID string, roles []Role, desc string, ttl
 		key.ExpiresAt = key.CreatedAt.Add(ttl)
 	}
 
-	s.mu.Lock()
-	s.keys[id] = key
-	path := s.path
-	s.mu.Unlock()
-
-	// Persist immediately so a crash before shutdown does not lose the key.
-	if path != "" {
-		if err := s.Save(path); err != nil {
-			return key, secret, fmt.Errorf("auth: persisting issued key: %w", err)
-		}
+	// Stored (and persisted at once, so a crash before shutdown does not
+	// lose it), or replicated in a cluster. Only the hash leaves this node.
+	if err := s.put(key); err != nil {
+		return key, secret, fmt.Errorf("auth: storing issued key: %w", err)
 	}
 	return key, secret, nil
 }
@@ -150,18 +150,11 @@ func (s *APIKeyStore) ImportRaw(rawKey, userID, orgID string, roles []Role, desc
 		CreatedAt:   time.Now().UTC(),
 		Description: desc,
 	}
-	s.mu.Lock()
-	if _, gone := s.revoked[id]; gone { // revoked while we were hashing
-		s.mu.Unlock()
-		return ErrRevoked
-	}
-	s.keys[id] = key
-	path := s.path
-	s.mu.Unlock()
-	if path != "" {
-		if err := s.Save(path); err != nil {
-			return fmt.Errorf("auth: persisting imported key: %w", err)
+	if err := s.put(key); err != nil {
+		if errors.Is(err, ErrRevoked) { // revoked while we were hashing
+			return ErrRevoked
 		}
+		return fmt.Errorf("auth: storing imported key: %w", err)
 	}
 	return nil
 }
@@ -203,6 +196,14 @@ func (s *APIKeyStore) Verify(secret string) (APIKey, error) {
 // can never be re-imported (ImportRaw returns ErrRevoked). It is idempotent.
 // When a persistence path is set the change is flushed to disk immediately.
 func (s *APIKeyStore) Revoke(id string) error {
+	if p, clustered := s.replication(); p != nil {
+		_, err := p.Propose(context.Background(), KeyStoreName, "revoke", revokeArgs{ID: id, At: time.Now().UTC()})
+		return err
+	} else if clustered {
+		// A revocation that only this node knew about would be undone by the
+		// cluster; refuse until it can be replicated.
+		return ErrClusterNotReady
+	}
 	s.mu.Lock()
 	delete(s.keys, id)
 	if id != "" {

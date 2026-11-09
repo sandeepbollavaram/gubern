@@ -188,6 +188,9 @@ func (m *Manager) ApplyConfig(data []byte) error {
 // Members returns the current gossip view of the cluster.
 func (m *Manager) Members() []Member { return m.gossip.Members() }
 
+// FreshCluster reports whether this node bootstrapped a brand-new cluster.
+func (m *Manager) FreshCluster() bool { return m.raft.Fresh() }
+
 // Replicator proposes writes to the replicated stores.
 func (m *Manager) Replicator() *Replicator { return m.rep }
 

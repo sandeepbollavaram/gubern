@@ -144,6 +144,20 @@ func (r *Replicator) Propose(ctx context.Context, store, op string, args any) ([
 	return res.Data, nil
 }
 
+// syncStore is a reserved store name: a no-op entry used as a read barrier.
+const syncStore = "_sync"
+
+// Sync returns once this node has applied every entry committed before the
+// call (a read barrier), so a write that first reads local state sees the
+// latest cluster state. On a follower it costs one round trip to the leader.
+func (r *Replicator) Sync(ctx context.Context) error {
+	if r.node.IsLeader() {
+		return r.node.barrier(raftApplyTimeout)
+	}
+	_, err := r.Propose(ctx, syncStore, "noop", struct{}{})
+	return err
+}
+
 // HandleForwarded applies a Command forwarded by a follower. Only the leader
 // accepts it; it stamps the time itself.
 func (r *Replicator) HandleForwarded(encoded []byte) ([]byte, error) {
@@ -238,6 +252,9 @@ func (f *multiFSM) Apply(l *raft.Log) interface{} {
 	var cmd Command
 	if err := json.Unmarshal(l.Data[len(cmdMagic):], &cmd); err != nil {
 		return applyResult{Code: "bad_command", Err: "cluster: undecodable command: " + err.Error()}
+	}
+	if cmd.Store == syncStore {
+		return applyResult{}
 	}
 	f.mu.Lock()
 	a := f.appliers[cmd.Store]

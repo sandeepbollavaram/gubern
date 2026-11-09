@@ -37,6 +37,7 @@ import (
 	"github.com/sandeepbollavaram/vortex/internal/forge"
 	"github.com/sandeepbollavaram/vortex/internal/gateway"
 	"github.com/sandeepbollavaram/vortex/internal/healing"
+	"github.com/sandeepbollavaram/vortex/internal/identity"
 	"github.com/sandeepbollavaram/vortex/internal/messaging"
 	"github.com/sandeepbollavaram/vortex/internal/observability"
 	"github.com/sandeepbollavaram/vortex/internal/orchestration"
@@ -652,6 +653,11 @@ func runStart(ctx context.Context, pidfile string) error {
 	// lose keys issued since boot (production audit M3); the shutdown hook
 	// below is now a final flush rather than the only save.
 	keyStore.SetPath(keyStorePath)
+	if clusterEnabled(cfg) {
+		// Keys are replicated in a cluster (Track P.2c). Keys made during
+		// startup work here at once and reach the cluster once it is ready.
+		keyStore.Clustered()
+	}
 	rbac := auth.NewRBAC()
 	apiSrv.SetAuth(auth.NewAuthMiddleware(keyStore, nil, rbac), keyStore, rbac)
 	log.Info("auth middleware enabled", "key_store", keyStorePath, "roles", len(rbac.Roles()))
@@ -662,7 +668,7 @@ func runStart(ctx context.Context, pidfile string) error {
 	// Identity (milestone A): every key authenticates as a principal whose
 	// grants decide what it may do. Without the store every protected route
 	// would be denied, so a failure to open it stops the start.
-	idStore, err := openIdentityStore(keyStore, keyStorePath, auditLog, log)
+	idStore, err := openIdentityStore(keyStore, keyStorePath, auditLog, log, clusterEnabled(cfg))
 	if err != nil {
 		display.StepFail("Identity", err.Error())
 		return fmt.Errorf("initialising identity store: %w", err)
@@ -855,7 +861,9 @@ func runStart(ctx context.Context, pidfile string) error {
 	tenantRegistry, tenantEnforcer := buildTenancy(log)
 
 	// --- cluster: gossip + raft when multi-node, else single-node mode ------
-	clusterMgr, err := buildCluster(ctx, cfg, log, map[string]cluster.Applier{approvals.StoreName: approvalSvc})
+	clusterMgr, err := buildCluster(ctx, cfg, log, map[string]cluster.Applier{
+		approvals.StoreName: approvalSvc, identity.StoreName: idStore, auth.KeyStoreName: keyStore,
+	})
 	if err != nil {
 		display.StepFail("Cluster", err.Error())
 		return fmt.Errorf("initialising cluster: %w", err)
@@ -864,12 +872,16 @@ func runStart(ctx context.Context, pidfile string) error {
 		// Track P.2: approvals are replicated through Raft. Followers forward
 		// writes to the leader, which serves them on the internal route.
 		rep := clusterMgr.Replicator()
-		for code, sentinel := range approvals.ErrorCodes() {
-			rep.RegisterError(code, sentinel)
+		for _, codes := range []map[string]error{approvals.ErrorCodes(), identity.ErrorCodes(), auth.KeyErrorCodes()} {
+			for code, sentinel := range codes {
+				rep.RegisterError(code, sentinel)
+			}
 		}
 		approvalSvc.Replicate(rep)
+		idStore.Replicate(rep)
+		keyStore.Replicate(rep)
 		apiSrv.SetClusterApplyHandler(clusterMgr.ApplyHandler())
-		go cancelOrphanedApprovals(ctx, approvalSvc, log)
+		go clusterBootstrap(ctx, clusterMgr, idStore, keyStore, approvalSvc, log)
 	}
 
 	// --- optional autoscaler (after cluster, so node count is real) ---------
@@ -1666,26 +1678,59 @@ func clusterSecret() ([]byte, error) {
 	return b, nil
 }
 
-// cancelOrphanedApprovals cancels, once a leader exists, the approvals this
-// node left pending before it restarted. It retries until it succeeds.
-func cancelOrphanedApprovals(ctx context.Context, svc *approvals.Service, log *slog.Logger) {
-	for attempt := 0; ; attempt++ {
-		n, err := svc.CancelOrphans(ctx)
-		if err == nil {
-			if n > 0 {
-				log.Warn("approvals this node left pending before it restarted were cancelled; their actions did not run", "count", n)
+// clusterBootstrap brings this node's replicated stores into the cluster once
+// a leader exists, retrying each step until it succeeds:
+//
+//  1. a node that bootstrapped a brand-new cluster seeds the identity and key
+//     stores with its existing data (an install becoming a cluster keeps its
+//     people and keys); other nodes wait until that seed has reached them, so
+//     their own writes can't be wiped by it;
+//  2. keys made during startup (the local operator's key) are replicated;
+//  3. unbound keys are bound to principals and the owner exists (idempotent);
+//  4. approvals this node left pending before it restarted are cancelled.
+func clusterBootstrap(ctx context.Context, mgr *cluster.Manager, ids *identity.Store, keys *auth.APIKeyStore, appr *approvals.Service, log *slog.Logger) {
+	rep := mgr.Replicator()
+	step := func(name string, fn func() error) bool {
+		for attempt := 0; ; attempt++ {
+			err := fn()
+			if err == nil {
+				return true
 			}
-			return
-		}
-		if attempt%10 == 0 {
-			log.Info("waiting for a cluster leader to clean up this node's old approvals", "err", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(2 * time.Second):
+			if attempt%10 == 0 {
+				log.Info("cluster setup waiting", "step", name, "err", err)
+			}
+			select {
+			case <-ctx.Done():
+				return false
+			case <-time.After(2 * time.Second):
+			}
 		}
 	}
+	if mgr.FreshCluster() {
+		if !step("seed identity", func() error { return ids.Seed(ctx, rep) }) ||
+			!step("seed keys", func() error { return keys.Seed(ctx, rep) }) {
+			return
+		}
+	} else if !step("receive the cluster's identity", func() error {
+		if !ids.Seeded() {
+			return errors.New("not received yet")
+		}
+		return nil
+	}) {
+		return
+	}
+	if !step("replicate startup keys", func() error { return keys.FlushPending(ctx) }) ||
+		!step("bind keys", func() error { return bindKeys(ids, keys, log) }) {
+		return
+	}
+	step("cancel orphaned approvals", func() error {
+		n, err := appr.CancelOrphans(ctx)
+		if err == nil && n > 0 {
+			log.Warn("approvals this node left pending before it restarted were cancelled; their actions did not run", "count", n)
+		}
+		return err
+	})
+	log.Info("cluster setup done: identity, keys and approvals are replicated")
 }
 
 // peersExcludingSelf returns the configured node addresses minus this node's

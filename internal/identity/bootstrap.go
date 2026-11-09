@@ -42,6 +42,7 @@ func IsBootstrapKey(k LegacyKey) bool {
 // EnsureOwner creates the owner person with the owner template when the store
 // has none. It reports whether it created one.
 func (s *Store) EnsureOwner() (bool, error) {
+	s.fresh()
 	if _, err := s.Principal(OwnerID); err == nil {
 		return false, nil
 	} else if !errors.Is(err, ErrNotFound) {
@@ -79,6 +80,7 @@ func (r MigrationReport) Empty() bool {
 // It is idempotent: bound keys are skipped, so it runs on every start and
 // also picks up keys `gubern setup` wrote while the server was stopped.
 func (s *Store) MigrateKeys(keys []LegacyKey) (MigrationReport, error) {
+	s.fresh()
 	var rep MigrationReport
 	if _, err := s.EnsureOwner(); err != nil {
 		return rep, err
@@ -153,6 +155,7 @@ func legacyName(k LegacyKey) string {
 // binds keyID to it. Only the local recovery CLI calls it, with the server
 // stopped (design §10).
 func (s *Store) RecoverOwner(keyID string) error {
+	s.fresh()
 	if _, err := s.EnsureOwner(); err != nil {
 		return err
 	}
