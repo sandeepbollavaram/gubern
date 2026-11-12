@@ -1,46 +1,20 @@
-// API key handling for the dashboard. The key is kept in sessionStorage (gone
-// when the tab closes) unless the person chooses "remember on this device",
-// which uses localStorage. It is sent only to this origin, as a Bearer token.
+// Signing in to the dashboard. The API key is sent once, to POST
+// /api/session, and the server answers with an HttpOnly, SameSite=Strict
+// session cookie. The key is never stored in the browser: no script on the
+// page can read the cookie, and it is sent only to this origin. Every request
+// carries X-Gubern-Request, which the server requires for writes made with
+// a session (a cross-site page can't add it).
 
-const STORE_KEY = "gubern.apiKey";
+const GUARD = { "X-Gubern-Request": "1" } as const;
 
-function read(store: Storage | undefined): string | null {
-  try {
-    return store?.getItem(STORE_KEY) ?? null;
-  } catch {
-    return null;
-  }
-}
+/** "unknown" until the first check of the session, then in or out. */
+export type AuthState = "unknown" | "in" | "out";
+let state: AuthState = "unknown";
 
-export function getApiKey(): string | null {
-  return read(typeof sessionStorage === "undefined" ? undefined : sessionStorage) ?? read(typeof localStorage === "undefined" ? undefined : localStorage);
-}
-
-export function setApiKey(key: string, remember: boolean): void {
-  clearApiKey();
-  try {
-    (remember ? localStorage : sessionStorage).setItem(STORE_KEY, key.trim());
-  } catch {
-    /* storage unavailable: the key lives only for this page */
-    memoryKey = key.trim();
-  }
-  notify();
-}
-
-export function clearApiKey(): void {
-  memoryKey = null;
-  try {
-    sessionStorage.removeItem(STORE_KEY);
-    localStorage.removeItem(STORE_KEY);
-  } catch {
-    /* ignore */
-  }
-  notify();
-}
-
-let memoryKey: string | null = null;
 const listeners = new Set<() => void>();
-function notify() {
+function set(next: AuthState) {
+  if (next === state) return;
+  state = next;
   listeners.forEach((l) => l());
 }
 
@@ -50,9 +24,63 @@ export function onAuthChange(fn: () => void): () => void {
   return () => listeners.delete(fn);
 }
 
-/** The key currently in use, including one kept only in memory. */
-export function currentKey(): string | null {
-  return getApiKey() ?? memoryKey;
+export function authState(): AuthState {
+  return state;
+}
+
+// Sessions from before this version kept the key in web storage; drop it.
+try {
+  sessionStorage.removeItem("gubern.apiKey");
+  localStorage.removeItem("gubern.apiKey");
+} catch {
+  /* storage unavailable */
+}
+
+/** Asks the server whether this browser has a live session. */
+export async function checkSession(): Promise<AuthState> {
+  try {
+    const res = await fetch("/api/me", { headers: { ...GUARD, Accept: "application/json" }, credentials: "same-origin" });
+    if (res.ok) set("in");
+    // Only an explicit "not signed in" signs out; a server error or an
+    // unreachable server keeps the last known state.
+    else if (res.status === 401 || res.status === 403) set("out");
+    else if (state === "unknown") set("out");
+  } catch {
+    if (state === "unknown") set("out");
+  }
+  return state;
+}
+
+export type SignInResult = { ok: true } | { ok: false; status: number; message: string };
+
+/** Exchanges an API key for a session cookie. The key isn't kept. */
+export async function signIn(key: string, remember: boolean): Promise<SignInResult> {
+  const res = await fetch("/api/session", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { ...GUARD, Authorization: `Bearer ${key.trim()}`, "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ remember }),
+  });
+  if (!res.ok) {
+    let message = "";
+    try {
+      message = ((await res.json()) as { error?: string }).error ?? "";
+    } catch {
+      /* not JSON */
+    }
+    return { ok: false, status: res.status, message };
+  }
+  set("in");
+  return { ok: true };
+}
+
+/** Ends the session on the server and here. */
+export async function signOut(): Promise<void> {
+  try {
+    await fetch("/api/session", { method: "DELETE", credentials: "same-origin", headers: GUARD });
+  } finally {
+    set("out");
+  }
 }
 
 /** True when the dashboard runs on the in-memory mock (?mock=1). */
@@ -93,14 +121,14 @@ export class HttpError extends Error {
   }
 }
 
-/** fetch with the API key attached. A 401 signs the person out. */
+/** fetch with the session cookie and the request guard. A 401 means the
+ * session ended (expired, signed out elsewhere, or its key was revoked). */
 export async function authFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
-  const key = currentKey();
-  if (key) headers.set("Authorization", `Bearer ${key}`);
+  headers.set("X-Gubern-Request", "1");
   if (!headers.has("Accept")) headers.set("Accept", "application/json");
-  const res = await fetch(path, { ...init, headers });
-  if (res.status === 401 && key) clearApiKey();
+  const res = await fetch(path, { ...init, headers, credentials: "same-origin" });
+  if (res.status === 401) set("out");
   return res;
 }
 

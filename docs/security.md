@@ -68,6 +68,29 @@ templates that produce grants:
 - **The identity comes only from the credential.** No header, query or body
   field can name a principal.
 
+**Dashboard sign-in uses a session cookie, not a stored key.** The
+dashboard sends the API key once, to `POST /api/session`, and gets back a
+`gubern_session` cookie: HttpOnly (page scripts can't read it), SameSite=Strict
+(not sent on cross-site requests) and Secure when the request came over TLS.
+It lasts 12 hours, or 30 days with "Remember on this device". The cookie is a
+signed, expiring reference to the key, not the key: the key's principal,
+grants, ceiling and revocation decide every request, so revoking the key ends
+its sessions at once. `DELETE /api/session` signs out. Writes made with a
+session must carry `X-Gubern-Request` and must not come from another origin
+(`Origin`, `Sec-Fetch-Site`), so a cross-site page can't use the cookie; a
+session can't open another session, and a paired device's credential can't
+open one. A key in the `Authorization` header always wins over a cookie. The
+signing key comes from the node's keyring (sessions survive a restart) or, in
+a cluster, from `GUBERN_CLUSTER_SECRET` (every node accepts the cookie). A
+sign-out is remembered on the node that handled it; other nodes stop the
+session when it expires or its key is revoked. Earlier dashboards kept the key
+in `sessionStorage`/`localStorage`; this version deletes it on load.
+
+**Dashboard pages** are served with a Content-Security-Policy (`script-src
+'self'`, no inline scripts, `frame-ancestors 'none'`, `object-src 'none'`,
+`base-uri 'none'`), `X-Frame-Options: DENY`, `nosniff` and `Referrer-Policy:
+no-referrer`. Styles allow inline attributes (charts set them).
+
 **Upgrading from a version before milestone A:** on first start, keys created
 by `gubern setup`, the TUI or first start are bound to the owner person. Every
 other key becomes a service principal with its role's grants (never

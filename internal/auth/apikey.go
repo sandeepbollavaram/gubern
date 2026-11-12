@@ -236,6 +236,21 @@ func (s *APIKeyStore) All() []APIKey {
 	return out
 }
 
+// Lookup returns the live key with this ID, its hash cleared: present (so
+// not revoked) and not expired. Browser sessions use it to check, on every
+// request, that the key they stand for still exists.
+func (s *APIKeyStore) Lookup(id string) (APIKey, bool) {
+	s.mu.RLock()
+	key, ok := s.keys[id]
+	s.mu.RUnlock()
+	if !ok || (!key.ExpiresAt.IsZero() && time.Now().After(key.ExpiresAt)) {
+		return APIKey{}, false
+	}
+	key.Hash = ""
+	key.Roles = append([]Role(nil), key.Roles...)
+	return key, true
+}
+
 // IsRevoked reports whether id was revoked.
 func (s *APIKeyStore) IsRevoked(id string) bool {
 	s.mu.RLock()

@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -662,6 +664,14 @@ func runStart(ctx context.Context, pidfile string) error {
 	rbac := auth.NewRBAC()
 	apiSrv.SetAuth(auth.NewAuthMiddleware(keyStore, nil, rbac), keyStore, rbac)
 	log.Info("auth middleware enabled", "key_store", keyStorePath, "roles", len(rbac.Roles()))
+	// Browser sessions (the dashboard's sign-in cookie) are signed with a key
+	// that survives restarts; in a cluster every node must accept the same
+	// cookie, so the key comes from the shared cluster secret.
+	if sk, err := sessionSigningKey(cfg); err != nil {
+		log.Warn("browser sessions use a temporary key; they end on restart", "err", err)
+	} else {
+		apiSrv.SetSessionKey(sk)
+	}
 	// Make sure at least one key exists so the local TUI/dashboard can
 	// authenticate: import the setup-written tui-key, else auto-create one and
 	// persist its raw secret to tui-key for the TUI to read back.
@@ -1700,6 +1710,22 @@ func buildCluster(ctx context.Context, cfg *config.Config, log *slog.Logger, sto
 // than one configured node, or GUBERN_BOOTSTRAP for the first node.
 func clusterEnabled(cfg *config.Config) bool {
 	return len(cfg.Cluster.Nodes) > 1 || os.Getenv("GUBERN_BOOTSTRAP") == "true"
+}
+
+// sessionSigningKey is the key that signs dashboard sessions: derived from
+// the cluster secret in a cluster (the same on every node), else from this
+// node's keyring.
+func sessionSigningKey(cfg *config.Config) ([]byte, error) {
+	if clusterEnabled(cfg) {
+		secret, err := clusterSecret()
+		if err != nil {
+			return nil, err
+		}
+		m := hmac.New(sha256.New, secret)
+		m.Write([]byte("gubern browser session v1"))
+		return m.Sum(nil), nil
+	}
+	return deriveKey("browser-session")
 }
 
 // clusterSecret reads GUBERN_CLUSTER_SECRET: 32 random bytes, hex encoded,

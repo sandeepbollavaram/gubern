@@ -4,7 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-route
 import { Shell } from "./app/Shell";
 import { LegacyPage } from "./features/library/LegacyPage";
 import { useUIStore } from "./store";
-import { currentKey, onAuthChange } from "./data/auth";
+import { authState, checkSession, onAuthChange } from "./data/auth";
 import { usingMock } from "./data/client";
 import { SignIn } from "./app/SignIn";
 
@@ -51,13 +51,18 @@ const legacy = (title: string, body: string, el: React.ReactNode) => (
   </LegacyPage>
 );
 
-// AuthGate shows the sign-in screen until an API key is set (not in the
-// mock), and drops cached data when the person signs in or out.
-const signedIn = () => usingMock || !!currentKey();
+// AuthGate asks the server whether this browser has a session, shows the
+// sign-in screen when it doesn't (not in the mock), and drops cached data
+// when the person signs in or out.
+const current = () => (usingMock ? "in" : authState());
 function AuthGate({ children }: { children: React.ReactNode }) {
-  const ok = useSyncExternalStore(onAuthChange, signedIn, signedIn);
-  useEffect(() => onAuthChange(() => queryClient.clear()), []);
-  return ok ? <>{children}</> : <SignIn />;
+  const state = useSyncExternalStore(onAuthChange, current, current);
+  useEffect(() => {
+    if (!usingMock) void checkSession();
+    return onAuthChange(() => queryClient.clear());
+  }, []);
+  if (state === "unknown") return <div className="min-h-screen bg-background" aria-busy="true" />;
+  return state === "in" ? <>{children}</> : <SignIn />;
 }
 
 // Served under /dashboard/ by the Gubern management API (embedded dist).

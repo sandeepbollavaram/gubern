@@ -31,6 +31,9 @@ import (
 var routeScopes = map[string]authz.Scope{
 	// Authentication only: any active principal may ask who it is.
 	"GET /api/me": scopeAuthenticated,
+	// Browser sessions: opened with an API key, closed by whoever holds one.
+	"POST /api/session":   scopeAuthenticated,
+	"DELETE /api/session": scopeAuthenticated,
 
 	"POST /internal/reload":   authz.SystemManage,
 	"POST /internal/shutdown": authz.SystemManage,
@@ -219,11 +222,17 @@ func (s *Server) authorizeWith(scope authz.Scope, allowLoopback bool, h http.Han
 			s.deny(w, r, http.StatusServiceUnavailable, scope, "auth-not-configured", "")
 			return
 		}
-		if allowLoopback && s.trustLoopback && !hasCredential(r) && loopbackTrusted(r) {
+		// A browser session stands in for its API key when no credential is
+		// in the headers. An invalid or expired cookie counts as no credential.
+		sessionUser, viaSession := auth.User{}, false
+		if !hasHeaderCredential(r) {
+			sessionUser, viaSession = s.sessionUser(r)
+		}
+		if allowLoopback && s.trustLoopback && !hasHeaderCredential(r) && !viaSession && loopbackTrusted(r) {
 			h.ServeHTTP(w, r.WithContext(withSubject(r.Context(), loopbackSubject())))
 			return
 		}
-		s.authMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authenticated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			sub, deviceID, status, reason := s.resolveSubject(r)
 			if sub == nil {
 				s.deny(w, r, status, scope, reason, "")
@@ -241,14 +250,23 @@ func (s *Server) authorizeWith(scope authz.Scope, allowLoopback bool, h http.Han
 				return
 			}
 			s.keyLimit(h).ServeHTTP(w, r.WithContext(withSubject(r.Context(), sub)))
-		})).ServeHTTP(w, r)
+		})
+		if viaSession {
+			if !sessionWriteAllowed(r) {
+				s.deny(w, r, http.StatusForbidden, scope, "cross-site-request", sessionUser.ID)
+				return
+			}
+			authenticated.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), sessionUser)))
+			return
+		}
+		s.authMW(authenticated).ServeHTTP(w, r)
 	})
 }
 
-// hasCredential reports whether the request presents any credential. A
-// loopback caller that presents one is authenticated as that credential's
-// principal, not as the loopback principal.
-func hasCredential(r *http.Request) bool {
+// hasHeaderCredential reports whether the request presents a credential in
+// its headers. A loopback caller that presents one is authenticated as that
+// credential's principal, not as the loopback principal.
+func hasHeaderCredential(r *http.Request) bool {
 	return r.Header.Get("Authorization") != "" || r.Header.Get("X-API-Key") != ""
 }
 

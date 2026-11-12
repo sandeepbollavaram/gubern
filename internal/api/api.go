@@ -65,6 +65,8 @@ type Server struct {
 	// and rbac back the /api/keys endpoints. Wired via SetAuth.
 	authMW func(http.Handler) http.Handler
 	keys   *auth.APIKeyStore
+	// sessions signs the dashboard's browser sessions (browser_session.go).
+	sessions *browserSessions
 	rbac   *auth.RBAC
 	// events is the persisted run event log (milestone D); nil keeps the
 	// unrecorded structured stream. sseHeartbeat paces stream heartbeats.
@@ -468,6 +470,11 @@ func New(addr string, holder *config.Holder, version string, log *slog.Logger) *
 			RPM: 10, Burst: 5, Enabled: true,
 		}),
 	}
+	// Until SetSessionKey gives a stable key, sessions are signed with a
+	// random one and end when the process does.
+	if k := make([]byte, 32); randRead(k) == nil {
+		s.sessions = newBrowserSessions(k)
+	}
 	mux := http.NewServeMux()
 	// Public endpoints — liveness/readiness must never require auth.
 	mux.HandleFunc("GET /health", s.handleHealth)
@@ -523,6 +530,8 @@ func New(addr string, holder *config.Holder, version string, log *slog.Logger) *
 	s.route(mux, "GET /api/agents/pending", http.HandlerFunc(s.handleAgentPending))
 	s.route(mux, "GET /api/attention", http.HandlerFunc(s.handleAttention))
 	s.route(mux, "GET /api/me", http.HandlerFunc(s.handleMe))
+	s.route(mux, "POST /api/session", http.HandlerFunc(s.handleSessionCreate))
+	s.route(mux, "DELETE /api/session", http.HandlerFunc(s.handleSessionEnd))
 	s.route(mux, "POST /api/pairing", http.HandlerFunc(s.handlePairingCreate))
 	s.route(mux, "POST /api/stepup/challenge", http.HandlerFunc(s.handleStepUpChallenge))
 	s.route(mux, "GET /api/devices", http.HandlerFunc(s.handleDevicesList))
