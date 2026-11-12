@@ -111,7 +111,7 @@ class _OperateTabState extends State<OperateTab> {
               const SkeletonList(count: 4)
             else ...[
               stag(_Stats(status: _status, health: _health, cost: _cost, routes: _routes)),
-              if (_cost != null) stag(_SpendPanel(cost: _cost!, onOpen: () => _push(SpendDetailScreen(cost: _cost!)))),
+              if (_cost != null) stag(_SpendPanel(cost: _cost!, onOpen: () => _push(SpendDetailScreen(cost: _cost!, api: widget.scope.api)))),
               if (_routes != null && _routes!.isNotEmpty)
                 stag(_RoutesPanel(routes: _routes!, onOpen: (r) => _push(RouteDetailScreen(route: r))))
               else if (_status != null && _status!.routeNames.isNotEmpty)
@@ -369,7 +369,10 @@ class _RoutesPanel extends StatelessWidget {
                         if (r.protocol.isNotEmpty) ...[Tag(r.protocol), const SizedBox(width: 8)],
                         Text(r.listen, style: Type.codeSmall.copyWith(fontWeight: FontWeight.w400, color: g.secondary)),
                         const SizedBox(width: 8),
-                        Text('${r.active} conn', style: Type.codeSmall.copyWith(fontWeight: FontWeight.w400, color: g.secondary)),
+                        Text(
+                          r.traffic?.p95Ms != null ? formatMs(r.traffic!.p95Ms!) : '${r.active} conn',
+                          style: Type.codeSmall.copyWith(fontWeight: FontWeight.w400, color: g.secondary),
+                        ),
                       ],
                     ),
                     if (r.unhealthy.isNotEmpty) ...[
@@ -470,7 +473,9 @@ class _RunsPanel extends StatelessWidget {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(r.sessionId, maxLines: 1, overflow: TextOverflow.ellipsis, style: Type.codeSmall.copyWith(color: g.text)),
+                                r.title.isNotEmpty
+                                    ? Text(r.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: Type.calloutStrong.copyWith(color: g.text))
+                                    : Text(r.sessionId, maxLines: 1, overflow: TextOverflow.ellipsis, style: Type.codeSmall.copyWith(color: g.text)),
                                 Text(
                                   '${r.lastSeq} events${r.startedAt == null ? '' : ' · ${ago(r.startedAt!)}'}',
                                   style: Type.caption.copyWith(fontWeight: FontWeight.w400, color: g.muted),
@@ -884,6 +889,11 @@ class RouteDetailScreen extends StatelessWidget {
         Row(children: [if (r.protocol.isNotEmpty) ...[Tag(r.protocol), const SizedBox(width: 8)], Text(r.listen, style: Type.codeSmall.copyWith(color: g.secondary))]),
         const SizedBox(height: 8),
         Text('${r.active} active connection${r.active == 1 ? '' : 's'}', style: Type.codeSmall.copyWith(fontWeight: FontWeight.w400, color: g.codePath)),
+        if (r.traffic != null) ...[
+          const SizedBox(height: 28),
+          const SectionLabel('Health & latency'),
+          _TrafficCard(t: r.traffic!),
+        ],
         const SizedBox(height: 28),
         SectionLabel('Backends', count: r.backends.isEmpty ? null : r.backends.length),
         if (r.backends.isEmpty)
@@ -920,6 +930,17 @@ class RouteDetailScreen extends StatelessWidget {
                             ),
                           ],
                         ),
+                        if (b.traffic != null && b.traffic!.requests > 0) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            [
+                              if (b.traffic!.p95Ms != null) 'p95 ${formatMs(b.traffic!.p95Ms!)}',
+                              'errors ${(b.traffic!.errorRate * 100).toStringAsFixed(b.traffic!.errorRate < .1 ? 1 : 0)}%',
+                              '${b.traffic!.requests} req',
+                            ].join(' · '),
+                            style: Type.codeSmall.copyWith(fontWeight: FontWeight.w400, color: b.state == 'healthy' ? g.secondary : g.warnText),
+                          ),
+                        ],
                         if (b.state != 'healthy') ...[
                           const SizedBox(height: 8),
                           Text(
@@ -951,16 +972,165 @@ class RouteDetailScreen extends StatelessWidget {
   }
 }
 
-/// AI spend (Figma "AI spend"): today's figure against the budget, and each
-/// provider with its breaker state.
-class SpendDetailScreen extends StatelessWidget {
-  const SpendDetailScreen({super.key, required this.cost});
-  final CostInfo cost;
+/// The measured requests of the last few minutes: count, errors, p50, p95.
+class _TrafficCard extends StatelessWidget {
+  const _TrafficCard({required this.t});
+  final TrafficInfo t;
 
   @override
   Widget build(BuildContext context) {
     final g = context.g;
-    final c = cost;
+    final minutes = (t.windowSeconds / 60).round();
+    Widget stat(String label, String value, {Color? color}) => Expanded(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: Type.caption.copyWith(fontWeight: FontWeight.w400, color: g.muted)),
+          const SizedBox(height: 4),
+          Text(value, style: Type.code.copyWith(fontSize: 18, color: color ?? g.text)),
+        ],
+      ),
+    );
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(color: g.surface, borderRadius: BorderRadius.circular(Radii.lg), border: Border.all(color: g.border)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Last $minutes minutes', style: Type.callout.copyWith(color: g.secondary)),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              stat('Requests', '${t.requests}'),
+              stat('Errors', t.requests == 0 ? '–' : '${(t.errorRate * 100).toStringAsFixed(1)}%', color: t.errors > 0 ? g.warnText : null),
+              stat('p50', t.p50Ms == null ? '–' : formatMs(t.p50Ms!)),
+              stat('p95', t.p95Ms == null ? '–' : formatMs(t.p95Ms!)),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            t.requests == 0 ? 'No requests in this window yet.' : 'Measured from the requests this route served (time to the backend\'s response).',
+            style: Type.caption.copyWith(fontWeight: FontWeight.w400, color: g.muted),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Seven days of spend as bars, today highlighted, with the real figures.
+class _SpendChart extends StatelessWidget {
+  const _SpendChart({required this.days});
+  final List<DayUsage> days;
+
+  @override
+  Widget build(BuildContext context) {
+    final g = context.g;
+    final top = days.fold<double>(0, (m, d) => d.usd > m ? d.usd : m);
+    final total = days.fold<double>(0, (s, d) => s + d.usd);
+    const names = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(color: g.surface, borderRadius: BorderRadius.circular(Radii.lg), border: Border.all(color: g.border)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            height: 140,
+            child: Semantics(
+              label: [for (final d in days) '${names[d.date.weekday - 1]} \$${d.usd.toStringAsFixed(2)}'].join(', '),
+              excludeSemantics: true,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  for (final (i, d) in days.indexed)
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 5),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            if (i == days.length - 1)
+                              FittedBox(fit: BoxFit.scaleDown, child: Text('\$${d.usd.toStringAsFixed(2)}', softWrap: false, style: Type.codeSmall.copyWith(color: g.brandText))),
+                            const SizedBox(height: 4),
+                            TweenAnimationBuilder<double>(
+                              tween: Tween(begin: reducedMotion(context) ? 1 : 0, end: 1),
+                              duration: Motion.glide.duration + Motion.stagger * i,
+                              curve: Motion.glide,
+                              builder: (_, v, _) => Container(
+                                height: top == 0 ? 2 : (2 + 96 * (d.usd / top)) * v.clamp(0, 1.1),
+                                decoration: BoxDecoration(
+                                  color: i == days.length - 1 ? g.brand : g.brand.withValues(alpha: .55),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              for (final (i, d) in days.indexed)
+                Expanded(
+                  child: Text(
+                    i == days.length - 1 ? 'Today' : names[d.date.weekday - 1],
+                    textAlign: TextAlign.center,
+                    style: Type.codeSmall.copyWith(fontWeight: FontWeight.w400, color: i == days.length - 1 ? g.text : g.muted),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '\$${total.toStringAsFixed(2)} over 7 days, as the server counted it from the configured per-token rates.',
+            style: Type.caption.copyWith(fontWeight: FontWeight.w400, color: g.muted),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// AI spend (Figma "AI spend"): today's figure against the budget, the last
+/// seven days, and each provider with its breaker state.
+class SpendDetailScreen extends StatefulWidget {
+  const SpendDetailScreen({super.key, required this.cost, this.api});
+  final CostInfo cost;
+
+  /// Loads the last 7 days; without it the chart isn't shown.
+  final GubernApi? api;
+
+  @override
+  State<SpendDetailScreen> createState() => _SpendDetailScreenState();
+}
+
+class _SpendDetailScreenState extends State<SpendDetailScreen> {
+  List<DayUsage>? _days;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final api = widget.api;
+    if (api != null) {
+      unawaited(api.usageHistory(days: 7).then((d) {
+        if (mounted) setState(() => _days = d);
+      }).catchError((_) {
+        if (mounted) setState(() => _failed = true);
+      }));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final g = context.g;
+    final c = widget.cost;
     return _DetailScaffold(
       header: 'AI spend',
       title: '\$${c.totalUsd.toStringAsFixed(2)} today',
@@ -982,6 +1152,15 @@ class SpendDetailScreen extends StatelessWidget {
           Text('No daily budget is set.', style: Type.callout.copyWith(color: g.secondary)),
         const SizedBox(height: 8),
         Text('${c.requestsToday} request${c.requestsToday == 1 ? '' : 's'} today', style: Type.codeSmall.copyWith(fontWeight: FontWeight.w400, color: g.muted)),
+        if (widget.api != null) ...[
+          const SizedBox(height: 28),
+          const SectionLabel('Last 7 days'),
+          _failed
+              ? Panel(child: Text("History isn't available from this server.", style: Type.callout.copyWith(color: g.muted)))
+              : _days == null
+              ? const SkeletonList(count: 1)
+              : _SpendChart(days: _days!),
+        ],
         const SizedBox(height: 28),
         const SectionLabel('Providers'),
         Container(

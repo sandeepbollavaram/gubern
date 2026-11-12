@@ -312,10 +312,10 @@ class _HomeTabState extends State<HomeTab> {
                   child: FadeSlideIn(
                     child: _RunCard(
                       run: r,
-                      title: _titleFor(r.sessionId),
+                      title: r.title.isNotEmpty ? r.title : _titleFor(r.sessionId),
                       step: _step[r.id],
                       model: _cost?.provider ?? '',
-                      onOpen: () => s.openChat(context, sessionId: r.sessionId, title: _titleFor(r.sessionId)),
+                      onOpen: () => s.openChat(context, sessionId: r.sessionId, title: r.title.isNotEmpty ? r.title : _titleFor(r.sessionId)),
                       onStop: () async {
                         HapticFeedback.mediumImpact();
                         try {

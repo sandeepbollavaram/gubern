@@ -438,6 +438,28 @@ class RunCheckpoint {
   final List<String> files;
 }
 
+/// Measured requests over a recent window (GET /api/routes): counts, and
+/// the median and 95th-percentile response time. The times are null when
+/// there were no requests to measure.
+class TrafficInfo {
+  TrafficInfo.fromJson(Map<String, dynamic> j)
+    : windowSeconds = (j['window_seconds'] as num?)?.toInt() ?? 0,
+      requests = (j['requests'] as num?)?.toInt() ?? 0,
+      errors = (j['errors'] as num?)?.toInt() ?? 0,
+      p50Ms = (j['p50_ms'] as num?)?.toDouble(),
+      p95Ms = (j['p95_ms'] as num?)?.toDouble();
+  final int windowSeconds, requests, errors;
+  final double? p50Ms, p95Ms;
+
+  /// Errors as a share of requests (0 when there were none).
+  double get errorRate => requests == 0 ? 0 : errors / requests;
+
+  static TrafficInfo? maybe(Object? j) => j is Map<String, dynamic> ? TrafficInfo.fromJson(j) : null;
+}
+
+/// "142 ms", "2.1 s".
+String formatMs(double ms) => ms >= 1000 ? '${(ms / 1000).toStringAsFixed(ms >= 10000 ? 0 : 1)} s' : '${ms.round()} ms';
+
 /// One proxy route's live health (GET /api/routes).
 class RouteInfo {
   RouteInfo.fromJson(Map<String, dynamic> j)
@@ -445,10 +467,14 @@ class RouteInfo {
       protocol = j['protocol'] as String? ?? '',
       listen = j['listen'] as String? ?? '',
       active = (j['active'] as num?)?.toInt() ?? 0,
-      backends = [for (final b in (j['backends'] as List? ?? const [])) BackendInfo.fromJson(b as Map<String, dynamic>)];
+      backends = [for (final b in (j['backends'] as List? ?? const [])) BackendInfo.fromJson(b as Map<String, dynamic>)],
+      traffic = TrafficInfo.maybe(j['traffic']);
   final String name, protocol, listen;
   final int active;
   final List<BackendInfo> backends;
+
+  /// Measured over the last few minutes (HTTP routes only).
+  final TrafficInfo? traffic;
 
   /// Backends not serving normally (slow, ejected, half-open or down).
   List<BackendInfo> get unhealthy => backends.where((b) => b.state != 'healthy').toList();
@@ -469,10 +495,24 @@ class BackendInfo {
       failures = (j['consecutive_failures'] as num?)?.toInt() ?? 0,
       ejections = (j['ejections'] as num?)?.toInt() ?? 0,
       ejectedUntil = DateTime.tryParse(j['ejected_until'] as String? ?? '')?.toLocal(),
-      lastError = j['last_error'] as String? ?? '';
+      lastError = j['last_error'] as String? ?? '',
+      traffic = TrafficInfo.maybe(j['traffic']);
   final String addr, state, lastError;
+  final TrafficInfo? traffic;
   final int failures, ejections;
   final DateTime? ejectedUntil;
+}
+
+/// One day of AI usage, as the server counted it.
+class DayUsage {
+  DayUsage.fromJson(Map<String, dynamic> j)
+    : date = DateTime.tryParse(j['date'] as String? ?? '') ?? DateTime(1970),
+      requests = (j['requests'] as num?)?.toInt() ?? 0,
+      tokens = (j['tokens'] as num?)?.toInt() ?? 0,
+      usd = (j['usd'] as num?)?.toDouble() ?? 0;
+  final DateTime date;
+  final int requests, tokens;
+  final double usd;
 }
 
 class RunInfo {
@@ -481,8 +521,12 @@ class RunInfo {
       sessionId = j['session_id'] as String? ?? '',
       status = j['status'] as String? ?? '',
       lastSeq = (j['last_seq'] as num?)?.toInt() ?? 0,
-      startedAt = DateTime.tryParse(j['started_at'] as String? ?? '')?.toLocal();
+      startedAt = DateTime.tryParse(j['started_at'] as String? ?? '')?.toLocal(),
+      title = j['title'] as String? ?? '';
   final String id, sessionId, status;
+
+  /// What the run was asked to do (empty for runs from older servers).
+  final String title;
   final int lastSeq;
   final DateTime? startedAt;
   bool get live => liveRunStatuses.contains(status);
@@ -581,6 +625,12 @@ extension GubernReads on GubernApi {
   }
 
   Future<StatusInfo> status() async => StatusInfo.fromJson(await _get('/api/status'));
+  /// AI usage per day, oldest first (GET /api/ai/cost/history).
+  Future<List<DayUsage>> usageHistory({int days = 7}) async {
+    final b = await _get('/api/ai/cost/history?days=$days');
+    return [for (final d in (b['days'] as List? ?? const [])) DayUsage.fromJson(d as Map<String, dynamic>)];
+  }
+
   Future<List<RouteInfo>> routes() async {
     final b = await _get('/api/routes');
     return [for (final r in (b['routes'] as List? ?? const [])) RouteInfo.fromJson(r as Map<String, dynamic>)];

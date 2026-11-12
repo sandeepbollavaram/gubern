@@ -87,21 +87,41 @@ Object? respond(Uri uri) {
     },
     '/api/routes' => {
       'routes': [
-        {'name': 'frontend', 'protocol': 'https', 'listen': ':8443', 'active': 38, 'backends': [{'addr': '10.0.0.4:3000', 'state': 'healthy'}]},
+        {
+          'name': 'frontend',
+          'protocol': 'https',
+          'listen': ':8443',
+          'active': 38,
+          'traffic': {'window_seconds': 300, 'requests': 950, 'errors': 0, 'p50_ms': 21.0, 'p95_ms': 38.0},
+          'backends': [{'addr': '10.0.0.4:3000', 'state': 'healthy'}],
+        },
         {
           'name': 'api',
           'protocol': 'https',
           'listen': ':8444',
           'active': 142,
+          'traffic': {'window_seconds': 300, 'requests': 1834, 'errors': 26, 'p50_ms': 61.0, 'p95_ms': 412.5},
           'backends': [
-            {'addr': '10.0.0.5:8080', 'state': 'healthy'},
-            {'addr': '10.0.0.6:8080', 'state': 'healthy'},
-            {'addr': '10.0.0.7:8080', 'state': 'degraded', 'consecutive_failures': 3, 'last_error': 'upstream timeout after 2s'},
-            {'addr': '10.0.0.8:8080', 'state': 'healthy'},
+            {'addr': '10.0.0.5:8080', 'state': 'healthy', 'traffic': {'window_seconds': 300, 'requests': 470, 'errors': 0, 'p50_ms': 48.0, 'p95_ms': 120.0}},
+            {'addr': '10.0.0.6:8080', 'state': 'healthy', 'traffic': {'window_seconds': 300, 'requests': 462, 'errors': 1, 'p50_ms': 52.0, 'p95_ms': 131.0}},
+            {
+              'addr': '10.0.0.7:8080',
+              'state': 'degraded',
+              'consecutive_failures': 3,
+              'last_error': 'upstream timeout after 2s',
+              'traffic': {'window_seconds': 300, 'requests': 431, 'errors': 25, 'p50_ms': 880.0, 'p95_ms': 2100.0},
+            },
+            {'addr': '10.0.0.8:8080', 'state': 'healthy', 'traffic': {'window_seconds': 300, 'requests': 471, 'errors': 0, 'p50_ms': 50.0, 'p95_ms': 118.0}},
           ],
         },
         {'name': 'staging', 'protocol': 'http', 'listen': ':8080', 'active': 21},
         {'name': 'postgres', 'protocol': 'tcp', 'listen': ':15432', 'active': 0},
+      ],
+    },
+    '/api/ai/cost/history' => {
+      'days': [
+        for (final (i, usd) in [0.42, 0.88, 0.31, 1.64, 0.97, 1.35, 1.2].indexed)
+          {'date': DateTime.now().subtract(Duration(days: 6 - i)).toIso8601String().substring(0, 10), 'requests': 40 + i * 9, 'tokens': 20000 + i * 3000, 'usd': usd},
       ],
     },
     '/api/workspaces' => {
@@ -168,7 +188,7 @@ Object? respond(Uri uri) {
     '/api/runs' when sid != null => {'runs': <Object>[]},
     '/api/runs' => {
       'runs': [
-        {'id': 'run1', 'session_id': 's3', 'status': 'running', 'started_at': _in(const Duration(minutes: -2, seconds: -14))},
+        {'id': 'run1', 'session_id': 's3', 'status': 'running', 'title': 'Weekly route health review', 'started_at': _in(const Duration(minutes: -2, seconds: -14))},
       ],
     },
     '/api/activity' => {
@@ -356,6 +376,11 @@ void main() {
     await t.runAsync(hub.refresh);
     final scope = AppScope(api: fakeApi(), deviceKey: NoKey(), hub: hub, themeMode: ValueNotifier(ThemeMode.dark), onUnpaired: () {}, lock: LockController(CredentialStore(MemoryStore())));
     await shot(t, SettingsScreen(scope: scope), 'settings');
+  }, skip: !on);
+
+  testWidgets('spend detail', (t) async {
+    final cost = CostInfo.fromJson((respond(Uri.parse('/api/ai/cost'))! as Map<String, dynamic>));
+    await shot(t, SpendDetailScreen(cost: cost, api: fakeApi()), 'spend');
   }, skip: !on);
 
   testWidgets('review', (t) => shot(t, ApprovalDetailScreen(api: fakeApi(), deviceKey: NoKey(), approval: firstApproval), 'review'), skip: !on);
