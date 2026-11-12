@@ -1,3 +1,4 @@
+import { formatMs } from "../../types";
 import { X } from "lucide-react";
 import type { BackendHealth, RouteHealth } from "../../types";
 import { ProtocolBadge } from "./ProtocolBadge";
@@ -35,6 +36,20 @@ export function RouteDetailDrawer({ route, onClose }: Props) {
           <Field label="Active connections">
             <span className="font-mono">{route.active}</span>
           </Field>
+          {route.traffic && (
+            <Section title="Last 5 minutes">
+              {route.traffic.requests === 0 ? (
+                <p className="text-muted-foreground">No requests in this window yet.</p>
+              ) : (
+                <dl className="grid grid-cols-4 gap-2 font-mono">
+                  <Stat label="Requests" value={String(route.traffic.requests)} />
+                  <Stat label="Errors" value={`${((route.traffic.errors / route.traffic.requests) * 100).toFixed(1)}%`} />
+                  <Stat label="p50" value={route.traffic.p50_ms != null ? formatMs(route.traffic.p50_ms) : "–"} />
+                  <Stat label="p95" value={route.traffic.p95_ms != null ? formatMs(route.traffic.p95_ms) : "–"} />
+                </dl>
+              )}
+            </Section>
+          )}
 
           <Section title="Backends">
             {(route.backends ?? []).length === 0 ? (
@@ -47,6 +62,12 @@ export function RouteDetailDrawer({ route, onClose }: Props) {
                       <span className="font-mono">{b.addr}</span>
                       <span className={backendClass(b.state)}>{backendLabel(b)}</span>
                     </div>
+                    {b.traffic && b.traffic.requests > 0 && (
+                      <div className="mt-0.5 font-mono text-xs text-secondary-foreground">
+                        {b.traffic.p95_ms != null ? `p95 ${formatMs(b.traffic.p95_ms)} · ` : ""}
+                        errors {((b.traffic.errors / b.traffic.requests) * 100).toFixed(1)}% · {b.traffic.requests} req
+                      </div>
+                    )}
                     {b.state !== "healthy" && b.last_error && (
                       <div className="mt-0.5 truncate text-xs text-muted-foreground" title={b.last_error}>
                         {b.last_error}
@@ -56,12 +77,6 @@ export function RouteDetailDrawer({ route, onClose }: Props) {
                 ))}
               </ul>
             )}
-          </Section>
-          <Section title="Rate limit">
-            <p className="text-muted-foreground">Not exposed yet.</p>
-          </Section>
-          <Section title="Plugins">
-            <p className="text-muted-foreground">Not exposed yet.</p>
           </Section>
         </div>
       </div>
@@ -106,6 +121,15 @@ function Section({ title, children }: { title: string; children: React.ReactNode
     <div className="rounded-md border border-border p-3">
       <div className="mb-1 font-medium">{title}</div>
       {children}
+    </div>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <dt className="font-sans text-xs text-muted">{label}</dt>
+      <dd className="text-[15px] text-foreground">{value}</dd>
     </div>
   );
 }

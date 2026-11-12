@@ -4,7 +4,7 @@
 // Every request carries the signed-in API key (see data/auth.ts); the server
 // decides what that key's principal may read.
 import { authFetch as fetch } from "../data/auth";
-import type { HealthResponse, StatusInfo, AuditEntry } from "../types";
+import type { HealthResponse, RouteHealth, StatusInfo, AuditEntry } from "../types";
 
 async function getJSON<T>(path: string): Promise<T> {
   const res = await fetch(path, { headers: { Accept: "application/json" } });
@@ -43,10 +43,26 @@ export async function fetchMetrics(): Promise<string> {
   return res.text();
 }
 
-// fetchRoutes returns the routes array from /health (empty when none).
-export async function fetchRoutes() {
-  const health = await fetchHealth();
-  return health.routes ?? [];
+/** One day of AI usage (GET /api/ai/cost/history). */
+export interface DayUsage {
+  date: string;
+  requests: number;
+  tokens: number;
+  usd: number;
+}
+
+// fetchSpendHistory returns the last `days` days of AI usage, oldest first.
+export async function fetchSpendHistory(days = 7): Promise<DayUsage[]> {
+  const body = await getJSON<{ days?: DayUsage[] }>(`/api/ai/cost/history?days=${days}`);
+  return body.days ?? [];
+}
+
+// fetchRoutes returns each route's live health and measured traffic
+// (GET /api/routes). /health lists routes only to loopback callers, so a
+// dashboard opened from another machine reads them here.
+export async function fetchRoutes(): Promise<RouteHealth[]> {
+  const body = await getJSON<{ routes?: RouteHealth[] }>("/api/routes");
+  return body.routes ?? [];
 }
 
 // reloadConfig triggers a configuration reload via the control plane.

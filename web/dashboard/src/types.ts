@@ -1,6 +1,21 @@
 // TypeScript types mirroring Gubern's Go management API responses.
 
-// RouteHealth mirrors api.RouteHealth (GET /health routes[]).
+/** Measured requests over the last few minutes (api.TrafficSummary). The
+ * times are absent when there were no requests to measure. */
+export interface TrafficSummary {
+  window_seconds: number;
+  requests: number;
+  errors: number;
+  p50_ms?: number;
+  p95_ms?: number;
+}
+
+/** "142 ms", "2.1 s". */
+export function formatMs(ms: number): string {
+  return ms >= 1000 ? `${(ms / 1000).toFixed(ms >= 10000 ? 0 : 1)} s` : `${Math.round(ms)} ms`;
+}
+
+// RouteHealth mirrors api.RouteHealth (GET /api/routes).
 export interface RouteHealth {
   name: string;
   protocol: string;
@@ -8,6 +23,8 @@ export interface RouteHealth {
   active: number;
   /** HTTP routes: each backend's state from the proxy's health tracking. */
   backends?: BackendHealth[];
+  /** HTTP routes: measured traffic over the recent window. */
+  traffic?: TrafficSummary;
 }
 
 // BackendHealth mirrors api.BackendHealth.
@@ -18,6 +35,7 @@ export interface BackendHealth {
   ejections?: number;
   ejected_until?: string;
   last_error?: string;
+  traffic?: TrafficSummary;
 }
 
 /** A route's overall health from its backends: all fine, some out, all out,

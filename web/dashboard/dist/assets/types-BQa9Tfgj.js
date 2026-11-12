@@ -1,0 +1,1 @@
+function e(e){return e>=1e3?`${(e/1e3).toFixed(e>=1e4?0:1)} s`:`${Math.round(e)} ms`}function t(e){let t=e.backends??[];if(t.length===0)return`gray`;let n=t.filter(e=>e.state===`ejected`||e.state===`down`).length;return n===t.length?`red`:n>0||t.some(e=>e.state!==`healthy`)?`amber`:`green`}export{t as n,e as t};
