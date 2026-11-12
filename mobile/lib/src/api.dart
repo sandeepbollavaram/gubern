@@ -589,6 +589,11 @@ extension GubernReads on GubernApi {
   Future<CostInfo> cost() async => CostInfo.fromJson(await _get('/api/ai/cost'));
   Future<HealingInfo> healing() async => HealingInfo.fromJson(await _get('/api/healing/status'));
 
+  /// Revokes a paired device (DELETE /api/devices/{id}).
+  Future<void> revokeDevice(String id) async {
+    await _send('DELETE', _url('/api/devices/${Uri.encodeComponent(id)}'), null);
+  }
+
   Future<List<DeviceInfo>> devices() async {
     final b = await _get('/api/devices');
     return [for (final d in (b['devices'] as List? ?? const [])) DeviceInfo.fromJson(d as Map<String, dynamic>)];

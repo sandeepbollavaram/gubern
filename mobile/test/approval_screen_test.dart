@@ -65,13 +65,14 @@ void main() {
       builder: (c, child) => MediaQuery(data: MediaQuery.of(c).copyWith(disableAnimations: true), child: child!),
       home: PairScreen(store: CredentialStore(MemoryStore()), deviceKey: NoKey(), onPaired: (_) {}),
     ));
-    expect(find.text('Scan pairing code'), findsOneWidget);
-    expect(find.text('Enter the link instead'), findsOneWidget);
-    await tester.tap(find.text('Enter the link instead'));
+    expect(find.text('Scan a QR code'), findsOneWidget);
+    expect(find.text('Enter the pairing link'), findsOneWidget);
+    await tester.tap(find.text('Enter the pairing link'));
     await tester.pumpAndSettle();
-    expect(find.text('Pair with a link'), findsOneWidget);
+    expect(find.text('Pair this phone'), findsOneWidget);
     await tester.enterText(find.byType(TextField).first, 'https://evil.example/pair');
-    await tester.tap(find.text('Pair').last);
+    await tester.pump();
+    await tester.tap(find.text('Pair this phone'));
     await tester.pumpAndSettle();
     expect(find.text('Not a Gubern pairing code'), findsOneWidget);
   });

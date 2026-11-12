@@ -6,6 +6,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../api.dart';
 import '../hub.dart';
+import '../lock.dart';
 import '../stepup.dart';
 import '../ui/kit.dart';
 import '../ui/theme.dart';
@@ -18,8 +19,11 @@ import 'settings.dart';
 
 /// Everything a screen needs to talk to Gubern.
 class AppScope {
-  AppScope({required this.api, required this.deviceKey, required this.hub, required this.themeMode, required this.onUnpaired});
+  AppScope({required this.api, required this.deviceKey, required this.hub, required this.themeMode, required this.onUnpaired, this.lock});
   final GubernApi api;
+
+  /// The app lock (null in tests and previews).
+  final LockController? lock;
   final DeviceKey deviceKey;
   final Hub hub;
   final ValueNotifier<ThemeMode> themeMode;
@@ -56,7 +60,8 @@ class AppScope {
 
 /// The paired app: four tabs under a floating glass tab bar.
 class AppShell extends StatefulWidget {
-  const AppShell({super.key, required this.api, required this.deviceKey, required this.onUnpaired, required this.themeMode});
+  const AppShell({super.key, required this.api, required this.deviceKey, required this.onUnpaired, required this.themeMode, this.lock});
+  final LockController? lock;
   final GubernApi api;
   final DeviceKey deviceKey;
   final VoidCallback onUnpaired;
@@ -68,7 +73,7 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin {
   late final Hub _hub = Hub(widget.api, onRevoked: widget.onUnpaired)..start();
-  late final AppScope _scope = AppScope(api: widget.api, deviceKey: widget.deviceKey, hub: _hub, themeMode: widget.themeMode, onUnpaired: widget.onUnpaired);
+  late final AppScope _scope = AppScope(api: widget.api, deviceKey: widget.deviceKey, hub: _hub, themeMode: widget.themeMode, onUnpaired: widget.onUnpaired, lock: widget.lock);
   late final AnimationController _fade = AnimationController(vsync: this, duration: Motion.base, value: 1);
   int _tab = 0;
 

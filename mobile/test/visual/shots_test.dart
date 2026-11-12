@@ -15,7 +15,11 @@ import 'package:gubern_mobile/src/api.dart';
 import 'package:gubern_mobile/src/credential_store.dart';
 import 'package:gubern_mobile/src/hub.dart';
 import 'package:gubern_mobile/src/screens/approval.dart';
+import 'package:gubern_mobile/src/screens/onboarding.dart';
 import 'package:gubern_mobile/src/screens/operate.dart';
+import 'package:gubern_mobile/src/screens/pair.dart';
+import 'package:gubern_mobile/src/screens/settings.dart';
+import 'package:gubern_mobile/src/lock.dart';
 import 'package:gubern_mobile/src/screens/shell.dart';
 import 'package:gubern_mobile/src/stepup.dart';
 import 'package:gubern_mobile/src/ui/theme.dart';
@@ -126,6 +130,12 @@ Object? respond(Uri uri) {
         {'id': 'files', 'name': 'Local files', 'transport': 'stdio', 'enabled': false, 'status': {'state': 'disabled'}},
       ],
     },
+    '/api/devices' => {
+      'devices': [
+        {'id': 'd1', 'label': "Sandy's iPhone", 'created_at': now},
+        {'id': 'd2', 'label': 'Pixel 8', 'created_at': now, 'last_seen_at': _in(const Duration(days: -2))},
+      ],
+    },
     '/api/me' => {'principal_id': 'p1', 'kind': 'person', 'name': 'Sandy', 'scopes': <String>[]},
     '/api/healing/status' => {'healthy': true, 'checks': <Object>[]},
     '/api/ai/cost' => {
@@ -195,9 +205,9 @@ Future<void> _fonts() async {
   await (FontLoader('packages/lucide_icons_flutter/Lucide')..addFont(Future.value(lucide))).load();
 }
 
-Widget _frame(Widget home) => MaterialApp(
+Widget _frame(Widget home, {Brightness brightness = Brightness.dark}) => MaterialApp(
   debugShowCheckedModeBanner: false,
-  theme: buildTheme(Brightness.dark),
+  theme: buildTheme(brightness),
   builder: (c, child) => MediaQuery(
     data: MediaQuery.of(c).copyWith(disableAnimations: true, padding: const EdgeInsets.only(top: 59, bottom: 34), viewPadding: const EdgeInsets.only(top: 59, bottom: 34)),
     child: child!,
@@ -224,10 +234,10 @@ void main() {
     if (on) await server.close(force: true);
   });
 
-  Future<void> shot(WidgetTester tester, Widget w, String name, {Future<void> Function()? then}) async {
+  Future<void> shot(WidgetTester tester, Widget w, String name, {Future<void> Function()? then, Brightness brightness = Brightness.dark}) async {
     await tester.binding.setSurfaceSize(const Size(393, 852));
     tester.view.devicePixelRatio = 2;
-    await tester.pumpWidget(_frame(w));
+    await tester.pumpWidget(_frame(w, brightness: brightness));
     for (var i = 0; i < 6; i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
       await tester.pump(const Duration(milliseconds: 300));
@@ -294,6 +304,37 @@ void main() {
   testWidgets('route detail', (t) async {
     final r = (respond(Uri.parse('/api/routes'))! as Map)['routes'][1] as Map<String, dynamic>;
     await shot(t, RouteDetailScreen(route: RouteInfo.fromJson(r)), 'route');
+  }, skip: !on);
+
+  testWidgets('home light', (t) => shot(t, AppShell(api: fakeApi(), deviceKey: NoKey(), onUnpaired: () {}, themeMode: ValueNotifier(ThemeMode.light)), 'home-light', brightness: Brightness.light), skip: !on);
+
+  testWidgets('review light', (t) => shot(t, ApprovalDetailScreen(api: fakeApi(), deviceKey: NoKey(), approval: firstApproval), 'review-light', brightness: Brightness.light), skip: !on);
+
+  testWidgets('launch', (t) => shot(t, const LaunchScreen(), 'launch'), skip: !on);
+
+  for (final page in [0, 1, 2]) {
+    testWidgets('onboarding $page', (t) async {
+      await shot(t, OnboardingScreen(onDone: () {}), 'onboarding$page', then: () async {
+        for (var i = 0; i < page; i++) {
+          await t.tap(find.text('Continue'));
+          await t.pump(const Duration(milliseconds: 500));
+          await t.pump(const Duration(milliseconds: 500));
+        }
+      });
+    }, skip: !on);
+  }
+
+  testWidgets('pair', (t) => shot(t, PairScreen(store: CredentialStore(MemoryStore()), deviceKey: NoKey(), onPaired: (_) {}), 'pair'), skip: !on);
+
+  testWidgets('pair link', (t) => shot(t, const LinkEntryScreen(), 'pairlink'), skip: !on);
+
+  testWidgets('security', (t) => shot(t, const ApprovalSecurityScreen(), 'security'), skip: !on);
+
+  testWidgets('settings', (t) async {
+    final hub = Hub(fakeApi(), onRevoked: () {});
+    await t.runAsync(hub.refresh);
+    final scope = AppScope(api: fakeApi(), deviceKey: NoKey(), hub: hub, themeMode: ValueNotifier(ThemeMode.dark), onUnpaired: () {}, lock: LockController(CredentialStore(MemoryStore())));
+    await shot(t, SettingsScreen(scope: scope), 'settings');
   }, skip: !on);
 
   testWidgets('review', (t) => shot(t, ApprovalDetailScreen(api: fakeApi(), deviceKey: NoKey(), approval: firstApproval), 'review'), skip: !on);
