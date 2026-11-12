@@ -55,6 +55,7 @@ var routeScopes = map[string]authz.Scope{
 	"GET /api/namespaces/{id}/stats": authz.WorkspacesManage,
 
 	"GET /api/ai/cost":                 authz.SystemRead,
+	"GET /api/ai/cost/history":         authz.SystemRead,
 	"GET /api/keys/status":             authz.SystemRead,
 	"GET /api/healing/status":          authz.SystemRead,
 	"GET /api/healing/events":          authz.SystemRead,

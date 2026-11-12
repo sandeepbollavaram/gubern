@@ -48,6 +48,8 @@ type BackendHealth struct {
 	EjectedUntil time.Time `json:"ejected_until,omitempty"`
 	LastError    string    `json:"last_error,omitempty"`
 	CheckFailing bool      `json:"check_failing,omitempty"`
+	// Traffic is this backend's measured requests over the recent window.
+	Traffic Traffic `json:"traffic"`
 }
 
 type backendState struct {
@@ -57,6 +59,7 @@ type backendState struct {
 	trial        bool // a half-open trial request is in flight
 	down         bool // active check failing
 	lastErr      string
+	recent       samples
 }
 
 // HealthBalancer wraps a Balancer and keeps unhealthy backends out of it.
@@ -146,6 +149,7 @@ func (h *HealthBalancer) RecordResult(addr string, success bool, latency time.Du
 	if st == nil {
 		return
 	}
+	st.recent.add(sample{at: h.now(), dur: latency, ok: success})
 	wasTrial := st.trial
 	st.trial = false
 	if success {
@@ -205,7 +209,8 @@ func (h *HealthBalancer) Health() []BackendHealth {
 	out := make([]BackendHealth, 0, len(h.backends))
 	for _, b := range h.backends {
 		st := h.state[b.Addr]
-		bh := BackendHealth{Addr: b.Addr, State: BackendHealthy, Failures: st.failures, Ejections: st.ejections, LastError: st.lastErr, CheckFailing: st.down}
+		bh := BackendHealth{Addr: b.Addr, State: BackendHealthy, Failures: st.failures, Ejections: st.ejections, LastError: st.lastErr, CheckFailing: st.down,
+			Traffic: summarise(st.recent.recent(now.Add(-latencyWindow), nil), latencyWindow)}
 		switch {
 		case st.down:
 			bh.State = BackendDown
@@ -219,6 +224,21 @@ func (h *HealthBalancer) Health() []BackendHealth {
 		out = append(out, bh)
 	}
 	return out
+}
+
+// Traffic summarises the requests to all backends over the recent window
+// (percentiles over every request, not an average of the backends').
+func (h *HealthBalancer) Traffic() Traffic {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	since := h.now().Add(-latencyWindow)
+	var all []sample
+	for _, b := range h.backends {
+		if st := h.state[b.Addr]; st != nil {
+			all = st.recent.recent(since, all)
+		}
+	}
+	return summarise(all, latencyWindow)
 }
 
 // HealthCheckConfig is a route's active health check.

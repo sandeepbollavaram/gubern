@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,9 +66,11 @@ type Server struct {
 	// and rbac back the /api/keys endpoints. Wired via SetAuth.
 	authMW func(http.Handler) http.Handler
 	keys   *auth.APIKeyStore
+	// aiUsageHistory serves GET /api/ai/cost/history.
+	aiUsageHistory func(days int) []AIDayUsage
 	// sessions signs the dashboard's browser sessions (browser_session.go).
 	sessions *browserSessions
-	rbac   *auth.RBAC
+	rbac     *auth.RBAC
 	// events is the persisted run event log (milestone D); nil keeps the
 	// unrecorded structured stream. sseHeartbeat paces stream heartbeats.
 	events       *eventlog.Log
@@ -299,6 +302,48 @@ func (s *Server) handleClusterApply(w http.ResponseWriter, r *http.Request) {
 	(*h).ServeHTTP(w, r)
 }
 
+// AIDayUsage is one day of AI usage (GET /api/ai/cost/history): what the
+// gateway counted, priced with the configured per-token rates.
+type AIDayUsage struct {
+	Date     string         `json:"date"`
+	Requests int            `json:"requests"`
+	Tokens   int            `json:"tokens"`
+	USD      float64        `json:"usd"`
+	Models   []AIModelUsage `json:"models,omitempty"`
+}
+
+// AIModelUsage is one model's share of a day.
+type AIModelUsage struct {
+	Model    string  `json:"model"`
+	Requests int     `json:"requests"`
+	Tokens   int     `json:"tokens"`
+	USD      float64 `json:"usd"`
+}
+
+// SetAIUsageHistory wires GET /api/ai/cost/history.
+func (s *Server) SetAIUsageHistory(fn func(days int) []AIDayUsage) { s.aiUsageHistory = fn }
+
+// handleAIUsageHistory serves GET /api/ai/cost/history?days=N (1–90,
+// default 30), oldest first, including days with no usage.
+func (s *Server) handleAIUsageHistory(w http.ResponseWriter, r *http.Request) {
+	days := 30
+	if v := r.URL.Query().Get("days"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 90 {
+			s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "days must be 1 to 90"})
+			return
+		}
+		days = n
+	}
+	out := []AIDayUsage{}
+	if s.aiUsageHistory != nil {
+		if h := s.aiUsageHistory(days); h != nil {
+			out = h
+		}
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"days": out})
+}
+
 // SetAICostProvider wires the GET /api/ai/cost data source. When nil, the
 // endpoint reports zero/free.
 func (s *Server) SetAICostProvider(fn func() AICostInfo) { s.aiCostProvider = fn }
@@ -418,16 +463,31 @@ type RouteHealth struct {
 	// ejected (too many failures in a row), half-open or down (failing its
 	// health check).
 	Backends []BackendHealth `json:"backends,omitempty"`
+	// Traffic is measured from the route's own requests over the recent
+	// window (HTTP routes only).
+	Traffic *TrafficSummary `json:"traffic,omitempty"`
+}
+
+// TrafficSummary is measured request traffic over WindowSeconds: counts,
+// and the median and 95th percentile time to the backend's response, in
+// milliseconds. With no requests the times are absent, never zero-filled.
+type TrafficSummary struct {
+	WindowSeconds int      `json:"window_seconds"`
+	Requests      int      `json:"requests"`
+	Errors        int      `json:"errors"`
+	P50Ms         *float64 `json:"p50_ms,omitempty"`
+	P95Ms         *float64 `json:"p95_ms,omitempty"`
 }
 
 // BackendHealth is one proxy backend's state.
 type BackendHealth struct {
-	Addr         string     `json:"addr"`
-	State        string     `json:"state"`
-	Failures     int        `json:"consecutive_failures"`
-	Ejections    int        `json:"ejections,omitempty"`
-	EjectedUntil *time.Time `json:"ejected_until,omitempty"`
-	LastError    string     `json:"last_error,omitempty"`
+	Addr         string          `json:"addr"`
+	State        string          `json:"state"`
+	Failures     int             `json:"consecutive_failures"`
+	Ejections    int             `json:"ejections,omitempty"`
+	EjectedUntil *time.Time      `json:"ejected_until,omitempty"`
+	LastError    string          `json:"last_error,omitempty"`
+	Traffic      *TrafficSummary `json:"traffic,omitempty"`
 }
 
 // SetRouteStats registers a callback supplying live per-route stats for the
@@ -502,6 +562,7 @@ func New(addr string, holder *config.Holder, version string, log *slog.Logger) *
 	s.route(mux, "GET /api/status", http.HandlerFunc(s.handleStatus))
 	s.route(mux, "GET /api/routes", http.HandlerFunc(s.handleRoutes))
 	s.route(mux, "GET /api/ai/cost", http.HandlerFunc(s.handleAICost))
+	s.route(mux, "GET /api/ai/cost/history", http.HandlerFunc(s.handleAIUsageHistory))
 	s.route(mux, "GET /api/keys/status", http.HandlerFunc(s.handleKeyStatus))
 	s.route(mux, "GET /api/healing/status", http.HandlerFunc(s.handleHealingStatus))
 	s.route(mux, "GET /api/healing/events", http.HandlerFunc(s.handleHealingEvents))

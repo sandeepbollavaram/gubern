@@ -67,10 +67,6 @@ func (g *AIGateway) CompleteStreamForModel(ctx context.Context, model, prompt, s
 		tokens = estimateTokens(prompt, text)
 	}
 	g.recordCost(model, tokens)
-	g.mu.Lock()
-	g.rolloverLocked()
-	g.requestsToday++
-	g.mu.Unlock()
 	return text, tokens, nil
 }
 
@@ -107,10 +103,6 @@ func (g *AIGateway) CompleteStream(ctx context.Context, prompt, systemPrompt str
 			tokens = estimateTokens(prompt, text)
 		}
 		g.recordCost(g.modelOf(p), tokens)
-		g.mu.Lock()
-		g.rolloverLocked()
-		g.requestsToday++
-		g.mu.Unlock()
 		return text, nil
 	}
 	if lastErr == nil {
@@ -176,11 +168,7 @@ func (g *AIGateway) completeStreamRotating(ctx context.Context, prompt, systemPr
 		cost := g.costOf(g.modelOf(p), tokens)
 		router.RecordSuccess(slot.ID, latency, cost)
 		router.RecordCost(slot.ID, 0) // budget check (cost already added by RecordSuccess)
-		g.mu.Lock()
-		g.rolloverLocked()
-		g.requestsToday++
-		g.costToday += cost
-		g.mu.Unlock()
+		g.ledger.add(g.now(), g.modelOf(p), tokens, cost)
 		return text, nil
 	}
 	if lastErr == nil {

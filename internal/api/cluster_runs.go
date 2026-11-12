@@ -81,6 +81,7 @@ func (s *Server) ResumeDetached(ctx context.Context, oldRunID, principal string,
 		s.events.Finish(run.ID, eventlog.StatusFailed)
 		return "", err
 	}
+	_ = s.events.SetTitle(run.ID, message)
 	s.audit("system", "run.resumed_from_node", oldRunID, map[string]any{"session": cp.Session, "new_run": run.ID})
 	s.runStarted(run.ID, cp.Session, principal, message)
 	go func() {

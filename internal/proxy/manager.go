@@ -82,6 +82,9 @@ type RouteStats struct {
 	Backends int
 	// BackendHealth is each backend's state on HTTP routes (nil otherwise).
 	BackendHealth []proxyhttp.BackendHealth
+	// Traffic is the route's measured requests over the recent window (HTTP
+	// routes; nil otherwise).
+	Traffic *proxyhttp.Traffic
 }
 
 // route is one configured route plus its live listener.
@@ -93,6 +96,7 @@ type route struct {
 	run      func(context.Context) error
 	stats    func() (active, total int64)
 	health   func() []proxyhttp.BackendHealth
+	traffic  func() proxyhttp.Traffic
 }
 
 // Manager owns all data-plane listeners derived from the config.
@@ -276,7 +280,8 @@ func (m *Manager) buildHTTP(rc config.Route, useTLS bool) (*route, error) {
 			s := srv.Stats()
 			return s.ActiveConns, s.TotalReqs
 		},
-		health: handler.BackendHealth,
+		health:  handler.BackendHealth,
+		traffic: handler.Traffic,
 	}, nil
 }
 
@@ -471,7 +476,8 @@ func (m *Manager) buildH3(rc config.Route) (*route, error) {
 			s := ds.Stats()
 			return s.TCP.ActiveConns, s.TCP.TotalReqs
 		},
-		health: handler.BackendHealth,
+		health:  handler.BackendHealth,
+		traffic: handler.Traffic,
 	}, nil
 }
 
@@ -543,6 +549,10 @@ func (m *Manager) Stats() []RouteStats {
 			Active:   active,
 			Total:    total,
 			Backends: r.backends,
+		}
+		if r.traffic != nil {
+			t := r.traffic()
+			rs.Traffic = &t
 		}
 		if r.health != nil {
 			rs.BackendHealth = r.health()

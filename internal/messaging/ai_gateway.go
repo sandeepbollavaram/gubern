@@ -103,10 +103,10 @@ type AIGateway struct {
 	streamClient *http.Client
 	now          func() time.Time
 
-	mu            sync.Mutex
-	costToday     float64
-	requestsToday int
-	dayStart      time.Time
+	mu sync.Mutex
+	// ledger holds usage per calendar day (usage_ledger.go): today's spend
+	// for the budget, and history.
+	ledger *usageLedger
 
 	// Key rotation (autonomous API key rotation). When router != nil, Complete
 	// selects slots from the key store, records outcomes, and fails over.
@@ -148,16 +148,14 @@ type CostSnapshot struct {
 
 // CostToday returns a snapshot of today's AI spend and budget.
 func (g *AIGateway) CostToday() CostSnapshot {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.rolloverLocked()
+	spent, requests := g.ledger.today(g.now())
 	provider := ""
 	if len(g.cfg.Providers) > 0 {
 		provider = g.cfg.Providers[0].Name
 	}
 	remaining := 0.0
 	if g.cfg.DailyBudget > 0 {
-		remaining = g.cfg.DailyBudget - g.costToday
+		remaining = g.cfg.DailyBudget - spent
 		if remaining < 0 {
 			remaining = 0
 		}
@@ -166,8 +164,8 @@ func (g *AIGateway) CostToday() CostSnapshot {
 	free := provider == "ollama" || len(g.cfg.CostPerToken) == 0
 	return CostSnapshot{
 		Provider:        provider,
-		TotalUSD:        g.costToday,
-		RequestsToday:   g.requestsToday,
+		TotalUSD:        spent,
+		RequestsToday:   requests,
 		DailyBudget:     g.cfg.DailyBudget,
 		RemainingBudget: remaining,
 		Free:            free,
@@ -194,7 +192,7 @@ func NewAIGateway(cfg AIGatewayConfig) (*AIGateway, error) {
 		now = time.Now
 	}
 	streamClient := &http.Client{Transport: client.Transport}
-	return &AIGateway{cfg: cfg, client: client, streamClient: streamClient, now: now, dayStart: now(),
+	return &AIGateway{cfg: cfg, client: client, streamClient: streamClient, now: now, ledger: newUsageLedger(),
 		breakers: newProviderBreakers(now)}, nil
 }
 
@@ -220,10 +218,6 @@ func (g *AIGateway) Complete(ctx context.Context, prompt, systemPrompt string) (
 			continue
 		}
 		g.recordCost(g.modelOf(p), tokens)
-		g.mu.Lock()
-		g.rolloverLocked()
-		g.requestsToday++
-		g.mu.Unlock()
 		return text, nil
 	}
 	if lastErr == nil {
@@ -285,11 +279,7 @@ func (g *AIGateway) completeRotating(ctx context.Context, prompt, systemPrompt, 
 		cost := g.costOf(g.modelOf(p), tokens)
 		router.RecordSuccess(slot.ID, latency, cost)
 		router.RecordCost(slot.ID, 0) // budget check (cost already added by RecordSuccess)
-		g.mu.Lock()
-		g.rolloverLocked()
-		g.requestsToday++
-		g.costToday += cost
-		g.mu.Unlock()
+		g.ledger.add(g.now(), g.modelOf(p), tokens, cost)
 		return text, nil
 	}
 	if lastErr == nil {
@@ -620,16 +610,10 @@ func (g *AIGateway) callOllama(ctx context.Context, p AIProvider, prompt, system
 	return out.Response, out.EvalCount, nil
 }
 
-// recordCost adds the estimated cost of tokens for model to today's total.
+// recordCost records one successful request: its tokens and their
+// estimated cost for model, on today's line in the usage ledger.
 func (g *AIGateway) recordCost(model string, tokens int) {
-	per := g.cfg.CostPerToken[model]
-	if per == 0 {
-		return
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.rolloverLocked()
-	g.costToday += per * float64(tokens)
+	g.ledger.add(g.now(), model, tokens, g.cfg.CostPerToken[model]*float64(tokens))
 }
 
 // costOf returns the estimated USD cost of tokens for model (0 when no rate is
@@ -716,38 +700,19 @@ func (g *AIGateway) budgetExceeded() bool {
 	if g.cfg.DailyBudget <= 0 {
 		return false
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.rolloverLocked()
-	return g.costToday >= g.cfg.DailyBudget
+	spent, _ := g.ledger.today(g.now())
+	return spent >= g.cfg.DailyBudget
 }
 
-// rolloverLocked resets the daily counters if the day has changed. Caller holds
-// mu.
-func (g *AIGateway) rolloverLocked() {
-	if g.now().Sub(g.dayStart) >= 24*time.Hour {
-		g.costToday = 0
-		g.requestsToday = 0
-		g.dayStart = g.now()
-	}
-}
-
-// Cost returns the total USD spent today, rolling over (to 0) first if the day
-// boundary has passed since the last activity.
+// Cost returns the total USD spent today (the server's local calendar day).
 func (g *AIGateway) Cost() float64 {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.rolloverLocked()
-	return g.costToday
+	spent, _ := g.ledger.today(g.now())
+	return spent
 }
 
-// ResetDailyCost zeroes today's spend (called at midnight by a supervisor).
-func (g *AIGateway) ResetDailyCost() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.costToday = 0
-	g.dayStart = g.now()
-}
+// ResetDailyCost clears today's usage (an operator lifting the budget for
+// the rest of the day). Days roll over on their own at local midnight.
+func (g *AIGateway) ResetDailyCost() { g.ledger.resetToday(g.now()) }
 
 // ProviderNames returns the configured provider names in priority order, for
 // startup logging.
@@ -833,10 +798,6 @@ func (g *AIGateway) CompleteForModel(ctx context.Context, model, prompt, systemP
 		return "", 0, err
 	}
 	g.recordCost(model, tokens)
-	g.mu.Lock()
-	g.rolloverLocked()
-	g.requestsToday++
-	g.mu.Unlock()
 	return text, tokens, nil
 }
 

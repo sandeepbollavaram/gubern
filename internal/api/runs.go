@@ -90,6 +90,9 @@ func (s *Server) startLoggedRun(w http.ResponseWriter, r *http.Request, message,
 		}
 		ch, serr := s.agentRuntime.Submit(ctx, message, sessionID)
 		if serr == nil {
+			if err := s.events.SetTitle(run.ID, message); err != nil {
+				s.log.Warn("recording run title failed", "run", run.ID, "err", err)
+			}
 			s.runStarted(run.ID, sessionID, principalID(r), message)
 		}
 		if serr != nil {

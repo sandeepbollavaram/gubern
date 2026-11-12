@@ -181,9 +181,7 @@ func TestAIGateway_ResetDailyCost(t *testing.T) {
 		Providers: []AIProvider{{Name: ProviderOllama, Models: []string{"x"}}},
 	})
 	g.recordCost("x", 0) // no-op, but exercise path
-	g.mu.Lock()
-	g.costToday = 42
-	g.mu.Unlock()
+	g.ledger.add(g.now(), "x", 0, 42)
 	g.ResetDailyCost()
 	if g.Cost() != 0 {
 		t.Errorf("Cost after reset = %f, want 0", g.Cost())
@@ -214,9 +212,7 @@ func TestAIGateway_DailyRollover(t *testing.T) {
 		Providers: []AIProvider{{Name: ProviderOllama, Models: []string{"x"}}},
 		now:       clock.now,
 	})
-	g.mu.Lock()
-	g.costToday = 99
-	g.mu.Unlock()
+	g.ledger.add(g.now(), "x", 0, 99)
 	// Advance 25h; cost should roll over to 0 on the next budget/cost check.
 	clock.advance(25 * time.Hour)
 	if g.budgetExceeded() { // triggers rollover (budget 0 → never exceeded, but rolls)
@@ -347,10 +343,7 @@ func TestAIGateway_CostToday(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gw.recordCost("gpt-4o-mini", 1000) // $0.002
-	gw.mu.Lock()
-	gw.requestsToday = 1
-	gw.mu.Unlock()
+	gw.recordCost("gpt-4o-mini", 1000) // $0.002, and one request
 
 	c := gw.CostToday()
 	if c.Provider != "openai" {

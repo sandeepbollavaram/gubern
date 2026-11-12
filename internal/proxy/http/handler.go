@@ -248,6 +248,15 @@ func (h *Handler) BackendHealth() []BackendHealth {
 	return h.health.Health()
 }
 
+// Traffic summarises the route's recent requests (zero when the route has
+// no health tracking).
+func (h *Handler) Traffic() Traffic {
+	if h.health == nil {
+		return Traffic{}
+	}
+	return h.health.Traffic()
+}
+
 // RunHealthChecks probes the backends until ctx ends, if the route has a
 // health check; otherwise it returns at once.
 func (h *Handler) RunHealthChecks(ctx context.Context) {

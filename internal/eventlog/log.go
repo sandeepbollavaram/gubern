@@ -65,6 +65,9 @@ type Run struct {
 	StartedAt   time.Time  `json:"started_at"`
 	EndedAt     *time.Time `json:"ended_at,omitempty"`
 	LastSeq     int64      `json:"last_seq"`
+	// Title is a short, redacted line describing what the run was asked to
+	// do (empty for runs recorded before titles existed).
+	Title string `json:"title,omitempty"`
 }
 
 // Options configures a Log.
@@ -126,7 +129,7 @@ CREATE TABLE events (
 	UNIQUE (run_id, seq)
 );
 CREATE INDEX events_type_at ON events(type, at);
-`, checkpointMigration}
+`, checkpointMigration, `ALTER TABLE runs ADD COLUMN title TEXT NOT NULL DEFAULT '';`}
 
 // Open opens (creating if needed) the log at path. Runs a previous process
 // left running are marked interrupted, and expired events are pruned.
@@ -481,7 +484,7 @@ func scanRun(sc interface{ Scan(...any) error }) (Run, error) {
 	var r Run
 	var started int64
 	var ended sql.NullInt64
-	if err := sc.Scan(&r.ID, &r.SessionID, &r.PrincipalID, &r.Status, &started, &ended, &r.LastSeq); err != nil {
+	if err := sc.Scan(&r.ID, &r.SessionID, &r.PrincipalID, &r.Status, &started, &ended, &r.LastSeq, &r.Title); err != nil {
 		return Run{}, err
 	}
 	r.StartedAt = time.UnixMilli(started)
@@ -492,7 +495,7 @@ func scanRun(sc interface{ Scan(...any) error }) (Run, error) {
 	return r, nil
 }
 
-const runCols = `id, session_id, principal_id, status, started_at, ended_at, last_seq`
+const runCols = `id, session_id, principal_id, status, started_at, ended_at, last_seq, title`
 
 func (l *Log) getLocked(id string) (Run, error) {
 	r, err := scanRun(l.db.QueryRow(`SELECT `+runCols+` FROM runs WHERE id = ?`, id))
@@ -500,6 +503,21 @@ func (l *Log) getLocked(id string) (Run, error) {
 		return Run{}, ErrNotFound
 	}
 	return r, err
+}
+
+// SetTitle records what run id was asked to do, as a short title made from
+// message (see RunTitle). Secrets in it are redacted first.
+func (l *Log) SetTitle(id, message string) error {
+	title := RunTitle(message)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, err := l.db.Exec(`UPDATE runs SET title = ? WHERE id = ?`, title, id); err != nil {
+		return fmt.Errorf("eventlog: set title: %w", err)
+	}
+	if lr := l.live[id]; lr != nil {
+		lr.run.Title = title
+	}
+	return nil
 }
 
 // Get returns run id.

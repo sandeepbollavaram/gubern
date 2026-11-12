@@ -48,6 +48,7 @@ import (
 	"github.com/sandeepbollavaram/vortex/internal/plugins"
 	"github.com/sandeepbollavaram/vortex/internal/policy"
 	"github.com/sandeepbollavaram/vortex/internal/proxy"
+	proxyhttp "github.com/sandeepbollavaram/vortex/internal/proxy/http"
 	"github.com/sandeepbollavaram/vortex/internal/proxy/tcp"
 	"github.com/sandeepbollavaram/vortex/internal/research"
 	"github.com/sandeepbollavaram/vortex/internal/runs"
@@ -1012,8 +1013,11 @@ func runStart(ctx context.Context, pidfile string) error {
 		out := make([]api.RouteHealth, len(stats))
 		for i, s := range stats {
 			out[i] = api.RouteHealth{Name: s.Name, Protocol: s.Protocol, Listen: s.Listen, Active: s.Active}
+			if s.Traffic != nil {
+				out[i].Traffic = trafficSummary(*s.Traffic)
+			}
 			for _, b := range s.BackendHealth {
-				bh := api.BackendHealth{Addr: b.Addr, State: b.State, Failures: b.Failures, Ejections: b.Ejections, LastError: b.LastError}
+				bh := api.BackendHealth{Addr: b.Addr, State: b.State, Failures: b.Failures, Ejections: b.Ejections, LastError: b.LastError, Traffic: trafficSummary(b.Traffic)}
 				if !b.EjectedUntil.IsZero() {
 					until := b.EjectedUntil
 					bh.EjectedUntil = &until
@@ -1077,6 +1081,24 @@ func runStart(ctx context.Context, pidfile string) error {
 	// AI cost endpoint: report today's spend/budget from the gateway.
 	if msg.gateway != nil {
 		gw := msg.gateway
+		// Usage per day survives restarts beside the key store, so the daily
+		// budget means today and the dashboard can show history.
+		ledgerPath := filepath.Join(filepath.Dir(keyStorePath), "ai-usage.json")
+		if err := gw.SetUsageLedger(ledgerPath); err != nil {
+			log.Warn("AI usage ledger unreadable; starting a new one (the old file is kept as .damaged)", "path", ledgerPath, "err", err)
+		}
+		mgr.OnShutdown("ai-usage", func(context.Context) error { gw.FlushUsage(); return nil })
+		apiSrv.SetAIUsageHistory(func(days int) []api.AIDayUsage {
+			var out []api.AIDayUsage
+			for _, d := range gw.UsageHistory(days) {
+				du := api.AIDayUsage{Date: d.Date, Requests: d.Requests, Tokens: d.Tokens, USD: d.USD}
+				for _, m := range d.Models {
+					du.Models = append(du.Models, api.AIModelUsage{Model: m.Model, Requests: m.Requests, Tokens: m.Tokens, USD: m.USD})
+				}
+				out = append(out, du)
+			}
+			return out
+		})
 		apiSrv.SetAICostProvider(func() api.AICostInfo {
 			c := gw.CostToday()
 			info := api.AICostInfo{
@@ -1710,6 +1732,16 @@ func buildCluster(ctx context.Context, cfg *config.Config, log *slog.Logger, sto
 // than one configured node, or GUBERN_BOOTSTRAP for the first node.
 func clusterEnabled(cfg *config.Config) bool {
 	return len(cfg.Cluster.Nodes) > 1 || os.Getenv("GUBERN_BOOTSTRAP") == "true"
+}
+
+// trafficSummary converts measured proxy traffic for the API.
+func trafficSummary(t proxyhttp.Traffic) *api.TrafficSummary {
+	out := &api.TrafficSummary{WindowSeconds: int(t.Window.Seconds()), Requests: t.Requests, Errors: t.Errors}
+	if t.P50 > 0 || t.P95 > 0 {
+		p50, p95 := float64(t.P50.Microseconds())/1000, float64(t.P95.Microseconds())/1000
+		out.P50Ms, out.P95Ms = &p50, &p95
+	}
+	return out
 }
 
 // sessionSigningKey is the key that signs dashboard sessions: derived from

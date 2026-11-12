@@ -56,10 +56,6 @@ func (g *AIGateway) ChatWithTools(ctx context.Context, system string, msgs []Cha
 			continue
 		}
 		g.recordCost(res.Model, res.Tokens)
-		g.mu.Lock()
-		g.rolloverLocked()
-		g.requestsToday++
-		g.mu.Unlock()
 		return res, nil
 	}
 	if !tried {
