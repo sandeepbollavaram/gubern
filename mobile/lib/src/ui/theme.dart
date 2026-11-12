@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 
 /// Gubern's tokens, from the Figma file "Gubern · Visual foundations":
 /// four stepped surfaces, four text levels, one brand blue, and risk colours
@@ -206,12 +207,78 @@ class Type {
 TextStyle mono(BuildContext context, {double size = 13, Color? color, FontWeight weight = FontWeight.w400}) =>
     TextStyle(fontFamily: monoFamily, fontSize: size, height: 1.55, fontWeight: weight, color: color ?? context.g.text);
 
-/// Motion: short and calm (150–300 ms), one easing for everything.
+/// A curve that follows a spring from rest at 0 to rest at 1, so implicit
+/// animations can use the named springs. [duration] is how long the spring
+/// takes to settle; pair the two.
+class SpringCurve extends Curve {
+  SpringCurve(SpringDescription spring) : _sim = SpringSimulation(spring, 0, 1, 0, tolerance: const Tolerance(distance: .002, velocity: .02)) {
+    var t = 0.0;
+    while (!_sim.isDone(t) && t < 2) {
+      t += 1 / 120;
+    }
+    _settle = t;
+  }
+  final SpringSimulation _sim;
+  late final double _settle;
+
+  Duration get duration => Duration(milliseconds: (_settle * 1000).round());
+
+  @override
+  double transformInternal(double t) => _sim.x(t * _settle);
+}
+
+/// Motion tokens (design brief, Part 3). Springs for anything the finger
+/// touches or that moves in space; durations only for fades and colour.
+/// Nothing wobbles more than once. Under Reduce Motion, movement becomes a
+/// [reduced] cross-fade (see ui/motion.dart).
 class Motion {
-  static const fast = Duration(milliseconds: 160);
-  static const base = Duration(milliseconds: 240);
-  static const slow = Duration(milliseconds: 380);
-  static const curve = Curves.easeOutCubic;
+  /// Toggles, chips, press feedback, checkmarks.
+  static const snapSpring = SpringDescription(mass: .8, stiffness: 520, damping: 34);
+
+  /// Cards entering, the tab pill, the segment thumb.
+  static const glideSpring = SpringDescription(mass: 1, stiffness: 300, damping: 30);
+
+  /// Sheets and the decision bar.
+  static const sheetSpring = SpringDescription(mass: 1.1, stiffness: 260, damping: 32);
+
+  /// Large layout morphs (an approval row growing into Review).
+  static const settleSpring = SpringDescription(mass: 1.2, stiffness: 180, damping: 26);
+
+  /// The intro mark and success moments only: a small overshoot is allowed.
+  static const gentleSpring = SpringDescription(mass: 1, stiffness: 120, damping: 20);
+
+  static final snap = SpringCurve(snapSpring);
+  static final glide = SpringCurve(glideSpring);
+  static final sheet = SpringCurve(sheetSpring);
+  static final settle = SpringCurve(settleSpring);
+  static final gentle = SpringCurve(gentleSpring);
+
+  /// Press highlight on.
+  static const instant = Duration(milliseconds: 90);
+
+  /// Fades, colour changes.
+  static const quick = Duration(milliseconds: 160);
+
+  /// Content cross-fades, chips appearing.
+  static const base = Duration(milliseconds: 220);
+
+  /// Screen-level fades.
+  static const slow = Duration(milliseconds: 360);
+
+  /// What movement becomes under Reduce Motion: an opacity cross-fade.
+  static const reduced = Duration(milliseconds: 150);
+
+  static const fast = quick;
+
+  /// Things appearing (the default), leaving, and looping or cross-fading.
+  static const out = Cubic(.16, 1, .3, 1);
+  static const leave = Cubic(.4, 0, 1, 1);
+  static const inOut = Cubic(.65, 0, .35, 1);
+  static const curve = out;
+
+  /// Lists entering: 28 ms apart, at most 8 children staggered.
+  static const stagger = Duration(milliseconds: 28);
+  static const maxStagger = 8;
 }
 
 ThemeData buildTheme(Brightness brightness) {

@@ -14,20 +14,25 @@ import 'theme.dart';
 /// top left, a faint green from the bottom right), as on every screen in the
 /// design. Light mode is a flat canvas.
 class Ambient extends StatelessWidget {
-  const Ambient({super.key, required this.child});
+  const Ambient({super.key, required this.child, this.light = 1});
   final Widget child;
+
+  /// How far the light has come up, 0 to 1: it fades in while growing
+  /// (the intro). 1 everywhere else.
+  final double light;
 
   @override
   Widget build(BuildContext context) {
     final g = context.g;
     if (!g.ambient) return ColoredBox(color: g.canvas, child: child);
-    return CustomPaint(painter: _AmbientPainter(g.canvas), child: child);
+    return CustomPaint(painter: _AmbientPainter(g.canvas, light), child: child);
   }
 }
 
 class _AmbientPainter extends CustomPainter {
-  _AmbientPainter(this.canvas);
+  _AmbientPainter(this.canvas, this.light);
   final Color canvas;
+  final double light;
 
   @override
   void paint(Canvas c, Size size) {
@@ -38,21 +43,21 @@ class _AmbientPainter extends CustomPainter {
       Offset.zero & size,
       Paint()
         ..shader = RadialGradient(
-          colors: const [Color(0x1A378ADD), Color(0x00378ADD)],
-        ).createShader(Rect.fromCircle(center: Offset.zero, radius: 500)),
+          colors: [const Color(0xFF378ADD).withValues(alpha: .10 * light), const Color(0x00378ADD)],
+        ).createShader(Rect.fromCircle(center: Offset.zero, radius: 500 * (.3 + .7 * light))),
     );
     final br = Offset(size.width, size.height - 68);
     c.drawRect(
       Offset.zero & size,
       Paint()
         ..shader = RadialGradient(
-          colors: const [Color(0x0A2BB673), Color(0x002BB673)],
-        ).createShader(Rect.fromCircle(center: br, radius: 440)),
+          colors: [const Color(0xFF2BB673).withValues(alpha: .04 * light), const Color(0x002BB673)],
+        ).createShader(Rect.fromCircle(center: br, radius: 440 * (.3 + .7 * light))),
     );
   }
 
   @override
-  bool shouldRepaint(_AmbientPainter old) => old.canvas != canvas;
+  bool shouldRepaint(_AmbientPainter old) => old.canvas != canvas || old.light != light;
 }
 
 /// Frosted glass with a lit top edge: the tab bar (62%, blur 32) and the
@@ -116,9 +121,11 @@ class GlassTab {
   final int badge;
 }
 
-/// The floating glass tab bar: 64 high, 12 in from the sides, radius 22;
-/// the selected tab sits on a brand-tinted tile.
-class GlassTabBar extends StatelessWidget {
+/// The floating glass tab bar: 64 high, 12 in from the sides, radius 22.
+/// The selected tab sits on a brand-tinted pill that slides between tabs on
+/// the glide spring, stretching a little in the direction of travel. A new
+/// badge pops in and its icon tilts once.
+class GlassTabBar extends StatefulWidget {
   const GlassTabBar({super.key, required this.tabs, required this.index, required this.onTap});
   final List<GlassTab> tabs;
   final int index;
@@ -128,68 +135,145 @@ class GlassTabBar extends StatelessWidget {
   static double reserve(BuildContext context) => 64 + 8 + 24 + MediaQuery.paddingOf(context).bottom;
 
   @override
+  State<GlassTabBar> createState() => _GlassTabBarState();
+}
+
+class _GlassTabBarState extends State<GlassTabBar> with TickerProviderStateMixin {
+  late final AnimationController _move = AnimationController(vsync: this, duration: Motion.glide.duration, value: 1);
+  late final AnimationController _tilt = AnimationController(vsync: this, duration: const Duration(milliseconds: 360));
+  late int _from = widget.index;
+  int _tilted = -1;
+
+  @override
+  void didUpdateWidget(GlassTabBar old) {
+    super.didUpdateWidget(old);
+    final reduced = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    if (old.index != widget.index) {
+      _from = old.index;
+      reduced ? _move.value = 1 : _move.forward(from: 0);
+    }
+    for (var i = 0; i < widget.tabs.length && i < old.tabs.length; i++) {
+      if (widget.tabs[i].badge > old.tabs[i].badge && i != widget.index && !reduced) {
+        _tilted = i;
+        _tilt.forward(from: 0);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _move.dispose();
+    _tilt.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final g = context.g;
     final bottom = MediaQuery.paddingOf(context).bottom;
+    final tabs = widget.tabs;
     return Padding(
       padding: EdgeInsets.fromLTRB(12, 0, 12, bottom > 0 ? bottom + 8 : 12),
       child: Glass(
         child: SizedBox(
           height: 52,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              for (final (i, t) in tabs.indexed)
-                Expanded(
-                  child: Semantics(
-                    selected: i == index,
-                    button: true,
-                    label: t.badge > 0 ? '${t.label}, ${t.badge} waiting' : t.label,
-                    excludeSemantics: true,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => onTap(i),
-                      child: Stack(
-                        clipBehavior: Clip.none,
-                        alignment: Alignment.center,
-                        children: [
-                          AnimatedContainer(
-                            duration: Motion.base,
-                            curve: Motion.curve,
-                            width: 64,
-                            height: 52,
-                            decoration: BoxDecoration(color: i == index ? g.selected : Colors.transparent, borderRadius: BorderRadius.circular(Radii.tile)),
-                          ),
-                          Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(t.icon, size: 22, color: i == index ? g.brandText : g.muted),
-                              const SizedBox(height: 4),
-                              Text(t.label, style: Type.captionStrong.copyWith(color: i == index ? g.brandText : g.muted)),
-                            ],
-                          ),
-                          if (t.badge > 0)
-                            Positioned(
-                              top: -1,
-                              left: null,
-                              child: Transform.translate(
-                                offset: const Offset(14, 0),
-                                child: Container(
-                                  height: 18,
-                                  constraints: const BoxConstraints(minWidth: 18),
-                                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                                  alignment: Alignment.center,
-                                  decoration: BoxDecoration(color: g.critical, borderRadius: BorderRadius.circular(Radii.pill)),
-                                  child: Text('${t.badge}', style: Type.captionStrong.copyWith(color: Colors.white)),
-                                ),
+          child: LayoutBuilder(
+            builder: (context, c) {
+              final w = c.maxWidth / tabs.length;
+              return Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  AnimatedBuilder(
+                    animation: _move,
+                    builder: (_, _) {
+                      final t = Motion.glide.transform(_move.value);
+                      final pos = _from + (widget.index - _from) * t;
+                      // Stretches up to 15% at mid-travel, then settles.
+                      final stretch = 1 + .15 * (1 - (2 * _move.value - 1).abs()) * (_move.isAnimating ? 1 : 0);
+                      return Positioned(
+                        left: w * pos + (w - 64) / 2,
+                        top: 0,
+                        child: Transform.scale(
+                          scaleX: stretch,
+                          child: Container(width: 64, height: 52, decoration: BoxDecoration(color: g.selected, borderRadius: BorderRadius.circular(Radii.tile))),
+                        ),
+                      );
+                    },
+                  ),
+                  Row(
+                    children: [
+                      for (final (i, t) in tabs.indexed)
+                        Expanded(
+                          child: Semantics(
+                            selected: i == widget.index,
+                            button: true,
+                            label: t.badge > 0 ? '${t.label}, ${t.badge} waiting' : t.label,
+                            excludeSemantics: true,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => widget.onTap(i),
+                              child: Stack(
+                                clipBehavior: Clip.none,
+                                alignment: Alignment.center,
+                                children: [
+                                  Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      AnimatedBuilder(
+                                        animation: _tilt,
+                                        builder: (_, child) => Transform.rotate(
+                                          // One small tilt (-8 degrees and back) when something new arrives.
+                                          angle: i == _tilted && _tilt.isAnimating ? -.14 * (1 - (2 * _tilt.value - 1).abs()) : 0,
+                                          child: child,
+                                        ),
+                                        child: TweenAnimationBuilder<Color?>(
+                                          tween: ColorTween(end: i == widget.index ? g.brandText : g.muted),
+                                          duration: Motion.quick,
+                                          builder: (_, color, _) => Icon(t.icon, size: 22, color: color),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      AnimatedDefaultTextStyle(
+                                        duration: Motion.quick,
+                                        style: Type.captionStrong.copyWith(color: i == widget.index ? g.brandText : g.muted),
+                                        child: Text(t.label),
+                                      ),
+                                    ],
+                                  ),
+                                  Positioned(
+                                    top: -1,
+                                    child: Transform.translate(
+                                      offset: const Offset(14, 0),
+                                      child: AnimatedSwitcher(
+                                        duration: Motion.gentle.duration,
+                                        switchInCurve: Motion.gentle,
+                                        switchOutCurve: Motion.leave,
+                                        reverseDuration: Motion.quick,
+                                        transitionBuilder: (child, a) => ScaleTransition(scale: Tween(begin: .4, end: 1.0).animate(a), child: FadeTransition(opacity: a, child: child)),
+                                        child: t.badge == 0
+                                            ? const SizedBox.shrink(key: ValueKey('none'))
+                                            : Container(
+                                                key: const ValueKey('badge'),
+                                                height: 18,
+                                                constraints: const BoxConstraints(minWidth: 18),
+                                                padding: const EdgeInsets.symmetric(horizontal: 4),
+                                                alignment: Alignment.center,
+                                                decoration: BoxDecoration(color: g.critical, borderRadius: BorderRadius.circular(Radii.pill)),
+                                                child: Text('${t.badge}', style: Type.captionStrong.copyWith(color: Colors.white)),
+                                              ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                        ],
-                      ),
-                    ),
+                          ),
+                        ),
+                    ],
                   ),
-                ),
-            ],
+                ],
+              );
+            },
           ),
         ),
       ),
@@ -326,6 +410,26 @@ class Tag extends StatelessWidget {
   }
 }
 
+/// The flight between an approval card and the Review header: the Review
+/// card is shown at its full size, clipped to the growing (or shrinking)
+/// rectangle, so the card reads as opening into the screen and nothing
+/// inside it is squeezed on the way.
+Widget approvalShuttle(BuildContext flight, Animation<double> animation, HeroFlightDirection direction, BuildContext from, BuildContext to) {
+  final detail = direction == HeroFlightDirection.push ? to : from;
+  final size = detail.size ?? Size.zero;
+  return ClipRRect(
+    borderRadius: BorderRadius.circular(Radii.lg),
+    child: OverflowBox(
+      alignment: Alignment.topLeft,
+      minWidth: size.width,
+      maxWidth: size.width,
+      minHeight: size.height,
+      maxHeight: size.height,
+      child: (detail.widget as Hero).child,
+    ),
+  );
+}
+
 /// One row of a [ContextTable].
 class ContextRow {
   const ContextRow(this.label, this.value, {this.mono = false, this.icon, this.color, this.onTap, this.trailing});
@@ -389,8 +493,9 @@ class ContextTable extends StatelessWidget {
   }
 }
 
-/// A segmented control: surface/2 track, the selected segment raised on
-/// surface/3 (Inbox: Approvals · Alerts · Activity).
+/// A segmented control: surface/2 track, with a raised thumb (surface/3)
+/// that slides to the selected segment on the glide spring (Inbox:
+/// Approvals · Alerts · Activity).
 class Segments extends StatelessWidget {
   const Segments({super.key, required this.labels, required this.index, required this.onChanged});
   final List<String> labels;
@@ -400,33 +505,50 @@ class Segments extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final g = context.g;
+    final reduced = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    final n = labels.length;
     return Container(
       height: 36,
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(color: g.surfaceHigh, borderRadius: BorderRadius.circular(Radii.code), border: Border.all(color: g.border)),
-      child: Row(
+      child: Stack(
         children: [
-          for (final (i, l) in labels.indexed)
-            Expanded(
-              child: Semantics(
-                selected: i == index,
-                button: true,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {
-                    if (i == index) return;
-                    HapticFeedback.selectionClick();
-                    onChanged(i);
-                  },
-                  child: AnimatedContainer(
-                    duration: Motion.fast,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(color: i == index ? g.surface3 : Colors.transparent, borderRadius: BorderRadius.circular(Radii.sm)),
-                    child: Text(l, style: (i == index ? Type.calloutStrong : Type.callout).copyWith(color: i == index ? g.text : g.muted)),
+          AnimatedAlign(
+            alignment: Alignment(n == 1 ? 0 : -1 + 2 * index / (n - 1), 0),
+            duration: reduced ? Duration.zero : Motion.glide.duration,
+            curve: Motion.glide,
+            child: FractionallySizedBox(
+              widthFactor: 1 / n,
+              heightFactor: 1,
+              child: Container(decoration: BoxDecoration(color: g.surface3, borderRadius: BorderRadius.circular(Radii.sm))),
+            ),
+          ),
+          Row(
+            children: [
+              for (final (i, l) in labels.indexed)
+                Expanded(
+                  child: Semantics(
+                    selected: i == index,
+                    button: true,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        if (i == index) return;
+                        HapticFeedback.selectionClick();
+                        onChanged(i);
+                      },
+                      child: Center(
+                        child: AnimatedDefaultTextStyle(
+                          duration: Motion.quick,
+                          style: (i == index ? Type.calloutStrong : Type.callout).copyWith(color: i == index ? g.text : g.muted),
+                          child: Text(l),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
-              ),
-            ),
+            ],
+          ),
         ],
       ),
     );

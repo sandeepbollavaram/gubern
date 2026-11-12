@@ -34,6 +34,9 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
   late ApprovalView _a = widget.approval;
   bool _busy = false;
   bool _why = false;
+
+  /// Confirmations that were cancelled or failed: the slider shakes back.
+  int _fails = 0;
   _Outcome _outcome = _Outcome.pending;
   String _message = '';
   Timer? _expiry;
@@ -83,8 +86,10 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
         _message = reason;
       });
     } on SocketException {
+      HapticFeedback.heavyImpact();
       setState(() => _outcome = _Outcome.offline);
     } on ApiException catch (e) {
+      HapticFeedback.heavyImpact();
       setState(() {
         switch (e.reason) {
           case 'not-pending':
@@ -100,6 +105,7 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
     } catch (e) {
       final cancelled = e.toString().contains('cancelled');
       setState(() {
+        _fails++;
         _outcome = cancelled ? _Outcome.pending : _Outcome.failed;
         _message = '$e';
       });
@@ -186,8 +192,14 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
                     child: ListView(
                       padding: EdgeInsets.fromLTRB(16, 12, 16, 220 + bottom),
                       children: [
-                        FadeSlideIn(child: _Summary(a: a, outcome: _outcome, decidedAt: a.decidedAt == null ? null : _clock(a.decidedAt!))),
+                        _Summary(a: a, outcome: _outcome, decidedAt: a.decidedAt == null ? null : _clock(a.decidedAt!), total: total),
                         const SizedBox(height: 24),
+                        FadeSlideIn(
+                          delay: const Duration(milliseconds: 60),
+                          offset: 12,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
                         const SectionLabel('What will run'),
                         if (a.command == null && a.preview == null)
                           Notice(text: 'This request came with no details. Reject it unless you expected it.', color: g.warn, icon: LucideIcons.circleHelp)
@@ -263,6 +275,9 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
                           'If you approve, the agent runs this once and continues. If you reject, it stops and tells the chat why.',
                           style: Type.caption.copyWith(color: g.muted),
                         ),
+                            ],
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -273,14 +288,18 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
               left: 12,
               right: 12,
               bottom: bottom > 0 ? bottom + 8 : 12,
-              child: Glass(
-                decision: true,
-                edge: _outcome == _Outcome.pending ? rc.withValues(alpha: .35) : null,
-                padding: const EdgeInsets.all(12),
-                child: AnimatedSize(
-                  duration: Motion.base,
-                  curve: Motion.curve,
-                  child: AnimatedSwitcher(duration: Motion.base, child: _bar(context, rc)),
+              child: RiseIn(
+                delay: const Duration(milliseconds: 80),
+                child: Glass(
+                  decision: true,
+                  edge: _outcome == _Outcome.pending ? rc.withValues(alpha: .35) : null,
+                  padding: const EdgeInsets.all(12),
+                  child: AnimatedSize(
+                    duration: Motion.settle.duration,
+                    curve: Motion.settle,
+                    alignment: Alignment.bottomCenter,
+                    child: AnimatedSwitcher(duration: Motion.base, switchInCurve: Motion.out, switchOutCurve: Motion.leave, child: _bar(context, rc)),
+                  ),
                 ),
               ),
             ),
@@ -303,6 +322,7 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
             _OutcomeCard(
               color: g.ok,
               icon: LucideIcons.circleCheck,
+              drawCheck: true,
               title: 'Approved',
               body: 'Signed by this phone and recorded as you. The agent is continuing.',
             ),
@@ -381,7 +401,7 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
       case _Outcome.offline:
       case _Outcome.pending:
         final offline = _outcome == _Outcome.offline;
-        if (_busy) {
+        if (_busy && !a.highRisk) {
           return SizedBox(
             key: const ValueKey('busy'),
             height: 120,
@@ -389,7 +409,7 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+                  DotsPulse(color: g.brandText),
                   const SizedBox(width: 12),
                   Text('Waiting for Face ID or PIN…', style: Type.callout.copyWith(color: g.secondary)),
                 ],
@@ -410,9 +430,9 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     if (a.highRisk) ...[
-                      SlideToConfirm(label: 'Slide to approve', color: rc, enabled: !offline, onConfirmed: () => unawaited(_decide(true))),
+                      SlideToConfirm(label: 'Slide to approve', color: rc, enabled: !offline, locked: _busy, failures: _fails, onConfirmed: () => unawaited(_decide(true))),
                       const SizedBox(height: 8),
-                      OutlinedButton(onPressed: _rejectWithReason, child: const Text('Reject')),
+                      OutlinedButton(onPressed: _busy ? null : _rejectWithReason, child: const Text('Reject')),
                     ] else
                       Row(
                         children: [
@@ -436,6 +456,8 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
             Text(
               offline
                   ? "You're offline. Decisions need your server."
+                  : _busy
+                  ? 'Waiting for Face ID or PIN…'
                   : (a.highRisk ? 'High risk: slide, then confirm with Face ID or PIN.' : 'Approving asks for Face ID, fingerprint or PIN.'),
               textAlign: TextAlign.center,
               style: Type.captionStrong.copyWith(color: g.muted),
@@ -457,7 +479,8 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
 /// The summary card at the top: tinted by risk, the risk chip and time left
 /// (or when it was decided), what it does, and the tool.
 class _Summary extends StatelessWidget {
-  const _Summary({required this.a, required this.outcome, required this.decidedAt});
+  const _Summary({required this.a, required this.outcome, required this.decidedAt, this.total});
+  final Duration? total;
   final ApprovalView a;
   final _Outcome outcome;
   final String? decidedAt;
@@ -472,12 +495,27 @@ class _Summary extends StatelessWidget {
       _Outcome.rejected => Text('Rejected ${decidedAt ?? ''}'.trim(), style: Type.codeSmall.copyWith(color: g.secondary)),
       _Outcome.expired => Text('Expired', style: Type.codeSmall.copyWith(color: g.warnText)),
       _Outcome.elsewhere => Text(a.status == 'approved' ? 'Approved elsewhere' : 'Decided elsewhere', style: Type.codeSmall.copyWith(color: g.secondary)),
-      _ => Countdown(a.expiresAt, ring: rc),
+      _ => Countdown(a.expiresAt, ring: rc, total: total),
     };
+    return HeroMode(
+      enabled: !reducedMotion(context),
+      child: Hero(
+        tag: 'approval-${a.id}',
+        flightShuttleBuilder: approvalShuttle,
+        child: Material(
+          type: MaterialType.transparency,
+          child: _card(context, g, rc, title, right),
+        ),
+      ),
+    );
+  }
+
+  Widget _card(BuildContext context, GubernColors g, Color rc, String title, Widget right) {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: rc.withValues(alpha: a.highRisk ? .10 : .06),
+        // Over the canvas, so the card stays solid while it flies.
+        color: Color.alphaBlend(rc.withValues(alpha: a.highRisk ? .10 : .06), g.canvas),
         borderRadius: BorderRadius.circular(Radii.lg),
         border: Border.all(color: rc.withValues(alpha: .35)),
       ),
@@ -486,19 +524,13 @@ class _Summary extends StatelessWidget {
         children: [
           Row(children: [RiskBadge(a.risk), const Spacer(), right]),
           const SizedBox(height: 12),
-          Hero(
-            tag: 'approval-${a.id}',
-            child: Material(
-              type: MaterialType.transparency,
-              child: Text.rich(
-                TextSpan(
-                  style: Type.headline.copyWith(color: g.text),
-                  children: [
-                    for (final (i, p) in title.split('`').indexed)
-                      if (p.isNotEmpty) TextSpan(text: p, style: i.isOdd ? const TextStyle(fontFamily: monoFamily, fontWeight: FontWeight.w600) : null),
-                  ],
-                ),
-              ),
+          Text.rich(
+            TextSpan(
+              style: Type.headline.copyWith(color: g.text),
+              children: [
+                for (final (i, p) in title.split('`').indexed)
+                  if (p.isNotEmpty) TextSpan(text: p, style: i.isOdd ? const TextStyle(fontFamily: monoFamily, fontWeight: FontWeight.w600) : null),
+              ],
             ),
           ),
           const SizedBox(height: 12),
@@ -517,7 +549,10 @@ class _Summary extends StatelessWidget {
 
 /// A result inside the decision bar: tinted, an icon, words.
 class _OutcomeCard extends StatelessWidget {
-  const _OutcomeCard({super.key, required this.color, required this.icon, required this.body, this.title, this.textColor, this.neutral = false});
+  const _OutcomeCard({super.key, required this.color, required this.icon, required this.body, this.title, this.textColor, this.neutral = false, this.drawCheck = false});
+
+  /// Draws the check mark in (the one success moment on this screen).
+  final bool drawCheck;
   final Color color;
   final Color? textColor;
   final IconData icon;
@@ -539,7 +574,7 @@ class _OutcomeCard extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, size: 22, color: neutral ? g.secondary : tc),
+          drawCheck ? AnimatedCheck(color: tc, size: 22) : Icon(icon, size: 22, color: neutral ? g.secondary : tc),
           const SizedBox(width: 12),
           Expanded(
             child: Column(

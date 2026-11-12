@@ -7,36 +7,161 @@ import '../ui/kit.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 
-/// The launch screen (Figma "Launch / Finished intro"): the mark drawing
-/// itself, the name, and what Gubern is in four words.
-class LaunchScreen extends StatelessWidget {
-  const LaunchScreen({super.key});
+/// The intro, first launch only (Figma "Launch"; brief 4.1): 2.4 seconds,
+/// skippable by a tap. The light comes up, the mark draws itself and its
+/// dot lands, the name arrives letter by letter, then the promise. Under
+/// Reduce Motion the finished lockup simply fades in.
+class LaunchScreen extends StatefulWidget {
+  const LaunchScreen({super.key, this.onDone});
+
+  /// Called when the intro ends or is skipped.
+  final VoidCallback? onDone;
+
+  @override
+  State<LaunchScreen> createState() => _LaunchScreenState();
+}
+
+class _LaunchScreenState extends State<LaunchScreen> with SingleTickerProviderStateMixin {
+  static const _total = 2400.0;
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 2400));
+  bool _started = false, _landed = false, _reduced = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    _reduced = reducedMotion(context);
+    if (_reduced) _c.duration = const Duration(milliseconds: 400);
+    _c.addListener(_onTick);
+    _c.forward().whenComplete(() {
+      if (mounted) widget.onDone?.call();
+    });
+  }
+
+  void _onTick() {
+    // A light tap exactly when the dot lands.
+    if (!_landed && !_reduced && _c.value * _total >= 1100) {
+      _landed = true;
+      HapticFeedback.lightImpact();
+    }
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  /// Progress of a beat running from [start] to [end] milliseconds.
+  double _beat(double start, double end) => ((_c.value * _total - start) / (end - start)).clamp(0.0, 1.0);
 
   @override
   Widget build(BuildContext context) {
     final g = context.g;
+    const name = 'Gubern';
     return Scaffold(
-      body: Ambient(
-        child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const AnimatedGubernMark(size: 96),
-              const SizedBox(height: 24),
-              FadeSlideIn(delay: const Duration(milliseconds: 500), child: Text('Gubern', style: Type.title1.copyWith(color: g.text))),
-              const SizedBox(height: 8),
-              FadeSlideIn(
-                delay: const Duration(milliseconds: 650),
-                child: Text.rich(
-                  TextSpan(
-                    style: Type.callout.copyWith(color: g.secondary),
-                    children: [const TextSpan(text: 'AI agents that '), TextSpan(text: 'ask first.', style: TextStyle(color: g.brandText))],
-                  ),
+      body: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onDone,
+        child: AnimatedBuilder(
+          animation: _c,
+          builder: (context, _) {
+            if (_reduced) {
+              return Ambient(
+                child: Opacity(
+                  opacity: _c.value,
+                  child: Center(child: _lockup(g, name, mark: 1, letters: 1, promise: 1, lift: 1, bloom: 0)),
+                ),
+              );
+            }
+            return Ambient(
+              light: Motion.out.transform(_beat(0, 600)),
+              child: Center(
+                child: _lockup(
+                  g,
+                  name,
+                  // Beat 2: the mark draws (350 to 1250 ms); its dot lands near 1100.
+                  mark: Motion.inOut.transform(_beat(350, 1250)),
+                  // Beat 3: the name, a letter every 40 ms.
+                  letters: _beat(1150, 1750),
+                  lift: Motion.settle.transform(_beat(1150, 1150 + Motion.settle.duration.inMilliseconds.toDouble())),
+                  // Beat 4: the promise.
+                  promise: Motion.out.transform(_beat(1750, 2110)),
+                  bloom: _beat(1100, 1600),
                 ),
               ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _lockup(GubernColors g, String name, {required double mark, required double letters, required double promise, required double lift, required double bloom}) {
+    return Semantics(
+      label: 'Gubern. AI agents that ask first.',
+      excludeSemantics: true,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // The mark starts a little low and moves up 24 as the name arrives.
+          Transform.translate(
+            offset: Offset(0, 24 * (1 - lift)),
+            child: SizedBox.square(
+              dimension: 96,
+              child: Stack(
+                clipBehavior: Clip.none,
+                alignment: Alignment.center,
+                children: [
+                  if (bloom > 0 && bloom < 1)
+                    // A soft brand bloom behind the mark as the dot lands.
+                    OverflowBox(
+                      maxWidth: 260,
+                      maxHeight: 260,
+                      child: Container(
+                        width: 80 + 160 * Motion.out.transform(bloom),
+                        height: 80 + 160 * Motion.out.transform(bloom),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: RadialGradient(colors: [g.brand.withValues(alpha: .25 * (1 - bloom)), g.brand.withValues(alpha: 0)]),
+                        ),
+                      ),
+                    ),
+                  GubernMark(size: 96, progress: mark),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 24),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < name.length; i++)
+                Builder(
+                  builder: (_) {
+                    // Each letter takes 360 ms of the 600 ms beat, 40 ms apart.
+                    final t = ((letters * 600 - i * 40) / 360).clamp(0.0, 1.0);
+                    final v = Motion.glide.transform(t).clamp(0.0, 1.2);
+                    return Opacity(
+                      opacity: (t * 2).clamp(0, 1),
+                      child: Transform.translate(offset: Offset(0, 10 * (1 - v)), child: Text(name[i], style: Type.title1.copyWith(color: g.text))),
+                    );
+                  },
+                ),
             ],
           ),
-        ),
+          const SizedBox(height: 8),
+          Opacity(
+            opacity: promise,
+            child: Text.rich(
+              TextSpan(
+                style: Type.callout.copyWith(color: g.secondary),
+                children: [const TextSpan(text: 'AI agents that '), TextSpan(text: 'ask first.', style: TextStyle(color: g.brandText))],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

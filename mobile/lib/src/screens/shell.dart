@@ -107,10 +107,11 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
             child: IndexedStack(
               index: _tab,
               children: [
-                HomeTab(scope: _scope, onGo: _go),
-                ChatsTab(scope: _scope),
-                InboxTab(scope: _scope),
-                OperateTab(scope: _scope),
+                // Only the tab on screen takes part in shared-element flights.
+                HeroMode(enabled: _tab == 0, child: HomeTab(scope: _scope, onGo: _go)),
+                HeroMode(enabled: _tab == 1, child: ChatsTab(scope: _scope)),
+                HeroMode(enabled: _tab == 2, child: InboxTab(scope: _scope)),
+                HeroMode(enabled: _tab == 3, child: OperateTab(scope: _scope)),
               ],
             ),
           ),
@@ -614,7 +615,7 @@ class _RunCardState extends State<_RunCard> with SingleTickerProviderStateMixin 
             children: [
               Padding(
                 padding: const EdgeInsets.only(top: 7.5),
-                child: Container(width: 8, height: 8, decoration: BoxDecoration(color: waiting ? g.warn : g.brand, shape: BoxShape.circle)),
+                child: SizedBox.square(dimension: 8, child: OverflowBox(maxWidth: 12, maxHeight: 12, child: PulseDot(color: waiting ? g.warn : g.brand, live: !waiting))),
               ),
               const SizedBox(width: 8),
               Expanded(child: Text(widget.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: Type.bodyStrong.copyWith(color: g.text))),
@@ -733,7 +734,19 @@ class ApprovalCard extends StatelessWidget {
     final marked = rc != g.ok;
     return Pressable(
       onTap: onTap,
-      child: Container(
+      child: HeroMode(
+        enabled: !reducedMotion(context),
+        child: Hero(
+          tag: 'approval-${a.id}',
+          flightShuttleBuilder: approvalShuttle,
+          child: Material(type: MaterialType.transparency, child: _card(context, g, rc, marked)),
+        ),
+      ),
+    );
+  }
+
+  Widget _card(BuildContext context, GubernColors g, Color rc, bool marked) {
+    return Container(
         decoration: BoxDecoration(color: g.surface, borderRadius: BorderRadius.circular(Radii.lg), border: Border.all(color: g.border)),
         child: Stack(
           children: [
@@ -751,13 +764,7 @@ class ApprovalCard extends StatelessWidget {
                 children: [
                   Row(children: [RiskBadge(a.risk), const Spacer(), Countdown(a.expiresAt)]),
                   const SizedBox(height: 8),
-                  Hero(
-                    tag: 'approval-${a.id}',
-                    child: Material(
-                      type: MaterialType.transparency,
-                      child: MixedText(approvalTitle(a), style: Type.bodyStrong.copyWith(color: g.text), maxLines: 3),
-                    ),
-                  ),
+                  MixedText(approvalTitle(a), style: Type.bodyStrong.copyWith(color: g.text), maxLines: 3),
                   const SizedBox(height: 8),
                   MixedText('`${a.tool}` · via agent', style: Type.caption.copyWith(color: g.muted), codeDelta: 0),
                   const SizedBox(height: 2),
@@ -767,7 +774,6 @@ class ApprovalCard extends StatelessWidget {
             ),
           ],
         ),
-      ),
     );
   }
 }

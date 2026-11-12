@@ -223,7 +223,7 @@ class SessionRow extends StatelessWidget {
       final a = approval;
       sub = a == null ? 'Waiting for your approval' : 'Needs approval: ${a.description.isEmpty ? a.tool : a.description.replaceAll('`', '')}';
     } else if (running) {
-      mark = Center(child: Container(width: 8, height: 8, decoration: BoxDecoration(color: g.brand, shape: BoxShape.circle)));
+      mark = Center(child: PulseDot(color: g.brand));
       sub = 'Working…';
     } else {
       mark = Icon(LucideIcons.check, size: 20, color: g.muted);

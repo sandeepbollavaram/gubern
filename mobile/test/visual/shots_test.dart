@@ -205,11 +205,11 @@ Future<void> _fonts() async {
   await (FontLoader('packages/lucide_icons_flutter/Lucide')..addFont(Future.value(lucide))).load();
 }
 
-Widget _frame(Widget home, {Brightness brightness = Brightness.dark}) => MaterialApp(
+Widget _frame(Widget home, {Brightness brightness = Brightness.dark, bool reduced = true}) => MaterialApp(
   debugShowCheckedModeBanner: false,
   theme: buildTheme(brightness),
   builder: (c, child) => MediaQuery(
-    data: MediaQuery.of(c).copyWith(disableAnimations: true, padding: const EdgeInsets.only(top: 59, bottom: 34), viewPadding: const EdgeInsets.only(top: 59, bottom: 34)),
+    data: MediaQuery.of(c).copyWith(disableAnimations: reduced, padding: const EdgeInsets.only(top: 59, bottom: 34), viewPadding: const EdgeInsets.only(top: 59, bottom: 34)),
     child: child!,
   ),
   home: home,
@@ -234,10 +234,10 @@ void main() {
     if (on) await server.close(force: true);
   });
 
-  Future<void> shot(WidgetTester tester, Widget w, String name, {Future<void> Function()? then, Brightness brightness = Brightness.dark}) async {
+  Future<void> shot(WidgetTester tester, Widget w, String name, {Future<void> Function()? then, Brightness brightness = Brightness.dark, bool reduced = true}) async {
     await tester.binding.setSurfaceSize(const Size(393, 852));
     tester.view.devicePixelRatio = 2;
-    await tester.pumpWidget(_frame(w, brightness: brightness));
+    await tester.pumpWidget(_frame(w, brightness: brightness, reduced: reduced));
     for (var i = 0; i < 6; i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
       await tester.pump(const Duration(milliseconds: 300));
@@ -310,7 +310,28 @@ void main() {
 
   testWidgets('review light', (t) => shot(t, ApprovalDetailScreen(api: fakeApi(), deviceKey: NoKey(), approval: firstApproval), 'review-light', brightness: Brightness.light), skip: !on);
 
-  testWidgets('launch', (t) => shot(t, const LaunchScreen(), 'launch'), skip: !on);
+  // The intro at four moments, and the tab pill in mid-flight: evidence of
+  // the running motion, not only its end states.
+  testWidgets('intro frames', (t) async {
+    await t.binding.setSurfaceSize(const Size(393, 852));
+    t.view.devicePixelRatio = 2;
+    await t.pumpWidget(_frame(const LaunchScreen(), reduced: false));
+    var at = 0;
+    for (final ms in [500, 900, 1500, 2400]) {
+      await t.pump(Duration(milliseconds: ms - at));
+      at = ms;
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('shots/intro-$ms.png'));
+    }
+    await t.pumpWidget(const SizedBox());
+  }, skip: !on);
+
+  testWidgets('tab pill in flight', (t) async {
+    await shot(t, AppShell(api: fakeApi(), deviceKey: NoKey(), onUnpaired: () {}, themeMode: ValueNotifier(ThemeMode.dark)), 'pill-flight', then: () async {
+      await t.tap(find.text('Operate').last);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 90));
+    }, reduced: false);
+  }, skip: !on);
 
   for (final page in [0, 1, 2]) {
     testWidgets('onboarding $page', (t) async {

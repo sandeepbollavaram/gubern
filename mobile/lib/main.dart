@@ -8,6 +8,7 @@ import 'src/app_screens.dart';
 import 'src/credential_store.dart';
 import 'src/lock.dart';
 import 'src/stepup.dart';
+import 'src/ui/kit.dart';
 import 'src/ui/theme.dart';
 
 // Gubern mobile (docs/design/mobile-app.md): pair with a Gubern server, chat
@@ -32,6 +33,9 @@ class _GubernAppState extends State<GubernApp> {
   GubernApi? _api;
   bool _loading = true;
   bool _onboarded = true;
+
+  /// The intro plays once, on the very first launch.
+  bool _intro = false;
   final _themeMode = ValueNotifier(ThemeMode.dark);
   late final LockController _lock = LockController(widget.store);
 
@@ -42,18 +46,15 @@ class _GubernAppState extends State<GubernApp> {
   }
 
   Future<void> _load() async {
-    final started = DateTime.now();
     final c = await widget.store.load();
     final pref = await widget.store.pref('theme').catchError((_) => null);
     _themeMode.value = ThemeMode.values.where((m) => m.name == pref).firstOrNull ?? ThemeMode.dark;
     _onboarded = c != null || (await widget.store.pref('onboarded').catchError((_) => null)) == '1';
     await _lock.load();
-    // Let the mark finish drawing; never more than that.
-    final wait = const Duration(milliseconds: 1400) - DateTime.now().difference(started);
-    if (!wait.isNegative) await Future<void>.delayed(wait);
     if (!mounted) return;
     setState(() {
       _api = c == null ? null : GubernApi(c, widget.store);
+      _intro = !_onboarded;
       _loading = false;
     });
   }
@@ -112,14 +113,17 @@ class _GubernAppState extends State<GubernApp> {
           );
         },
         home: AnimatedSwitcher(
-          duration: Motion.slow,
+          // Later launches open with a short fade; the intro hands over more slowly.
+          duration: _intro || (!_onboarded && _api == null) ? Motion.slow : const Duration(milliseconds: 200),
           switchInCurve: Motion.curve,
           transitionBuilder: (child, a) => FadeTransition(
             opacity: a,
             child: ScaleTransition(scale: Tween(begin: .98, end: 1.0).animate(a), child: child),
           ),
           child: _loading
-              ? const LaunchScreen(key: ValueKey('splash'))
+              ? const Scaffold(key: ValueKey('blank'), body: Ambient(child: SizedBox.expand()))
+              : _intro
+              ? LaunchScreen(key: const ValueKey('intro'), onDone: () => setState(() => _intro = false))
               : _api == null && !_onboarded
               ? OnboardingScreen(key: const ValueKey('onboarding'), onDone: _finishOnboarding)
               : _api == null

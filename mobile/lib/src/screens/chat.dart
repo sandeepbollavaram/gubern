@@ -611,9 +611,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                     key: ValueKey(status),
                                     children: [
                                       if (status != 'idle') ...[
-                                        status == 'working'
-                                            ? LiveDot(color: g.brand, size: 6)
-                                            : Container(width: 6, height: 6, decoration: BoxDecoration(color: g.warn, shape: BoxShape.circle)),
+                                        PulseDot(color: status == 'working' ? g.brand : g.warn, size: 6, live: status == 'working'),
                                         const SizedBox(width: 6),
                                       ],
                                       Text(
@@ -1150,6 +1148,17 @@ class _InlineApproval extends StatelessWidget {
     }
     final path = a.command ?? a.workspace;
     final title = a.description.isEmpty ? a.tool : a.description.replaceAll('`', '');
+    return HeroMode(
+      enabled: !reducedMotion(context),
+      child: Hero(
+        tag: 'approval-${a.id}',
+        flightShuttleBuilder: approvalShuttle,
+        child: Material(type: MaterialType.transparency, child: _pending(context, g, a, rc, path, title)),
+      ),
+    );
+  }
+
+  Widget _pending(BuildContext context, GubernColors g, ApprovalView a, Color rc, String? path, String title) {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(color: g.surface, borderRadius: BorderRadius.circular(Radii.lg), border: Border.all(color: rc.withValues(alpha: .35))),
@@ -1483,16 +1492,17 @@ class _Composer extends StatelessWidget {
                 HapticFeedback.selectionClick();
                 onTap();
               },
-        child: Container(
+        child: AnimatedContainer(
+          duration: Motion.quick,
           constraints: const BoxConstraints(minHeight: 28),
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
           decoration: BoxDecoration(color: on ? g.selected : g.surfaceHigh, borderRadius: BorderRadius.circular(Radii.xs)),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 16, color: color ?? (on ? g.brandText : g.secondary)),
+              Nudge(trigger: label, child: Icon(icon, size: 16, color: color ?? (on ? g.brandText : g.secondary))),
               const SizedBox(width: 6),
-              Text(label, style: Type.captionStrong.copyWith(color: color ?? (on ? g.brandText : g.secondary))),
+              RollLabel(label, style: Type.captionStrong.copyWith(color: color ?? (on ? g.brandText : g.secondary))),
             ],
           ),
         ),
