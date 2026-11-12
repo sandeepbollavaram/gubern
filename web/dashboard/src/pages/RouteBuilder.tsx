@@ -30,7 +30,7 @@ export function RouteBuilder() {
 
   return (
     <div className="max-w-2xl space-y-5">
-      <div className="space-y-4 rounded-lg border border-border bg-card p-5">
+      <div className="space-y-4 rounded-xl border border-border bg-card p-5">
         <Row label="Name">
           <input
             value={name}

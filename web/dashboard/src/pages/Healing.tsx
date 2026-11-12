@@ -50,7 +50,7 @@ export function Healing() {
   return (
     <div className="space-y-4">
       {/* Overall health score */}
-      <div className="rounded-lg border border-border bg-card p-4">
+      <div className="rounded-xl border border-border bg-card p-4">
         <div className="flex items-center justify-between">
           <span className="text-sm text-muted-foreground">Overall health</span>
           <div className="flex items-center gap-2">
@@ -63,7 +63,7 @@ export function Healing() {
       </div>
 
       {/* Route health table */}
-      <div className="rounded-lg border border-border bg-card p-4">
+      <div className="rounded-xl border border-border bg-card p-4">
         <h2 className="mb-3 text-sm font-semibold text-foreground">Route Health</h2>
         {isLoading ? (
           <p className="text-sm text-muted-foreground">Loading…</p>
@@ -102,7 +102,7 @@ export function Healing() {
       </div>
 
       {/* SLO compliance */}
-      <div className="rounded-lg border border-border bg-card p-4">
+      <div className="rounded-xl border border-border bg-card p-4">
         <h2 className="mb-3 text-sm font-semibold text-foreground">SLO Compliance</h2>
         {sloAlerts.length === 0 ? (
           <p className="text-sm text-green-400">All routes within their SLO targets ✅</p>
@@ -119,7 +119,7 @@ export function Healing() {
       </div>
 
       {/* Recovery activity */}
-      <div className="rounded-lg border border-border bg-card p-4">
+      <div className="rounded-xl border border-border bg-card p-4">
         <h2 className="mb-2 text-sm font-semibold text-foreground">Recovery Activity</h2>
         <p className="text-sm text-muted-foreground">
           Events: <span className="text-foreground">{stats.total_events}</span> · Actions executed:{" "}

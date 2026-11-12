@@ -55,7 +55,7 @@ export function Overview() {
       </div>
 
       {/* Traffic chart */}
-      <div className="rounded-lg border border-border bg-card p-4">
+      <div className="rounded-xl border border-border bg-card p-4">
         <div className="mb-3 text-sm font-medium text-muted-foreground">
           Traffic — last 30 minutes
         </div>
@@ -80,7 +80,7 @@ export function Overview() {
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {/* Cluster nodes */}
-        <div className="rounded-lg border border-border bg-card p-4">
+        <div className="rounded-xl border border-border bg-card p-4">
           <div className="mb-3 text-sm font-medium text-muted-foreground">Cluster nodes</div>
           <div className="space-y-3">
             <div className="flex items-center justify-between text-sm">
@@ -97,7 +97,7 @@ export function Overview() {
         </div>
 
         {/* Active routes */}
-        <div className="rounded-lg border border-border bg-card p-4">
+        <div className="rounded-xl border border-border bg-card p-4">
           <div className="mb-3 text-sm font-medium text-muted-foreground">Active routes</div>
           {routes.length === 0 ? (
             <div className="text-sm text-muted-foreground">No routes configured.</div>
@@ -118,7 +118,7 @@ export function Overview() {
       </div>
 
       {/* Recent events — live audit log */}
-      <div className="rounded-lg border border-border bg-card p-4">
+      <div className="rounded-xl border border-border bg-card p-4">
         <div className="mb-3 text-sm font-medium text-muted-foreground">Recent events</div>
         {auditEntries.length === 0 ? (
           <div className="text-sm text-muted-foreground">No recent events.</div>

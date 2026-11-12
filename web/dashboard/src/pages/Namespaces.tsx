@@ -70,7 +70,7 @@ export function Namespaces() {
       </div>
 
       {namespaces.length === 0 ? (
-        <div className="rounded-lg border border-border bg-card p-8 text-center text-muted-foreground">
+        <div className="rounded-xl border border-border bg-card p-8 text-center text-muted-foreground">
           No namespaces. Create one to isolate routes, secrets, and quotas per tenant.
         </div>
       ) : (
@@ -106,7 +106,7 @@ export function Namespaces() {
 
       {showCreate && (
         <div className="fixed inset-0 z-40 grid place-items-center bg-black/50">
-          <div className="w-96 space-y-3 rounded-lg border border-border bg-card p-5">
+          <div className="w-96 space-y-3 rounded-xl border border-border bg-card p-5">
             <div className="font-semibold">New namespace</div>
             {(["id", "name", "org_id", "max_conns"] as const).map((f) => (
               <input

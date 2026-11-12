@@ -63,7 +63,7 @@ export function Connectors() {
           }
         />
         <AddConnectorDialog open={adding} onClose={() => setAdding(false)} />
-        <p className="mb-5 rounded-lg border border-border bg-surface px-4 py-3 text-[13px] text-muted">
+        <p className="mb-5 rounded-xl border border-border bg-surface px-4 py-3 text-[13px] text-muted">
           A new connector starts disabled. Turning it on asks for an approval
           that shows exactly what runs. Each tool call then asks for your
           approval unless you set that tool to{" "}

@@ -66,6 +66,10 @@ interface UIState extends Prefs {
   setPref: <K extends keyof Prefs>(key: K, value: Prefs[K]) => void;
   toggleRail: () => void;
 
+  /** On narrow screens the rail is a drawer; this is whether it's open. */
+  drawerOpen: boolean;
+  setDrawer: (open: boolean) => void;
+
   panel: PanelContent | null;
   openPanel: (p: PanelContent) => void;
   closePanel: () => void;
@@ -103,6 +107,9 @@ export const useUIStore = create<UIState>((set, get) => ({
     if (key === "theme") applyTheme(value as ThemePref);
   },
   toggleRail: () => get().setPref("railCollapsed", !get().railCollapsed),
+
+  drawerOpen: false,
+  setDrawer: (open) => set({ drawerOpen: open }),
 
   panel: null,
   openPanel: (p) => set({ panel: p }),

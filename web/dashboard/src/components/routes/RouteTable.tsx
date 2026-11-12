@@ -20,7 +20,7 @@ interface Props {
 export function RouteTable({ routes, onRowClick }: Props) {
   if (routes.length === 0) {
     return (
-      <div className="rounded-lg border border-border bg-card p-8 text-center text-muted-foreground">
+      <div className="rounded-xl border border-border bg-card p-8 text-center text-muted-foreground">
         No routes match the current filter.
       </div>
     );

@@ -54,7 +54,7 @@ export function Agents() {
 
   return (
     <div className="space-y-4">
-      <div className="rounded-lg border border-border bg-card p-4">
+      <div className="rounded-xl border border-border bg-card p-4">
         <h2 className="mb-1 text-sm font-semibold text-foreground">Agent runtime</h2>
         <p className="text-sm text-muted-foreground">
           Live team status when agent teams are enabled, plus the capability catalog used for
@@ -69,7 +69,7 @@ export function Agents() {
         </div>
       )}
 
-      <div className="rounded-lg border border-border bg-card p-4">
+      <div className="rounded-xl border border-border bg-card p-4">
         <h2 className="mb-3 text-sm font-semibold text-foreground">Live team</h2>
         {team.isLoading ? (
           <p className="text-sm text-muted-foreground">Loading…</p>
@@ -114,7 +114,7 @@ export function Agents() {
         )}
       </div>
 
-      <div className="rounded-lg border border-border bg-card p-4">
+      <div className="rounded-xl border border-border bg-card p-4">
         <h2 className="mb-3 text-sm font-semibold text-foreground">Orchestration runs</h2>
         {orch.isLoading ? (
           <p className="text-sm text-muted-foreground">Loading…</p>
@@ -193,7 +193,7 @@ export function Agents() {
         )}
       </div>
 
-      <div className="rounded-lg border border-border bg-card p-4">
+      <div className="rounded-xl border border-border bg-card p-4">
         <h2 className="mb-3 text-sm font-semibold text-foreground">Capability catalog</h2>
         {catalog.isLoading ? (
           <p className="text-sm text-muted-foreground">Loading…</p>

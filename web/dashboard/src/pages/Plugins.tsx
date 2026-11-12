@@ -38,7 +38,7 @@ export function Plugins() {
       </div>
 
       {plugins.length === 0 ? (
-        <div className="rounded-lg border border-border bg-card p-8 text-center text-muted-foreground">
+        <div className="rounded-xl border border-border bg-card p-8 text-center text-muted-foreground">
           <Puzzle size={28} className="mx-auto mb-2 opacity-50" />
           <div className="text-foreground">No plugins installed</div>
           <p className="mt-1 text-sm">
@@ -49,7 +49,7 @@ export function Plugins() {
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {plugins.map((p) => (
-            <div key={`${p.name}@${p.version}`} className="rounded-lg border border-border bg-card p-4">
+            <div key={`${p.name}@${p.version}`} className="rounded-xl border border-border bg-card p-4">
               <div className="flex items-center justify-between">
                 <span className="font-medium">{p.name}</span>
                 <span className="font-mono text-xs text-muted-foreground">v{p.version}</span>

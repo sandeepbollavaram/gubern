@@ -205,7 +205,7 @@ function Item({
       );
     case "answers":
       return (
-        <dl className="rounded-lg border border-border bg-surface px-4 py-2.5 text-[13px]">
+        <dl className="rounded-xl border border-border bg-surface px-4 py-2.5 text-[13px]">
           {item.pairs.map((p) => (
             <div key={p.label} className="flex gap-2 py-0.5">
               <dt className="text-muted">{p.label}:</dt>
@@ -421,7 +421,7 @@ function Conversation({ id }: { id: string }) {
         <div className="mx-auto max-w-3xl">
           {openQuestions && !trayClosed && <QuestionTray set={openQuestions} onClose={() => setTrayClosed(true)} />}
           {!canRun ? (
-            <p className="rounded-lg border border-border bg-surface px-4 py-3 text-center text-[13px] text-muted">
+            <p className="rounded-xl border border-border bg-surface px-4 py-3 text-center text-[13px] text-muted">
               You can read this session. Sending needs permission to run agents.
             </p>
           ) : (

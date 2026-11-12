@@ -38,7 +38,7 @@ export function Inbox() {
       <div className="mx-auto max-w-3xl px-5 py-8">
         <header className="mb-6 flex items-end justify-between">
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight">Inbox</h1>
+            <h1 className="text-[28px] font-bold leading-[34px] tracking-[-0.4px]">Inbox</h1>
             <p className="mt-1 text-sm text-muted">Everything waiting on a person, most urgent first.</p>
           </div>
           <p className="hidden items-center gap-1 text-[12px] text-muted sm:flex">

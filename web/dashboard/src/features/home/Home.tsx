@@ -68,7 +68,7 @@ function AttentionRow({ a }: { a: AttentionItem }) {
   const navigate = useNavigate();
   const Icon = a.kind === "approval" ? ShieldAlert : a.kind === "route" ? RouteIcon : AlertTriangle;
   return (
-    <li className="flex items-center gap-3 rounded-lg border border-border bg-surface px-3.5 py-2.5">
+    <li className="flex items-center gap-3 rounded-xl border border-border bg-surface px-3.5 py-2.5">
       <Icon className={cx("h-4 w-4 shrink-0", a.severity === "high" || a.severity === "critical" ? "text-danger" : "text-warning")} aria-hidden />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm">{a.title}</span>
@@ -122,7 +122,7 @@ export function Home() {
         {canRun ? (
           <Composer draftKey="new" autoFocus={focus ?? true} onSend={(t, o) => void start(t, o.check, o.network)} placeholder="Ask Gubern, or describe a task. Type / for commands" />
         ) : (
-          <p className="rounded-lg border border-border bg-surface px-4 py-3 text-center text-[13px] text-muted">
+          <p className="rounded-xl border border-border bg-surface px-4 py-3 text-center text-[13px] text-muted">
             Your key can read Gubern but not run agents. Ask the owner for an operator key.
           </p>
         )}
@@ -164,7 +164,7 @@ export function Home() {
                       key={o.id}
                       type="button"
                       onClick={() => (o.sessionId ? navigate(`/chat/${o.sessionId}`) : navigate("/outputs"))}
-                      className="group flex cursor-pointer flex-col overflow-hidden rounded-lg border border-border bg-surface text-left transition-colors duration-150 hover:border-primary/50"
+                      className="group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-surface text-left transition-colors duration-150 hover:border-primary/50"
                     >
                       <div className="flex h-16 items-center justify-center bg-surface-2">
                         <Icon className="h-6 w-6 text-muted group-hover:text-primary" aria-hidden />

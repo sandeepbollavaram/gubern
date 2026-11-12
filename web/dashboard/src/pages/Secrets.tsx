@@ -39,7 +39,7 @@ export function Secrets() {
       {msg && <div className="rounded-md border border-border bg-card px-3 py-2 text-sm">{msg}</div>}
 
       {secrets.length === 0 ? (
-        <div className="rounded-lg border border-border bg-card p-8 text-center text-muted-foreground">
+        <div className="rounded-xl border border-border bg-card p-8 text-center text-muted-foreground">
           No secrets declared in config.
         </div>
       ) : (
@@ -82,7 +82,7 @@ export function Secrets() {
 
       {modalFor && (
         <div className="fixed inset-0 z-40 grid place-items-center bg-black/50">
-          <div className="w-96 rounded-lg border border-border bg-card p-5">
+          <div className="w-96 rounded-xl border border-border bg-card p-5">
             <div className="mb-3 font-semibold">Set secret: {modalFor}</div>
             <input
               type="password"

@@ -74,7 +74,7 @@ export function ApprovalCard({ approvalId, highlight }: { approvalId: string; hi
           : "Expired. Rejected automatically after 10 minutes.";
     const Icon = a.state === "approved" ? CheckCircle2 : a.state === "rejected" ? XCircle : Clock;
     return (
-      <div className="flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-[13px] text-muted animate-fade-in">
+      <div className="flex items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-[13px] text-muted animate-fade-in">
         <Icon className={cx("h-4 w-4", a.state === "approved" ? "text-success" : a.state === "rejected" ? "text-muted" : "text-warning")} aria-hidden />
         <span>
           <span className="font-medium text-foreground">{a.tool}</span> · {line}

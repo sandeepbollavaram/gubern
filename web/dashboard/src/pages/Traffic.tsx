@@ -50,7 +50,7 @@ export function Traffic() {
 
   if (isError) {
     return (
-      <div className="rounded-lg border border-border bg-card p-8 text-center text-muted-foreground">
+      <div className="rounded-xl border border-border bg-card p-8 text-center text-muted-foreground">
         Could not load traffic metrics. Check that the management API is reachable.
       </div>
     );
@@ -59,7 +59,7 @@ export function Traffic() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-semibold text-foreground">Traffic</h1>
+        <h1 className="text-[28px] font-bold leading-[34px] tracking-[-0.4px] text-foreground">Traffic</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Edge request and connection counters from the live Prometheus scrape.
         </p>
@@ -72,7 +72,7 @@ export function Traffic() {
         <MetricCard label="Bytes out" value={isLoading ? "…" : bytesOut} />
       </div>
 
-      <div className="rounded-lg border border-border bg-card p-4">
+      <div className="rounded-xl border border-border bg-card p-4">
         <div className="mb-3 text-sm font-medium text-muted-foreground">Requests by route</div>
         {requests.length === 0 ? (
           <div className="text-sm text-muted-foreground">
@@ -92,7 +92,7 @@ export function Traffic() {
         )}
       </div>
 
-      <div className="rounded-lg border border-border bg-card p-4">
+      <div className="rounded-xl border border-border bg-card p-4">
         <div className="mb-3 text-sm font-medium text-muted-foreground">Active connections by route</div>
         {active.length === 0 ? (
           <div className="text-sm text-muted-foreground">No active connections.</div>

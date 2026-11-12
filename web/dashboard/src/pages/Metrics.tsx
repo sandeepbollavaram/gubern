@@ -65,7 +65,7 @@ export function Metrics() {
       <ChartCard title="Requests by route" data={requests} />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <div className="rounded-lg border border-border bg-card p-4">
+        <div className="rounded-xl border border-border bg-card p-4">
           <div className="mb-3 text-sm font-medium text-muted-foreground">
             Active connections by route
           </div>
@@ -79,7 +79,7 @@ export function Metrics() {
             </div>
           )}
         </div>
-        <div className="rounded-lg border border-border bg-card p-4">
+        <div className="rounded-xl border border-border bg-card p-4">
           <div className="mb-3 text-sm font-medium text-muted-foreground">Throughput</div>
           <div className="grid grid-cols-2 gap-3">
             <MetricCard label="bytes in" value={bytesIn.toLocaleString()} />
@@ -93,7 +93,7 @@ export function Metrics() {
 
 function ChartCard({ title, data }: { title: string; data: { route: string; value: number }[] }) {
   return (
-    <div className="rounded-lg border border-border bg-card p-4">
+    <div className="rounded-xl border border-border bg-card p-4">
       <div className="mb-3 text-sm font-medium text-muted-foreground">{title}</div>
       {data.length === 0 ? (
         <div className="text-sm text-muted-foreground">No data yet — send some traffic.</div>

@@ -60,7 +60,7 @@ export function AuditLog() {
       )}
 
       {entries.length === 0 ? (
-        <div className="rounded-lg border border-border bg-card p-8 text-center text-muted-foreground">
+        <div className="rounded-xl border border-border bg-card p-8 text-center text-muted-foreground">
           No audit entries yet.
         </div>
       ) : (

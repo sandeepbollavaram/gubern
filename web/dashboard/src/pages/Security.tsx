@@ -89,7 +89,7 @@ export function Security() {
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div className="rounded-lg border border-border bg-card p-5">
+    <div className="rounded-xl border border-border bg-card p-5">
       <div className="mb-3 text-sm font-medium text-muted-foreground">{title}</div>
       {children}
     </div>
