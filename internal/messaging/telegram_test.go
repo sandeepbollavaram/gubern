@@ -103,8 +103,9 @@ func TestTelegram_SendMessage(t *testing.T) {
 	if f.lastJSON["text"] != "hello" {
 		t.Errorf("text = %v, want hello", f.lastJSON["text"])
 	}
-	if f.lastJSON["parse_mode"] != "Markdown" {
-		t.Errorf("parse_mode = %v, want Markdown", f.lastJSON["parse_mode"])
+	// Sent as written, with no parse mode (doc 38 §13.24 R17-4).
+	if pm, ok := f.lastJSON["parse_mode"]; ok {
+		t.Errorf("parse_mode = %v, want none", pm)
 	}
 	if f.lastJSON["chat_id"] != float64(42) {
 		t.Errorf("chat_id = %v, want 42", f.lastJSON["chat_id"])

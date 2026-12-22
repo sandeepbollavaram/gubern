@@ -46,3 +46,29 @@ func (c *Coordinator) localToolsFor(ctx context.Context) (*ToolRegistry, string,
 	c.workspaceRegs[dir] = reg
 	return reg, dir, nil
 }
+
+// CloseLanguageServers stops the language servers lsp_diagnostics started
+// for the default tools and every workspace's tools (at shutdown).
+func (c *Coordinator) CloseLanguageServers() {
+	c.mu.Lock()
+	regs := []*ToolRegistry{c.cfg.LocalTools}
+	for _, r := range c.workspaceRegs {
+		regs = append(regs, r)
+	}
+	c.mu.Unlock()
+	for _, r := range regs {
+		if r == nil {
+			continue
+		}
+		t, err := r.Get("lsp_diagnostics")
+		if err != nil {
+			continue
+		}
+		if p, ok := t.(policyTool); ok {
+			t = p.inner
+		}
+		if l, ok := t.(*LSPDiagnosticsTool); ok {
+			l.Close()
+		}
+	}
+}

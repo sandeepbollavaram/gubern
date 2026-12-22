@@ -262,3 +262,36 @@ func TestBrokered_ApprovalIsUsedOnce(t *testing.T) {
 		t.Errorf("a second reuse: %v, want ErrNotConsumable", err)
 	}
 }
+
+// A decision that lands the instant an action is parked (auto-approve,
+// D-AUTO1) still runs it: openMu orders the parking before the decision
+// reads it. Without the barrier the write was approved but never ran.
+func TestBrokered_ImmediateDecisionStillRunsTheParkedAction(t *testing.T) {
+	c, svc, dir := brokeredCoord(t, time.Minute)
+	svc.OnChange(func(a approvals.Approval) {
+		if a.Status != approvals.Pending {
+			return
+		}
+		go func() {
+			_, _, _ = c.DecideApproval(context.Background(), DecideRequest{ApprovalID: a.ID, Approve: true, ActionHash: a.ActionHash, Decider: approvals.Decider{PrincipalID: "owner", Channel: "auto"}})
+		}()
+	})
+	for i := range 20 {
+		name := filepath.Join(dir, "auto-"+string(rune('a'+i))+".txt")
+		rel, _ := filepath.Rel(dir, name)
+		if _, err := c.ExecuteLocalTool(context.Background(), "auto-"+string(rune('a'+i)), "write_file",
+			map[string]any{"path": rel, "content": "ran"}, func(string) {}); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			if b, err := os.ReadFile(name); err == nil && string(b) == "ran" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("action %d was approved at once but never ran", i)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+}

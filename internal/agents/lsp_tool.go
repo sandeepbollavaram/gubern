@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -41,11 +42,21 @@ func (t *LSPDiagnosticsTool) Execute(_ context.Context, params map[string]any) (
 	if file, err = t.resolve(file); err != nil {
 		return nil, err
 	}
+	// Nor protected state, nor a network path (second E3 review, R2-1/R2-2).
+	if isUNCPath(file) {
+		return nil, networkPathError(file)
+	}
+	if err := readProtected(readGuard(), file); err != nil {
+		return nil, err
+	}
 	lang := languageForFile(file)
 	if lang == "" {
 		return map[string]any{"diagnostics": []Diagnostic{}, "count": 0, "note": "unsupported file type"}, nil
 	}
 
+	if !lspMayStart(lang) {
+		return map[string]any{"diagnostics": []Diagnostic{}, "count": 0, "note": lspRefusal(lang)}, nil
+	}
 	client := t.clientFor(lang)
 	if client == nil {
 		return map[string]any{
@@ -55,10 +66,160 @@ func (t *LSPDiagnosticsTool) Execute(_ context.Context, params map[string]any) (
 	}
 
 	diags, derr := client.Diagnostics(file)
+	if errors.Is(derr, ErrNoReportYet) {
+		return map[string]any{"diagnostics": []Diagnostic{}, "count": 0, "pending": true,
+			"note": "the language server hasn't reported on this file yet (it may still be loading the workspace); check again in a moment"}, nil
+	}
 	if derr != nil {
 		return nil, derr
 	}
 	return map[string]any{"diagnostics": diags, "count": len(diags)}, nil
+}
+
+// open checks that params["file"] may be read by a language server: inside
+// the workspace, no network path, not protected state.
+func (t *LSPDiagnosticsTool) open(params map[string]any) (string, error) {
+	file, err := strParam(params, "file")
+	if err != nil {
+		return "", err
+	}
+	if file, err = t.resolve(file); err != nil {
+		return "", err
+	}
+	if isUNCPath(file) {
+		return "", networkPathError(file)
+	}
+	if err := readProtected(readGuard(), file); err != nil {
+		return "", err
+	}
+	return file, nil
+}
+
+const (
+	// maxLocations bounds the references a query returns.
+	maxLocations = 100
+	// maxHover bounds a hover answer.
+	maxHover = 4000
+)
+
+// Navigate answers a definition, references or hover query at params file,
+// line and col (both counted from 1). Only locations inside the workspace
+// and outside protected state are shown; the others are counted.
+func (t *LSPDiagnosticsTool) Navigate(params map[string]any) (map[string]any, error) {
+	file, err := t.open(params)
+	if err != nil {
+		return nil, err
+	}
+	what, _ := params["what"].(string)
+	if what != "definition" && what != "references" && what != "hover" {
+		return nil, errors.New("agents: what must be definition, references or hover")
+	}
+	line, col := intParam(params, "line"), intParam(params, "col")
+	if line < 1 || col < 1 {
+		return nil, errors.New("agents: line and col are required, counting from 1")
+	}
+	none := func(note string) map[string]any {
+		return map[string]any{"locations": []Location{}, "count": 0, "note": note}
+	}
+	lang := languageForFile(file)
+	if lang == "" {
+		return none("unsupported file type"), nil
+	}
+	if !lspMayStart(lang) {
+		return none(lspRefusal(lang)), nil
+	}
+	client := t.clientFor(lang)
+	if client == nil {
+		return none(fmt.Sprintf("no language server available for %s (install %s)", lang, defaultServerName(lang))), nil
+	}
+	if what == "hover" {
+		text, err := client.Hover(file, line, col)
+		if err != nil {
+			return nil, err
+		}
+		if len(text) > maxHover {
+			text = strings.ToValidUTF8(text[:maxHover], "") + "…"
+		}
+		return map[string]any{"hover": text}, nil
+	}
+	var locs []Location
+	if what == "references" {
+		if locs, err = client.References(file, line, col); err != nil {
+			return nil, err
+		}
+	} else {
+		d, err := client.Definition(file, line, col)
+		if err != nil {
+			return nil, err
+		}
+		if d != nil {
+			locs = []Location{*d}
+		}
+	}
+	shown, hidden := t.confineLocations(locs)
+	out := map[string]any{"locations": shown, "count": len(shown)}
+	if hidden > 0 {
+		out["hidden"] = hidden
+		out["note"] = fmt.Sprintf("%d result(s) outside the workspace aren't shown", hidden)
+	}
+	return out, nil
+}
+
+// confineLocations keeps the locations a read tool may show, with paths
+// relative to the workspace, and counts the rest.
+func (t *LSPDiagnosticsTool) confineLocations(locs []Location) ([]Location, int) {
+	guard := readGuard()
+	shown, hidden := []Location{}, 0
+	root := t.WorkDir
+	if r, err := resolvePrefix(root); err == nil {
+		root = r
+	}
+	for _, l := range locs {
+		p, err := t.resolve(l.File)
+		if err != nil || isUNCPath(p) || readProtected(guard, p) != nil || len(shown) >= maxLocations {
+			hidden++
+			continue
+		}
+		if r, rerr := resolvePrefix(p); rerr == nil {
+			p = r
+		}
+		rel, rerr := filepath.Rel(root, p)
+		if rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			hidden++
+			continue
+		}
+		l.File = filepath.ToSlash(rel)
+		shown = append(shown, l)
+	}
+	return shown, hidden
+}
+
+func intParam(params map[string]any, name string) int {
+	switch v := params[name].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	}
+	return 0
+}
+
+// LSPNavigateTool is lsp_navigate: definition, references and hover from the
+// language server, read-only. It shares the diagnostics tool's servers and
+// its confinement.
+type LSPNavigateTool struct{ Servers *LSPDiagnosticsTool }
+
+// Name returns the tool name.
+func (LSPNavigateTool) Name() string { return "lsp_navigate" }
+
+// Description returns a human-readable summary.
+func (LSPNavigateTool) Description() string {
+	return "Find where a symbol is defined or used, or read its documentation, through the language server (read-only, no approval)"
+}
+
+// Execute runs the query.
+func (t LSPNavigateTool) Execute(_ context.Context, params map[string]any) (any, error) {
+	return t.Servers.Navigate(params)
 }
 
 // resolve makes file absolute against WorkDir and keeps it inside WorkDir

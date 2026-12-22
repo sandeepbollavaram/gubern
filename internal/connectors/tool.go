@@ -49,10 +49,11 @@ func (t *agentTool) Spec() agents.ToolSpec {
 // SideEffecting marks calls for the effect ledger (at most once on resume).
 func (t *agentTool) SideEffecting() bool { return true }
 
+// Execute never runs the call: every connector tool asks a person first
+// (owner decision 2026-11-15, doc 38 §13.5). The "allow" policy no longer
+// waives that; it only keeps the tool offered, like "ask". The approval is
+// human-only (approvals.HumanOnlyTool), so auto-approve can't decide it.
 func (t *agentTool) Execute(ctx context.Context, params map[string]any) (any, error) {
-	if t.tool.Policy == PolicyAllow && !agents.ApprovalAlwaysRequired() {
-		return t.run(ctx, params)
-	}
 	args := callArgs(params)
 	return nil, &agents.ApprovalError{Request: agents.ApprovalRequest{
 		Tool:        t.Name(),
@@ -63,6 +64,10 @@ func (t *agentTool) Execute(ctx context.Context, params map[string]any) (any, er
 		Params: map[string]any{"connector": t.id, "connector_version": t.version, "tool": t.tool.Name, "arguments": args},
 	}}
 }
+
+// AsksForApproval: Execute always returns an ApprovalError (the agent loop
+// relies on it instead of asking with a generic request).
+func (t *agentTool) AsksForApproval() bool { return true }
 
 // ExecuteApproved runs the call a human approved.
 func (t *agentTool) ExecuteApproved(ctx context.Context, params map[string]any) (any, error) {
@@ -135,7 +140,9 @@ func callArgs(params map[string]any) map[string]any {
 
 func preview(id, tool string, args map[string]any) string {
 	b, _ := json.MarshalIndent(args, "", "  ")
-	return fmt.Sprintf("MCP connector: %s\nTool: %s\nArguments:\n%s", id, tool, clip(string(b), 4000))
+	// Whole: the decision point refuses a card too large to show (doc 38
+	// §13.18 R11-1); a clipped card would hide what is sent.
+	return fmt.Sprintf("MCP connector: %s\nTool: %s\nArguments:\n%s", id, tool, string(b))
 }
 
 // resultText flattens a result to text: text content is kept (capped),

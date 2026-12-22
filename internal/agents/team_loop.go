@@ -65,13 +65,12 @@ func (c *Coordinator) handleTeamLoop(ctx context.Context, sessionID, goal string
 		return "Can't open that workspace: " + err.Error(), nil
 	}
 	localTools = c.withExternalTools(localTools) // MCP connector tools (Phase 5)
-	var transcript []string
-	emit := func(line string) {
-		transcript = append(transcript, line)
-		if sf != nil {
-			sf.Write(line + "\n")
-		}
-	}
+	var transcript, closing []string
+	steps := 0
+	// The same stream rule as /agent (doc 38 §13.22 R15-2, R15-4): lines
+	// made safe, approval cards alone passing the boundary, the whole card
+	// on the live stream when it isn't stored.
+	ctx, emit := cardStream(ctx, sf, func(line string) { transcript = append(transcript, line) })
 	prompted := PromptedTools{Model: c.cfg.AIGateway}
 	var model ToolChatter = prompted
 	if native, ok := c.cfg.AIGateway.(ToolChatter); ok {
@@ -84,16 +83,23 @@ func (c *Coordinator) handleTeamLoop(ctx context.Context, sessionID, goal string
 	check := flags.check
 	c.auditRunStarted(ctx, sessionID, runID, "team: "+goal, check, false)
 	catalog, skillFiles := c.skillCatalog(workDir)
+	catalog = joinReference(workspaceInstructions(workDir), catalog) // AGENTS.md, as data (M-7)
 	approver := c.loopApprover(sessionID, emit)
 	// One network for the whole team run, decided before any command (M.4).
 	ctx = agentevents.WithNetwork(ctx, c.runNetwork(ctx, sessionID, "", approver, emit))
 	afterStep := c.workspaceCheckpoints(ctx, sessionID, runID, workDir, localTools, emit)
+	// One taint mark for the whole team (G-18; doc 38 BR-M4): content any
+	// role read from outside reaches the next role through its answer, so
+	// every later role's consequential actions go to a person too.
+	ctx = withTaintMark(ctx, newTaintMark(ctx))
 
 	run := func(p RoleProfile, task string, verify func(context.Context) (bool, string)) LoopResult {
 		emit(fmt.Sprintf("── %s ──", strings.ToUpper(p.Name[:1])+p.Name[1:]))
 		agentevents.Emit(ctx, agentevents.Event{Type: agentevents.Status, SessionID: sessionID, Label: "team:" + p.Name, Status: "started"})
 		res := RunLoop(ctx, LoopConfig{
-			Model: model, Tools: localTools, Approval: approver, Audit: c.cfg.Audit,
+			WorkDir:  workDir,
+			Compiler: c.compilerFor(),
+			Model:    model, Tools: localTools, Approval: approver, Audit: c.cfg.Audit,
 			System:     DefaultLoopSystemPrompt(workDir) + "\n\n" + p.Prompt,
 			Reference:  catalog,
 			SkillFiles: skillFiles,
@@ -108,9 +114,13 @@ func (c *Coordinator) handleTeamLoop(ctx context.Context, sessionID, goal string
 		}, task)
 		if res.Stop == LoopDone {
 			emit(res.Answer)
+			closing = append(closing, res.Answer)
 		} else {
-			emit(fmt.Sprintf("Stopped (%s): %s", res.Stop, errString(res.Err)))
+			line := fmt.Sprintf("Stopped (%s): %s", res.Stop, errString(res.Err))
+			emit(line)
+			closing = append(closing, line)
 		}
+		steps += len(res.Steps)
 		return res
 	}
 
@@ -119,7 +129,9 @@ func (c *Coordinator) handleTeamLoop(ctx context.Context, sessionID, goal string
 			agentevents.Emit(ctx, agentevents.Event{Type: agentevents.RunOutcome, SessionID: sessionID, Status: status, Text: why})
 		}
 		reply := strings.Join(transcript, "\n")
-		c.recordExchange(sessionID, userLine, reply)
+		// The store keeps each role's closing words, not the step output
+		// (doc 38 §13.16 R9-3).
+		c.recordExchange(sessionID, userLine, recordReply(closing, steps))
 		return reply, nil
 	}
 

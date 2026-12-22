@@ -221,6 +221,13 @@ func TestCluster_HooksFireOnlyOnTheOwningNode(t *testing.T) {
 		c := c
 		until(t, func() bool { return statusOn(c, a.ID) == Rejected }, "replicated")
 	}
+	// The owner's hook for the decision runs just after the status
+	// replicates; wait for it (a wrong count still fails below).
+	deadline := time.Now().Add(5 * time.Second)
+	for ns[2].hooks.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond) // room for a wrong extra call to show
 	if got := ns[2].hooks.Load(); got != 2 {
 		t.Errorf("owner saw %d hook calls, want 2 (created, rejected)", got)
 	}

@@ -37,6 +37,13 @@ func (t SearchFilesTool) Execute(_ context.Context, params map[string]any) (any,
 	if err != nil {
 		return nil, err
 	}
+	// Gubern's protected state is never searched: matched lines would go
+	// into the model's context (INV-6; second E3 review, R2-2).
+	g := readGuard()
+	if err := readProtected(g, root); err != nil {
+		return nil, err
+	}
+	denied := g.ForWalk(root)
 	ext := strings.TrimPrefix(strParamOr(params, "extension", ""), ".")
 	caseSensitive, _ := params["case_sensitive"].(bool)
 	needle := pattern
@@ -70,6 +77,9 @@ func (t SearchFilesTool) Execute(_ context.Context, params map[string]any) (any,
 		}
 		if ext != "" && !strings.EqualFold(strings.TrimPrefix(filepath.Ext(path), "."), ext) {
 			return nil
+		}
+		if secretsInName(path) || denied(path) {
+			return nil // skipped silently, content never read
 		}
 		rel, rerr := filepath.Rel(base, path)
 		if rerr != nil {
@@ -127,9 +137,19 @@ func (t FindFilesTool) Execute(_ context.Context, params map[string]any) (any, e
 	if err != nil {
 		return nil, err
 	}
+	g := readGuard()
+	if err := readProtected(g, root); err != nil {
+		return nil, err
+	}
+	// Names only, so hard links don't matter; protected state is left out
+	// when the walk can reach it.
+	overlaps := g.Overlaps(root)
 	var matches []string
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, werr error) error {
 		if werr != nil || d.IsDir() || skipDir(path) {
+			return nil
+		}
+		if secretsInName(path) || (overlaps && g.Denied(path)) {
 			return nil
 		}
 		if ok, _ := filepath.Match(namePattern, d.Name()); ok {

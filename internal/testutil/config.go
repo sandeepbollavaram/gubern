@@ -38,7 +38,6 @@ security: {
 secrets: {
 	store: "local"
 	keys: []
-	inject_env: false
 }
 observability: {
 	metrics_path: "/metrics"
@@ -56,8 +55,7 @@ const InvalidConfig = `cluster: { name: 12345 }
 
 // ConfigWithPort returns MinimalConfig with the route backend port replaced by
 // backendPort, so distinct test configs can be generated. (The management API
-// port is fixed at :9090 by the server today, so this varies the backend port
-// rather than the API port; see testutil/process.go.)
+// port is chosen per process by StartVortex; see testutil/process.go.)
 func ConfigWithPort(backendPort int) string {
 	return strings.Replace(MinimalConfig,
 		"backends: [{host: \"127.0.0.1\", port: 18080}]",

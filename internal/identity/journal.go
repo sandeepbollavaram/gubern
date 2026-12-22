@@ -362,6 +362,11 @@ func (s *Store) txReplicated(p Proposer, fn func(*sql.Tx) error) error {
 	stmts, rerr := s.rec.stop()
 	_ = tx.Rollback()
 	if ferr != nil {
+		// Another node's write can land between the Sync above and fn's
+		// statements: the same lost race applyBatch reports.
+		if strings.Contains(ferr.Error(), "constraint failed") {
+			return fmt.Errorf("%w: %w", ErrConflict, ferr)
+		}
 		return ferr
 	}
 	if rerr != nil {

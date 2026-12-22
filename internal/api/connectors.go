@@ -115,6 +115,10 @@ func (s *Server) handleConnectorAdd(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// A new command or endpoint for agents: its audit record first (D19; E3 round 2, R2-5).
+	if !s.requireAudit(w, r, "mcp.connector_add.intent", c.ID, map[string]any{"transport": c.Transport, "command": c.Command, "url": c.URL}) {
+		return
+	}
 	v, err := s.connectors.Add(r.Context(), c)
 	if err != nil {
 		s.connectorError(w, err)
@@ -158,6 +162,10 @@ func (s *Server) handleConnectorEnable(w http.ResponseWriter, r *http.Request) {
 	if !s.connectorsOr503(w) {
 		return
 	}
+	// Enabling ends in starting the server: refused during the stop (R9-5).
+	if !s.refuseWhileStopped(w) {
+		return
+	}
 	id := r.PathValue("id")
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)
@@ -193,6 +201,11 @@ func (s *Server) handleConnectorReconnect(w http.ResponseWriter, r *http.Request
 	if !s.connectorsOr503(w) {
 		return
 	}
+	// A reconnect starts (or dials) an MCP server: never during the
+	// emergency stop (ninth E3 review, R9-5).
+	if !s.refuseWhileStopped(w) {
+		return
+	}
 	id := r.PathValue("id")
 	err := s.connectors.Reconnect(r.Context(), id)
 	if errors.Is(err, connectors.ErrNotFound) || errors.Is(err, connectors.ErrInput) {
@@ -220,6 +233,11 @@ func (s *Server) handleConnectorToolPolicy(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	id, tool := r.PathValue("id"), r.PathValue("tool")
+	// "allow" removes the approval for a tool: its audit record first (D19;
+	// E3 round 2, R2-5). Narrowing (ask, deny) never waits on the audit.
+	if req.Policy == "allow" && !s.requireAudit(w, r, "mcp.tool_policy_allow.intent", id, map[string]any{"tool": tool}) {
+		return
+	}
 	if err := s.connectors.SetToolPolicy(r.Context(), id, tool, req.Policy); err != nil {
 		s.connectorError(w, err)
 		return
@@ -240,6 +258,10 @@ func (s *Server) handleConnectorSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, name := r.PathValue("id"), r.PathValue("name")
+	// A credential handed to a connector: its audit record first (D19; E3 round 2, R2-5).
+	if !s.requireAudit(w, r, "mcp.secret_set.intent", id, map[string]any{"name": name}) {
+		return
+	}
 	if err := s.connectors.SetSecret(r.Context(), id, name, req.Value); err != nil {
 		s.connectorError(w, err)
 		return

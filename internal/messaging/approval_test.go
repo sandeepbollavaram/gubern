@@ -70,8 +70,10 @@ func TestApprovalPrompt_ShowsActionAndFingerprint(t *testing.T) {
 	}
 	long := sampleApproval()
 	long.Preview = strings.Repeat("é", 4000)
-	if lp := approvalPrompt(long); len(lp) > 4096 || !strings.Contains(lp, "(truncated)") || !utf8.ValidString(lp) {
-		t.Errorf("long preview not truncated safely: len=%d", len(lp))
+	// A card is never cut (doc 38 §13.21 R14-8): a preview too long for a
+	// prompt is not sent as one at all.
+	if lp := approvalPrompt(long); strings.Contains(lp, "(truncated)") || !utf8.ValidString(lp) || promptWhole(long) {
+		t.Errorf("a long preview must be refused as a prompt, never cut: len=%d whole=%v", len(lp), promptWhole(long))
 	}
 	empty := approvals.Approval{ID: id16, Tool: "write_file"}
 	if ep := approvalPrompt(empty); !strings.Contains(ep, "no details") {
@@ -156,7 +158,8 @@ func TestChannelApprovals_WhatsAppButtonsAndCommands(t *testing.T) {
 	f := newFakeWhatsApp(t)
 	wb := newTestWA(t, f, WhatsAppConfig{AllowedNumbers: []string{"15550001111"}})
 	dec := &recordingDecider{}
-	NewChannelApprovals(dec.fn()).WithWhatsApp(wb, "15550001111")
+	ca := NewChannelApprovals(dec.fn()).WithWhatsApp(wb, "15550001111")
+	ca.markShown("whatsapp:15550001111", id16) // its whole card was shown here (doc 38 §13.20 R13-3)
 
 	wb.handleButton(context.Background(), "15550001111", "reject:"+id16)
 	if c := dec.last(t); c.id != id16 || c.approve || c.d.Channel != "whatsapp" || c.d.External != "15550001111" {

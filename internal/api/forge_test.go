@@ -46,7 +46,17 @@ func newForgeServer(t *testing.T, rt ForgeRuntime) (*Server, string) {
 
 func TestForge_BuildReturnsJobID(t *testing.T) {
 	s, secret := newForgeServer(t, &stubForge{})
+	// At the default level (L1 Assisted) a build is refused: it writes code
+	// and runs a toolchain, which needs L2 (E3 round 2, R2-6).
 	req := httptest.NewRequest(http.MethodPost, "/api/forge/build",
+		strings.NewReader(`{"message":"build a todo app","chat_id":5}`))
+	req.Header.Set("X-API-Key", secret)
+	if rec := serve(s, req); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "level-too-low") {
+		t.Fatalf("at L1: status = %d %s, want 403 level-too-low", rec.Code, rec.Body)
+	}
+	// An owner who chose Operate (L2) as the default.
+	s.SetDefaultChatMode("operate")
+	req = httptest.NewRequest(http.MethodPost, "/api/forge/build",
 		strings.NewReader(`{"message":"build a todo app","chat_id":5}`))
 	req.Header.Set("X-API-Key", secret)
 	rec := serve(s, req)
@@ -141,11 +151,18 @@ func TestForge_JobsList(t *testing.T) {
 func TestForge_503WhenUnconfigured(t *testing.T) {
 	holder := config.NewHolder(&config.Config{})
 	s := New("127.0.0.1:0", holder, "test", discardLogger())
-	// No SetForgeRuntime, no auth → localhost reaches handler, gets 503.
+	// No SetForgeRuntime, no auth → localhost reaches the handlers.
+	// Listing: no builds, and it says Forge isn't configured (M-8).
 	req := httptest.NewRequest(http.MethodGet, "/api/forge/jobs", nil)
 	req.RemoteAddr = "127.0.0.1:5555"
 	rec := serve(s, req)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Errorf("unconfigured forge = %d, want 503", rec.Code)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"configured":false`) || !strings.Contains(rec.Body.String(), `"jobs":[]`) {
+		t.Errorf("unconfigured forge list = %d %s, want 200 with no jobs and configured false", rec.Code, rec.Body.String())
+	}
+	// Starting a build: 503.
+	req = httptest.NewRequest(http.MethodPost, "/api/forge/build", strings.NewReader(`{"prompt":"x"}`))
+	req.RemoteAddr = "127.0.0.1:5555"
+	if rec := serve(s, req); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("unconfigured forge build = %d, want 503", rec.Code)
 	}
 }

@@ -53,6 +53,11 @@ var (
 	ErrNoPendingApproval = errors.New("agents: no pending approval for this session")
 	ErrNoApprovalService = errors.New("agents: approval service not configured")
 	ErrWrongSession      = errors.New("agents: approval belongs to another session")
+	// ErrApprovalUnbound: an approve named neither the approval nor its
+	// action hash, so it would approve whatever happens to be pending in
+	// the session, possibly an action the person never saw (R3, mission
+	// §2.5). Rejecting that way is still allowed: it can't cause an effect.
+	ErrApprovalUnbound = errors.New("agents: an approval must name the approval it decides (approval id or action hash)")
 )
 
 // DecideRequest is one decision from any channel.
@@ -101,7 +106,7 @@ func approvalAction(tool string, params map[string]any, req ApprovalRequest) app
 	// approval's command too, so every client (and an automated eval
 	// approver) sees exactly what will run.
 	if c, ok := params["command"].(string); ok && cmd == "" {
-		cmd = c
+		cmd = visibleText(c) // hidden characters shown as escapes (doc 38 §13.18 R11-7)
 	}
 	if tool == "" {
 		tool = req.Tool
@@ -122,6 +127,7 @@ func pendingFromApproval(a approvals.Approval) agentevents.Pending {
 		Description: a.Description, Command: a.Command,
 		Preview:   agentevents.Truncate(a.Preview, agentevents.MaxOutput),
 		Workspace: a.Workspace, CreatedAt: a.CreatedAt, ExpiresAt: a.ExpiresAt,
+		HumanRequired: a.HumanRequired, RecordDescription: a.RecordDescription,
 	}
 }
 
@@ -129,9 +135,23 @@ func pendingFromApproval(a approvals.Approval) agentevents.Pending {
 // session. tool is set for actions that the decision itself executes (the
 // async path); nil when a run waits for the decision.
 func (c *Coordinator) openApproval(ctx context.Context, b ApprovalBroker, session, name string, tool Tool, params map[string]any, req ApprovalRequest) (*pendingApproval, approvals.Approval, error) {
+	// Every card a person decides on: shown whole, or refused (doc 38
+	// §13.18).
+	req = visibleCard(req)
+	if cardTooLarge(req) {
+		return nil, approvals.Approval{}, ErrCardTooLarge
+	}
 	action := approvalAction(name, params, req)
+	// Held until the action is registered below; DecideApproval waits for it
+	// (see openMu). Create's change hooks must not decide synchronously.
+	c.openMu.Lock()
+	defer c.openMu.Unlock()
 	a, err := b.Create(ctx, approvals.CreateRequest{
 		SessionID: session, Action: action, Risk: req.Risk(), Workspace: c.cfg.WorkingDir,
+		HumanRequired: req.HumanRequired,
+		// The card can show typed values or page content: once settled,
+		// the store keeps the request's audit description instead.
+		RecordDescription: req.AuditDescription,
 	})
 	if err != nil {
 		return nil, approvals.Approval{}, err
@@ -165,10 +185,7 @@ func (c *Coordinator) requestApprovalBrokered(ctx context.Context, b ApprovalBro
 	stepEnd("waiting", "")
 	info := pa.info
 	agentevents.Emit(ctx, agentevents.Event{Type: agentevents.ApprovalRequired, SessionID: session, Tool: name, Approval: &info})
-	emit(approvalLine(req, a.ID))
-	if req.Preview != "" {
-		emit(req.Preview)
-	}
+	emitCard(ctx, emit, req, a.ID)
 	return nil, nil
 }
 
@@ -198,10 +215,7 @@ func (c *Coordinator) loopApproverBrokered(b ApprovalBroker, sessionID string, e
 		}
 		info := pa.info
 		agentevents.Emit(ctx, agentevents.Event{Type: agentevents.ApprovalRequired, SessionID: sessionID, Tool: req.Tool, Approval: &info})
-		emit(approvalLine(req, a.ID))
-		if req.Preview != "" {
-			emit(req.Preview)
-		}
+		emitCard(ctx, emit, req, a.ID)
 		final, err := b.Wait(ctx, a.ID)
 		c.mu.Lock()
 		if c.pending[sessionID] == pa {
@@ -216,8 +230,15 @@ func (c *Coordinator) loopApproverBrokered(b ApprovalBroker, sessionID string, e
 		}
 		// Claim the decision for this run, so it is acted on once: if this run
 		// was already resumed elsewhere and that run used it, don't run again.
-		if approved && consumer != nil && run != "" {
-			if _, cerr := consumer.Consume(ctx, a.ID, run); cerr != nil {
+		// Every run claims it, one without an event-log run id too (child
+		// runs, the classic stream, channels): an approval acted on and left
+		// unclaimed could be reused by a resumed run (doc 38 §13.24 R17-1).
+		if approved && consumer != nil {
+			claim := run
+			if claim == "" {
+				claim = "loop:" + a.ID
+			}
+			if _, cerr := consumer.Consume(ctx, a.ID, claim); cerr != nil {
 				slog.Default().Warn("approval already used by another run; not running it again", "approval", a.ID, "err", cerr)
 				emit("✗ This approval was already used by the resumed copy of this run; not running it twice")
 				approved = false
@@ -244,11 +265,27 @@ func (c *Coordinator) loopApproverBrokered(b ApprovalBroker, sessionID string, e
 // was parked for its decision, the action runs here, after its hash is
 // checked again. It returns a transcript for the decider.
 func (c *Coordinator) DecideApproval(ctx context.Context, r DecideRequest) (string, approvals.Approval, error) {
+	// The transcript carries the approved action's output (a command's
+	// stdout) to the API, the TUI and channels: made safe like any stream
+	// line (doc 38 §13.24 R17-2).
+	tr, a, err := c.decideApproval(ctx, r)
+	return streamSafe(tr), a, err
+}
+
+func (c *Coordinator) decideApproval(ctx context.Context, r DecideRequest) (string, approvals.Approval, error) {
 	b := c.broker()
 	if b == nil {
 		return "", approvals.Approval{}, ErrNoApprovalService
 	}
+	// Emergency stop (G-17): nothing is approved while it is on, from any
+	// channel, auto-approve included. Rejecting is always allowed.
+	if r.Approve && c.Halted() {
+		return "", approvals.Approval{}, ErrHalted
+	}
 	id := r.ApprovalID
+	if id == "" && r.Approve && r.ActionHash == "" {
+		return "", approvals.Approval{}, ErrApprovalUnbound
+	}
 	if id == "" {
 		c.mu.Lock()
 		pa := c.pending[r.SessionID]
@@ -274,6 +311,9 @@ func (c *Coordinator) DecideApproval(ctx context.Context, r DecideRequest) (stri
 	}
 	approved := a.Status == approvals.Approved
 
+	// An approval being opened right now is registered before this reads it.
+	c.openMu.Lock()
+	c.openMu.Unlock() //nolint:staticcheck // a barrier, not a critical section
 	c.mu.Lock()
 	pa := c.pending[a.SessionID]
 	if pa != nil && pa.actionID == a.ID && pa.tool != nil {
@@ -295,6 +335,14 @@ func (c *Coordinator) DecideApproval(ctx context.Context, r DecideRequest) (stri
 	if approvals.HashAction(approvalAction(pa.toolName, pa.params, pa.approvalReq)) != a.ActionHash {
 		slog.Default().Error("parked action changed after approval; refusing", "approval", a.ID)
 		return "⚠ The action changed after it was approved; it was not run", a, nil
+	}
+	// Single use (doc 38 §13.23 R16-2): the parked action claims its
+	// approval before it runs, so no resumed run can Reuse it afterwards.
+	if consumer, ok := b.(ApprovalConsumer); ok {
+		if _, cerr := consumer.Consume(ctx, a.ID, "parked:"+a.ID); cerr != nil {
+			slog.Default().Warn("parked action not run: its approval was already used", "approval", a.ID, "err", cerr)
+			return "⚠ This approval was already used; the action was not run again", a, nil
+		}
 	}
 	ectx, cancel := context.WithTimeout(context.WithoutCancel(ctx), handleMessageTimeout)
 	defer cancel()
@@ -328,11 +376,23 @@ func pendingApprovalsBrokered(b ApprovalBroker) []agentevents.Pending {
 // waits for the decision.
 func (c *Coordinator) runToolBrokered(ctx context.Context, b ApprovalBroker, req ApprovalRequest) bool {
 	a, err := b.Create(ctx, approvals.CreateRequest{
-		SessionID: "sandbox", Action: approvalAction(req.Tool, req.Params, req), Risk: req.Risk(), Workspace: c.cfg.WorkingDir,
+		// Its own session per request (doc 38 §13.25 R18-3): one request
+		// never supersedes or shares another's approval.
+		SessionID: "sandbox:" + newRunID(), Action: approvalAction(req.Tool, req.Params, req), Risk: req.Risk(), Workspace: c.cfg.WorkingDir,
+		HumanRequired: req.HumanRequired,
 	})
 	if err != nil {
 		return false
 	}
 	final, err := b.Wait(ctx, a.ID)
-	return err == nil && final.Status == approvals.Approved
+	if err != nil || final.Status != approvals.Approved {
+		return false
+	}
+	// Claimed before it runs, so it is acted on once (doc 38 §13.25 R18-3).
+	if consumer, ok := b.(ApprovalConsumer); ok {
+		if _, cerr := consumer.Consume(ctx, a.ID, "runtool:"+a.ID); cerr != nil {
+			return false
+		}
+	}
+	return true
 }

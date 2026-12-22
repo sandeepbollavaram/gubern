@@ -77,7 +77,8 @@ func NewSlackBot(cfg SlackConfig) (*SlackBot, error) {
 
 // SendMessage posts text to the configured incoming webhook.
 func (s *SlackBot) SendMessage(ctx context.Context, text string) error {
-	return s.postWebhook(ctx, map[string]any{"text": text})
+	// A card verbatim or not at all (doc 38 §13.24 R17-4).
+	return s.postWebhook(ctx, map[string]any{"text": CardSafeReply(text, 3900)})
 }
 
 // SendAlert posts a colour-coded attachment based on severity.
@@ -292,7 +293,7 @@ func (s *SlackBot) handleSub(ctx context.Context, runtime *agents.Runtime, sessi
 		if session == "" {
 			return "error: request carries no Slack team/user identity"
 		}
-		ch, err := runtime.Submit(ctx, sub+" "+args, session)
+		ch, err := runtime.Submit(runtime.ChannelContextFor(ctx, "slack", strings.TrimPrefix(session, "slack-")), sub+" "+args, session)
 		if err != nil {
 			return "error: " + err.Error()
 		}

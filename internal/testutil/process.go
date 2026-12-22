@@ -5,8 +5,11 @@
 // management API. It is compiled only under the `integration` build tag so it
 // never bloats normal builds.
 //
-// The management API currently binds a fixed port (api.DefaultAddr, :9090), so
-// integration tests that start a server run serially rather than in parallel.
+// Every server a test starts gets its own free loopback port for the
+// management API (GUBERN_API_LISTEN), and every helper talks to that port. No
+// test may assume the default :9090: a developer's own server usually holds
+// it, and on Windows a test server binding 127.0.0.1:9090 would shadow it
+// (both binds succeed) and receive traffic meant for the other process.
 package testutil
 
 import (
@@ -28,9 +31,19 @@ import (
 	"time"
 )
 
-// apiBase is the management API address the started server listens on. It
-// matches api.DefaultAddr; the server does not yet take the address from config.
-const apiBase = "http://127.0.0.1:9090"
+// freeLoopbackAddr returns 127.0.0.1:<port> for a port the OS reports free.
+// The listener is closed before returning; startWithHome then waits until the
+// port can be bound again, so a lingering predecessor can't hold it.
+func freeLoopbackAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("finding a free port: %v", err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	return addr
+}
 
 // BuildBinary compiles the vortex binary into a temp directory and returns its
 // path. The build runs from the repository root (two levels up from this
@@ -140,7 +153,10 @@ type VortexProcess struct {
 	// AND every CLI invocation via Run — both sides must derive the same
 	// master key (audit verify) while the developer's real config stays out.
 	ConfigHome string
-	stopped    bool
+	// apiListen is the host:port this process's management API binds
+	// (GUBERN_API_LISTEN); APIAddr is the same address as a URL.
+	apiListen string
+	stopped   bool
 	logBuf     syncBuffer
 }
 
@@ -159,7 +175,7 @@ func (p *VortexProcess) env() []string {
 		// Keep every listener on loopback: tests talk to 127.0.0.1 only, and
 		// binding all interfaces opens ports to the network (and raises a
 		// Windows Firewall prompt per freshly built binary).
-		"GUBERN_API_LISTEN=127.0.0.1:9090",
+		"GUBERN_API_LISTEN="+p.apiListen,
 		"GUBERN_EDGE_BIND_HOST=127.0.0.1",
 	)
 }
@@ -196,7 +212,7 @@ func StartVortex(t *testing.T, bin, configPath string) *VortexProcess {
 // StartVortexWithArgs is StartVortex with extra start flags (e.g. "--team").
 func StartVortexWithArgs(t *testing.T, bin, configPath string, extraArgs ...string) *VortexProcess {
 	t.Helper()
-	return startWithHome(t, bin, configPath, t.TempDir(), extraArgs...)
+	return startWithHome(t, bin, configPath, t.TempDir(), freeLoopbackAddr(t), extraArgs...)
 }
 
 // Kill ends the server abruptly (SIGKILL / TerminateProcess): no shutdown
@@ -211,23 +227,20 @@ func (p *VortexProcess) Kill(t *testing.T) {
 	p.stopped = true
 }
 
-// Restart starts a new server with the same config and config home, so it
-// opens the same stores (event log, approvals, keys) as p. p must have
-// stopped.
+// Restart starts a new server with the same config, config home and API
+// address, so it opens the same stores (event log, approvals, keys) as p and
+// clients keep the same URL. p must have stopped.
 func (p *VortexProcess) Restart(t *testing.T, extraArgs ...string) *VortexProcess {
 	t.Helper()
-	return startWithHome(t, p.BinaryPath, p.ConfigPath, p.ConfigHome, extraArgs...)
+	return startWithHome(t, p.BinaryPath, p.ConfigPath, p.ConfigHome, p.apiListen, extraArgs...)
 }
 
-func startWithHome(t *testing.T, bin, configPath, home string, extraArgs ...string) *VortexProcess {
+func startWithHome(t *testing.T, bin, configPath, home, apiListen string, extraArgs ...string) *VortexProcess {
 	t.Helper()
-	// The management API binds a fixed port (:9090). Wait for any previous
-	// test's process to release it, so this process — not a lingering stale one
-	// — is the one that answers /health. Without this, back-to-back tests can
-	// observe the wrong server's responses (e.g. one without Studio wired).
-	if err := waitPortFree(t, "127.0.0.1:9090", 10*time.Second); err != nil {
-		t.Fatalf("management API port :9090 still busy after wait: %v\n"+
-			"another vortex (or stale test) may be holding the listener — stop it before integration tests", err)
+	// Wait until this server's own port can be bound, so this process (not a
+	// lingering predecessor; Restart reuses the port) answers /health.
+	if err := waitPortFree(t, apiListen, 10*time.Second); err != nil {
+		t.Fatalf("management API port %s still busy after wait: %v", apiListen, err)
 	}
 
 	args := append([]string{"start", "--config", configPath, "--log-level", "debug"}, extraArgs...)
@@ -238,9 +251,10 @@ func startWithHome(t *testing.T, bin, configPath, home string, extraArgs ...stri
 	// is shared by the server and Run-invoked CLI calls (see env()).
 	p := &VortexProcess{
 		ConfigPath: configPath,
-		APIAddr:    apiBase,
+		APIAddr:    "http://" + apiListen,
 		BinaryPath: bin,
 		ConfigHome: home,
+		apiListen:  apiListen,
 	}
 	cmd.Env = p.env()
 	// Tee child output to both os.Stderr (visible while debugging) and an
@@ -260,7 +274,7 @@ func startWithHome(t *testing.T, bin, configPath, home string, extraArgs ...stri
 	})
 
 	// Readiness is tied to THIS child's own log output, not just a /health 200
-	// (a stale predecessor still holding :9090 would also answer 200, yielding
+	// (a stale predecessor still holding the port would also answer 200, yielding
 	// the wrong server). The management API starts serving before the later
 	// subsystems (studio, agents, webhooks) are wired onto it, so waiting for
 	// "management API listening" alone races tests that hit those endpoints
@@ -269,7 +283,7 @@ func startWithHome(t *testing.T, bin, configPath, home string, extraArgs ...stri
 	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {
 		if strings.Contains(p.logBuf.String(), "Gubern started") {
-			resp, err := http.Get(apiBase + "/health")
+			resp, err := http.Get(p.APIAddr + "/health")
 			if err == nil {
 				_ = resp.Body.Close()
 				if resp.StatusCode == http.StatusOK {
@@ -288,7 +302,7 @@ func startWithHome(t *testing.T, bin, configPath, home string, extraArgs ...stri
 // it, including any TIME_WAIT) or returns an error when the timeout elapses.
 // It actually listens on the port rather than dialing, so a predecessor in
 // TIME_WAIT does not pass. Callers must treat a non-nil error as fatal: starting
-// anyway would race a stale :9090 listener (health 200 + wrong API key store).
+// anyway would race a stale listener (health 200 + wrong API key store).
 func waitPortFree(t *testing.T, addr string, timeout time.Duration) error {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -353,24 +367,39 @@ func (p *VortexProcess) Health(t *testing.T) map[string]any {
 // the test on a non-zero exit — the caller decides.
 func (p *VortexProcess) Run(t *testing.T, args ...string) (string, int) {
 	t.Helper()
-	return runBinary(t, p.BinaryPath, p.env(), args...)
+	return runBinary(t, p.BinaryPath, p.env(), "", args...)
 }
 
-// RunBinary runs bin with args in the inherited environment, returning
-// combined stdout+stderr and the exit code.
+// RunBinary runs bin with args in an isolated environment (see
+// RunBinaryIsolated), returning combined stdout+stderr and the exit code.
 func RunBinary(t *testing.T, bin string, args ...string) (string, int) {
 	t.Helper()
-	return runBinary(t, bin, nil, args...)
+	out, code, _ := RunBinaryIsolated(t, bin, args...)
+	return out, code
 }
 
-// runBinary runs bin with args and env (nil = inherit). A 30s context guards
-// against hangs.
-func runBinary(t *testing.T, bin string, env []string, args ...string) (string, int) {
+// RunBinaryIsolated runs bin with args with a fresh, empty config and cache
+// home, a management API address no server uses and that home as its working
+// directory (so relative paths such as the pidfile resolve there), and also
+// returns the address as a URL. A server-less command ("stop", "status", or a
+// "start" that fails) therefore can't reach the developer's running server,
+// find its pidfile, or touch their real state.
+func RunBinaryIsolated(t *testing.T, bin string, args ...string) (string, int, string) {
+	t.Helper()
+	p := &VortexProcess{ConfigHome: t.TempDir(), apiListen: freeLoopbackAddr(t)}
+	out, code := runBinary(t, bin, p.env(), p.ConfigHome, args...)
+	return out, code, "http://" + p.apiListen
+}
+
+// runBinary runs bin with args and env (nil = inherit) in dir ("" = the test's
+// working directory). A 30s context guards against hangs.
+func runBinary(t *testing.T, bin string, env []string, dir string, args ...string) (string, int) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = env
+	cmd.Dir = dir
 	// On a hang, ask for goroutine stacks (SIGQUIT on Unix) rather than a
 	// silent kill, so the failure output shows where it was stuck.
 	cmd.Cancel = func() error { return quitForStacks(cmd.Process) }

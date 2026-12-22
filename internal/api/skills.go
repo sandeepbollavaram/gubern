@@ -151,6 +151,13 @@ func (s *Server) setSkillEnabled(w http.ResponseWriter, r *http.Request, enabled
 		http.Error(w, "reading skill failed", http.StatusInternalServerError)
 		return
 	}
+	// Decision D19: an enabled skill's instructions enter every chat's model
+	// context, so enabling runs only once its audit record is durably
+	// written (ninth E3 review, R9-6). Disabling only narrows what chats
+	// get, so it isn't held back by a broken audit log.
+	if enabled && !s.requireAudit(w, r, "skill.enable.intent", name, map[string]any{"hash": info.Hash, "scope": info.Scope}) {
+		return
+	}
 	if err := s.skills.SetEnabled(name, enabled); err != nil {
 		http.Error(w, "updating skill failed", http.StatusInternalServerError)
 		return

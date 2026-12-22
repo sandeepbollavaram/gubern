@@ -169,3 +169,12 @@ func TestNewFriendly_StatusCodeOnlyAsAWord(t *testing.T) {
 		t.Error("hasStatus word boundaries wrong")
 	}
 }
+
+// A lost master key keeps its own message (DR drill D4): the words "secrets"
+// and "missing" must not turn it into "set a secret" advice.
+func TestNewFriendly_MasterKeyMissing(t *testing.T) {
+	fe := NewFriendly(errors.New("loading master key: the master key is missing but this install already used one (/home/x/.config/gubern/master.key). Restore master.key from your backup ... stored secrets can't be recovered"))
+	if fe.Code != "MASTER_KEY_MISSING" || !strings.Contains(fe.Fix, "Restore master.key") || !strings.Contains(fe.Detail, "master.key") {
+		t.Fatalf("got %+v", fe)
+	}
+}

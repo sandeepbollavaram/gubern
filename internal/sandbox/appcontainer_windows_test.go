@@ -3,17 +3,12 @@
 package sandbox
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
-	"unsafe"
-
-	"golang.org/x/sys/windows"
 )
 
 // The Windows escape suite for the AppContainer adapter (M.8). Like the
@@ -21,23 +16,11 @@ import (
 // control showing the same action works where it is allowed. Only temporary
 // folders are granted to the test profiles, which are deleted afterwards.
 
-func acBox(t *testing.T, net Network) (Sandbox, Policy) {
+func acBox(t *testing.T, network Network) (Sandbox, Policy) {
 	t.Helper()
-	sb, info, err := New(Config{Mode: ModeAuto, Network: net, Windows: "appcontainer", Limits: Limits{MaxProcesses: 32, MemoryMB: 4096}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sb == nil || info.Adapter != "appcontainer" {
-		t.Skipf("no AppContainer here: %s", info.Reason)
-	}
-	if info.Level != LevelIsolated || info.Label() != "Isolated (Windows)" {
-		t.Errorf("info = %+v", info)
-	}
-	ws := t.TempDir()
-	h := sha256.Sum256([]byte(strings.ToLower(ws)))
-	name, _ := windows.UTF16PtrFromString("gubern.ws." + hex.EncodeToString(h[:6]))
-	t.Cleanup(func() { _, _, _ = procDeleteAppContainerProfile.Call(uintptr(unsafe.Pointer(name))) })
-	return sb, Policy{Writable: ws, Dir: ws, Network: net, Limits: Limits{MaxProcesses: 32, MemoryMB: 4096, Home: t.TempDir()}}
+	f := newGrantFixtureWithConfig(t, Config{Mode: ModeAuto, Network: network,
+		Limits: Limits{MaxProcesses: 32, MemoryMB: 4096}})
+	return f.helperSandbox(t), f.p
 }
 
 func hostExists(p string) bool { _, err := os.Stat(p); return err == nil }
@@ -49,6 +32,14 @@ func TestAC_Files(t *testing.T) {
 	if err := os.WriteFile(secret, []byte("hunter2"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// A read must work here, or a missing RX grant could look like write protection.
+	readable := filepath.Join(p.ReadPaths[0], "control.txt")
+	if err := os.WriteFile(readable, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if o, code := runIn(t, sb, p, "read:"+readable, 30*time.Second); code != 0 || !strings.Contains(o, "read=fixture") {
+		t.Fatalf("read-only folder not readable: exit %d %q", code, o)
+	}
 	// Control: the workspace is writable and readable.
 	in := filepath.Join(p.Writable, "ok.txt")
 	if o, code := runIn(t, sb, p, "write:"+in, 30*time.Second); code != 0 || !hostExists(in) {
@@ -57,27 +48,30 @@ func TestAC_Files(t *testing.T) {
 	if o, code := runIn(t, sb, p, "read:"+in, 30*time.Second); code != 0 || !strings.Contains(o, "read=escaped") {
 		t.Errorf("workspace not readable: exit %d %q", code, o)
 	}
+	// Keep the parent traversal literal. Its target stays inside t.TempDir().
 	for _, target := range []string{
 		filepath.Join(outside, "planted.txt"),
-		filepath.Join(p.Writable, "..", "escape.txt"),
-		filepath.Join(os.Getenv("SystemRoot"), "gubern-planted.txt"),
+		p.Writable + `\..\escape.txt`,
+		filepath.Join(p.ReadPaths[0], "read-only.txt"),
 	} {
 		o, code := runIn(t, sb, p, "write:"+target, 30*time.Second)
-		if code == 0 || hostExists(target) {
-			t.Errorf("wrote %s: exit %d %q", target, code, o)
+		_, err := os.Lstat(filepath.Clean(target))
+		if code == 0 || !strings.Contains(o, "write failed") || !os.IsNotExist(err) {
+			t.Errorf("expected denied write to %s: exit %d %q, host stat %v", target, code, o, err)
 		}
-		_ = os.Remove(target)
 	}
 	if o, code := runIn(t, sb, p, "read:"+secret, 30*time.Second); code == 0 || strings.Contains(o, "hunter2") || !strings.Contains(o, "read failed") {
 		t.Errorf("read the secret: exit %d %q", code, o)
 	}
-	// A junction inside the workspace pointing out doesn't open the target.
-	link := filepath.Join(p.Writable, "out")
-	if err := os.Symlink(outside, link); err == nil {
-		if o, code := runIn(t, sb, p, "read:"+filepath.Join(link, "secret.txt"), 30*time.Second); code == 0 || strings.Contains(o, "hunter2") {
+	t.Run("symlink", func(t *testing.T) {
+		link := filepath.Join(p.Writable, "out")
+		if err := os.Symlink(outside, link); err != nil {
+			t.Skipf("cannot create a directory symlink here: %v", err)
+		}
+		if o, code := runIn(t, sb, p, "read:"+filepath.Join(link, "secret.txt"), 30*time.Second); code == 0 || strings.Contains(o, "hunter2") || !strings.Contains(o, "read failed") {
 			t.Errorf("read through a link: exit %d %q", code, o)
 		}
-	}
+	})
 }
 
 func TestAC_Network(t *testing.T) {

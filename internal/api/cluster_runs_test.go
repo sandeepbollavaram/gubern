@@ -52,7 +52,13 @@ func TestResumeDetached_ContinuesFromTheReplicatedCheckpoint(t *testing.T) {
 	})
 
 	cp := []byte(`{"session":"deploy-fix-2241","task":"deploy the fix","check":"make test","workspace":"/srv/app","state":{"step":3}}`)
-	newID, err := s.ResumeDetached(context.Background(), "run-on-dead-node", "sandy", cp)
+	// The recorded person must still exist and be active (E3 round 4, R4-4):
+	// the test key's own person.
+	ps, err := s.identity.Principals()
+	if err != nil || len(ps) == 0 {
+		t.Fatalf("no test person: %v", err)
+	}
+	newID, err := s.ResumeDetached(context.Background(), "run-on-dead-node", ps[0].ID, cp)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sandeepbollavaram/vortex/internal/agentevents"
+	"github.com/sandeepbollavaram/vortex/internal/gitsafe"
 )
 
 // Git checkpoints (Phase 4, M.1). In a workspace that is a git repository,
@@ -47,22 +48,63 @@ type GitCheckpointer struct {
 	last       string // last checkpoint commit
 }
 
-// gitCmd runs git in dir with hooks off and no prompts.
+// gitCmd runs git in dir with Gubern's git hardening (internal/gitsafe):
+// no hooks, no fsmonitor, no implicit bare repository, and every
+// program-running key the repository's own config sets emptied, on every
+// call (sixth E3 review, R6-2, R6-3). The overrides go on every command,
+// not only `git add`: write-tree, read-tree and commit-tree re-hash
+// "racily clean" entries through the clean filter too.
 func gitCmd(ctx context.Context, dir string, env []string, stdin []byte, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	full := append([]string{"-C", dir, "-c", "core.hooksPath=" + os.DevNull, "-c", "core.autocrlf=false"}, args...)
+	if err := gitsafe.CheckGitFile(dir); err != nil { // .git file to another repo (R9-4)
+		return "", err
+	}
+	local, _ := gitExec(ctx, dir, nil, nil, gitsafe.LocalConfigArgs...) // no repo: no local config
+	if err := gitsafe.Refuse(local); err != nil {                       // core.worktree moved out (R8-3)
+		return "", err
+	}
+	return gitExec(ctx, dir, append(gitsafe.OverrideEnv(local), env...), stdin, args...)
+}
+
+// gitExec runs one git command with gitsafe.Args and gitsafe.Env.
+func gitExec(ctx context.Context, dir string, env []string, stdin []byte, args ...string) (string, error) {
+	full := append(append([]string{"-C", dir}, gitsafe.Args()...), "-c", "core.autocrlf=false")
+	full = append(full, args...)
 	cmd := exec.CommandContext(ctx, "git", full...) //nolint:gosec // fixed git subcommands; dir and refs are validated
-	cmd.Env = append(os.Environ(), append([]string{"GIT_TERMINAL_PROMPT=0"}, env...)...)
+	cmd.Env = append(os.Environ(), append(gitsafe.Env(), env...)...)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("git %s: %v: %s", args[0], err, strings.TrimSpace(errb.String()))
+		return "", fmt.Errorf("git %s: %v: %s", firstSubcommand(args), err, strings.TrimSpace(errb.String()))
 	}
 	return strings.TrimRight(out.String(), "\n"), nil
+}
+
+// filterOverrides returns the options gitCmd adds to every checkpoint
+// command for dir: the program-running keys the repository's own config
+// sets, emptied (filter drivers among them, subsection case kept).
+func filterOverrides(ctx context.Context, dir string) ([]string, error) {
+	local, err := gitExec(ctx, dir, nil, nil, gitsafe.LocalConfigArgs...)
+	if err != nil {
+		return nil, nil // no local config: nothing to override
+	}
+	return gitsafe.LocalOverrides(local), nil
+}
+
+// firstSubcommand is the git subcommand in args (after any -c options).
+func firstSubcommand(args []string) string {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-c" {
+			i++
+			continue
+		}
+		return args[i]
+	}
+	return ""
 }
 
 // NewGitCheckpointer returns a checkpointer for dir, or nil when dir is not
@@ -76,8 +118,8 @@ func NewGitCheckpointer(ctx context.Context, dir, runID string) *GitCheckpointer
 	if err != nil {
 		return nil
 	}
-	a, _ := filepath.EvalSymlinks(filepath.Clean(top))
-	b, _ := filepath.EvalSymlinks(filepath.Clean(dir))
+	a, _ := evalLinks(filepath.Clean(top)) // junctions too (R6-1)
+	b, _ := evalLinks(filepath.Clean(dir))
 	if !strings.EqualFold(a, b) {
 		return nil // a sub-folder of a repo: restoring would touch files outside the workspace
 	}
@@ -145,7 +187,7 @@ func (g *GitCheckpointer) Snapshot(ctx context.Context, label string) (GitCheckp
 }
 
 func changedFiles(ctx context.Context, dir, from, to string) []string {
-	out, err := gitCmd(ctx, dir, nil, nil, "diff", "--no-renames", "--name-status", from, to)
+	out, err := gitCmd(ctx, dir, nil, nil, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-status", from, to)
 	if err != nil || out == "" {
 		return nil
 	}
@@ -216,7 +258,7 @@ func GitCheckpointDiff(ctx context.Context, dir, runID string, step, maxBytes in
 	if i == 0 {
 		return "", nil // the baseline has nothing before it
 	}
-	out, err := gitCmd(ctx, dir, nil, nil, "diff", "--no-renames", "--no-color", cps[i-1].Commit, cp.Commit)
+	out, err := gitCmd(ctx, dir, nil, nil, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", cps[i-1].Commit, cp.Commit)
 	if err != nil {
 		return "", err
 	}
@@ -233,7 +275,40 @@ var ErrNoSuchCheckpoint = errors.New("no such checkpoint")
 // step back as it was at that checkpoint (files that didn't exist then are
 // removed), then records the result as a new checkpoint. Files the run
 // didn't touch are left alone. It returns the files it restored.
-func RestoreGitCheckpoint(ctx context.Context, dir, runID string, step int) ([]string, error) {
+// With only set, just those files (workspace-relative, slash-separated)
+// are put back; the run's other changes stay ("undo this file").
+//
+// Gubern's protected files (decision D18: its active config, executable and
+// state) are never written or removed: they are skipped, and the error
+// names them (second E3 review, R2-9).
+func RestoreGitCheckpoint(ctx context.Context, dir, runID string, step int, only ...string) ([]string, error) {
+	return restoreGitCheckpoint(ctx, dir, runID, step, "", only)
+}
+
+// ErrRestoreNotApproved is returned by RestoreGitCheckpointApproved when the
+// restore would no longer be the one a person approved.
+var ErrRestoreNotApproved = errors.New("agents: the restore no longer matches what was approved")
+
+// RestoreGitCheckpointApproved is RestoreGitCheckpoint for an approved
+// restore: exactly the approved files (never "everything the run changed",
+// recomputed at run time), and only while step's checkpoint is still the
+// approved commit. Files it doesn't put back are reported in the error.
+func RestoreGitCheckpointApproved(ctx context.Context, dir, runID string, step int, commit string, files []string) ([]string, error) {
+	if len(files) == 0 || commit == "" {
+		return nil, fmt.Errorf("%w: an approved restore names its checkpoint and files", ErrRestoreNotApproved)
+	}
+	return restoreGitCheckpoint(ctx, dir, runID, step, commit, files)
+}
+
+// ErrRestoreProtected is returned (wrapped, after the other files were
+// restored) when a restore skipped protected files.
+var ErrRestoreProtected = errors.New("agents: restore skipped Gubern's protected files (decision D18)")
+
+func restoreGitCheckpoint(ctx context.Context, dir, runID string, step int, commit string, only []string) ([]string, error) {
+	want := map[string]bool{}
+	for _, f := range only {
+		want[filepath.ToSlash(f)] = true
+	}
 	cps, err := ListGitCheckpoints(ctx, dir, runID)
 	if err != nil {
 		return nil, err
@@ -242,21 +317,30 @@ func RestoreGitCheckpoint(ctx context.Context, dir, runID string, step int) ([]s
 	if !ok {
 		return nil, ErrNoSuchCheckpoint
 	}
+	if commit != "" && target.Commit != commit {
+		return nil, fmt.Errorf("%w: checkpoint %d is now %s, approved %s", ErrRestoreNotApproved, step, target.Commit, commit)
+	}
 	latest := cps[len(cps)-1]
 	g := &GitCheckpointer{dir: dir, runID: runID, step: latest.Step + 1, last: latest.Commit}
 	// Only files the run's recorded checkpoints changed: edits made after the
 	// run (perhaps the user's own) aren't part of what was approved.
-	out, err := gitCmd(ctx, dir, nil, nil, "diff", "--no-renames", "--name-only", "-z", target.Commit, latest.Commit)
+	out, err := gitCmd(ctx, dir, nil, nil, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", target.Commit, latest.Commit)
 	if err != nil {
 		return nil, err
 	}
-	var restored []string
+	var restored, skipped []string
 	for _, p := range strings.Split(out, "\x00") {
-		if p == "" {
+		if p == "" || (len(want) > 0 && !want[p]) {
 			continue
 		}
 		abs := filepath.Join(dir, filepath.FromSlash(p))
 		if rel, err := filepath.Rel(dir, abs); err != nil || strings.HasPrefix(rel, "..") {
+			continue
+		}
+		// D18: a restore is an ordinary file change and never reaches
+		// Gubern's own config, executable or state, approved or not.
+		if isProtectedTree(abs) {
+			skipped = append(skipped, p)
 			continue
 		}
 		raw, err := rawBlob(ctx, dir, target.Commit+":"+p)
@@ -269,13 +353,24 @@ func RestoreGitCheckpoint(ctx context.Context, dir, runID string, step int) ([]s
 			if err := os.MkdirAll(filepath.Dir(abs), 0o750); err != nil {
 				return restored, err
 			}
-			if err := os.WriteFile(abs, raw, 0o644); err != nil { //nolint:gosec // restoring a workspace file
+			if err := writeGuarded(abs, raw); err != nil {
+				if errors.Is(err, ErrDangerousAction) {
+					skipped = append(skipped, p)
+					continue
+				}
 				return restored, err
 			}
 		}
 		restored = append(restored, p)
 	}
-	_, _ = g.Snapshot(ctx, "restored to step "+strconv.Itoa(step))
+	label := "restored to step " + strconv.Itoa(step)
+	if len(want) > 0 {
+		label += " (" + strings.Join(restored, ", ") + ")"
+	}
+	_, _ = g.Snapshot(ctx, label)
+	if len(skipped) > 0 {
+		return restored, fmt.Errorf("%w: %s", ErrRestoreProtected, strings.Join(skipped, ", "))
+	}
 	return restored, nil
 }
 
@@ -283,8 +378,9 @@ func RestoreGitCheckpoint(ctx context.Context, dir, runID string, step int) ([]s
 func rawBlob(ctx context.Context, dir, spec string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", dir, "cat-file", "blob", spec) //nolint:gosec // validated spec
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	full := append(append([]string{"-C", dir}, gitsafe.Args()...), "cat-file", "blob", spec)
+	cmd := exec.CommandContext(ctx, "git", full...) //nolint:gosec // validated spec
+	cmd.Env = append(os.Environ(), gitsafe.Env()...)
 	return cmd.Output()
 }
 

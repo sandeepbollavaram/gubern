@@ -69,6 +69,11 @@ func TestApprovalAuthorizer(t *testing.T) {
 		{"unlinked telegram user, links required", approvals.Decider{Channel: "telegram", External: "300"}, true, false, ""},
 		{"channel without identity", approvals.Decider{Channel: "slack"}, false, false, ""},
 		{"unknown channel", approvals.Decider{Channel: "unattributed", PrincipalID: identity.OwnerID}, false, false, ""},
+		// Auto-approve (D-AUTO1) decides as the person who turned it on, no more.
+		{"auto-approve as the owner", approvals.Decider{PrincipalID: identity.OwnerID, Channel: "auto"}, false, true, identity.OwnerID},
+		{"auto-approve as the session owner", approvals.Decider{PrincipalID: ada, Channel: "auto"}, false, true, ada},
+		{"auto-approve as a viewer", approvals.Decider{PrincipalID: viewer, Channel: "auto"}, false, false, ""},
+		{"auto-approve without an owner", approvals.Decider{Channel: "auto"}, false, false, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

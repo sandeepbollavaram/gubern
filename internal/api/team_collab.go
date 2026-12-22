@@ -225,7 +225,14 @@ func (s *Server) handleAgentDirectChat(w http.ResponseWriter, r *http.Request) {
 	if !s.claim(w, r, authz.AgentsRun, resSession, req.SessionID) {
 		return
 	}
-	reply, err := s.agentChat.Chat(r.Context(), agentID, req.SessionID, req.Message)
+	// The chat's autonomy level, resolved like a submit with nothing
+	// requested: never unset, never higher (E3 review F5).
+	auto, aerr := s.resolveAutonomy(r, req.SessionID, "", "", "", req.Message)
+	if aerr != nil {
+		http.Error(w, "resolving the chat's autonomy level failed", http.StatusInternalServerError)
+		return
+	}
+	reply, err := s.agentChat.Chat(s.withAutonomy(r.Context(), auto), agentID, req.SessionID, req.Message)
 	if err != nil {
 		http.Error(w, "chat failed: "+err.Error(), http.StatusBadGateway)
 		return

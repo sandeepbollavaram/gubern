@@ -142,14 +142,30 @@ var jobIDPattern = regexp.MustCompile(`Job ID:\s*(job-[A-Za-z0-9_-]+|[A-Za-z0-9]
 // "|<risk>|<tool>" metadata: "[APPROVAL_REQUIRED|HIGH RISK|run_terminal] ...".
 var approvalMarker = regexp.MustCompile(`\[APPROVAL_REQUIRED(?:\|([^|]*)\|([^\]]*))?\]`)
 
+// approvalLineRe matches a whole approval line: the marker at the start of
+// a line and the "(action <id>)" binding at its end. Only such a line
+// opens a box and binds [Y]; an id or marker anywhere else (command
+// output, file contents) is text (doc 38 §13.21 R14-3).
+var approvalLineRe = regexp.MustCompile(`(?m)^\[APPROVAL_REQUIRED(?:\|[^|\n]*\|[^\]\n]*)?\][^\n]*\(action ([0-9a-f]{16})\)[ \t\r]*$`)
+
 // lastActionID returns the newest approval action id in s ("" if none):
 // a transcript can hold earlier, already-resolved approvals.
 func lastActionID(s string) string {
-	all := approvalActionID.FindAllStringSubmatch(s, -1)
+	_, _, id := splitApproval(s)
+	return id
+}
+
+// splitApproval splits s at its newest approval line: the text before it
+// (ordinary output) and the box (that line and its preview lines). The box
+// is built from the approval alone, never from earlier output (doc 38
+// §13.21 R14-1).
+func splitApproval(s string) (before, box, id string) {
+	all := approvalLineRe.FindAllStringSubmatchIndex(s, -1)
 	if len(all) == 0 {
-		return ""
+		return s, "", ""
 	}
-	return all[len(all)-1][1]
+	last := all[len(all)-1]
+	return s[:last[0]], s[last[0]:], s[last[2]:last[3]]
 }
 
 // approvalBoxText renders an approval request (plus any preview) as the box.
@@ -157,9 +173,40 @@ func approvalBoxText(s string) string {
 	return formatApproval(strings.TrimRight(s, "\n")) + "\n\nPress [Y] then Enter to approve, or [N] then Enter to reject."
 }
 
-// approvalActionID matches the "(action <id>)" suffix the coordinator adds so
-// the decision is bound to the action the user actually saw.
-var approvalActionID = regexp.MustCompile(`\(action ([0-9a-f]{16})\)`)
+// termHidden: a terminal control (C0 except newline and tab, DEL, C1) or
+// a bidirectional control, which reorders what follows it on the line
+// (doc 38 §13.22 R15-1).
+func termHidden(r rune) bool {
+	return (r < 0x20 && r != '\n' && r != '\t') || r == 0x7F || (r >= 0x80 && r <= 0x9F) ||
+		r == 0x061C || r == 0x200E || r == 0x200F || (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069)
+}
+
+// termSafe shows terminal control characters in streamed text as escapes,
+// so output can't conceal, recolour or move over the approval box (doc 38
+// §13.21 R14-1; the server escapes too). It works byte by byte on the
+// ASCII controls, so a chunk split inside a multi-byte character is left
+// intact; C1 controls (U+0080–U+009F) are escaped when whole.
+func termSafe(s string) string {
+	clean := true
+	for _, r := range s {
+		if termHidden(r) {
+			clean = false
+			break
+		}
+	}
+	if clean {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if termHidden(r) {
+			fmt.Fprintf(&b, "\\u{%04X}", r)
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
 
 // riskHeaders maps a risk level to its approval-box header (escalating warnings).
 var riskHeaders = map[string]string{
@@ -173,9 +220,19 @@ var riskHeaders = map[string]string{
 // human header plus a risk badge, keying the header severity off the risk
 // level the coordinator encoded.
 func formatApproval(content string) string {
-	risk := brand.RiskMedium
-	if m := approvalMarker.FindStringSubmatch(content); m != nil && m[1] != "" {
-		risk = m[1]
+	// Only the box's own marker (the first) is read and rewritten: risk and
+	// tool come from it; a marker-like text later in the box (a preview's
+	// file contents) stays as written (doc 38 §13.21 R14-2).
+	loc := approvalMarker.FindStringSubmatchIndex(content)
+	if loc == nil {
+		return content
+	}
+	risk, tool := brand.RiskMedium, ""
+	if loc[2] >= 0 && loc[3] > loc[2] {
+		risk = content[loc[2]:loc[3]]
+	}
+	if loc[4] >= 0 {
+		tool = content[loc[4]:loc[5]]
 	}
 	header := riskHeaders[risk]
 	if header == "" {
@@ -185,7 +242,10 @@ func formatApproval(content string) string {
 	// "Agent wants approval" phrase keeps renderMessages routing this into the
 	// amber Approval-Required frame.
 	replacement := "Agent wants approval — " + header + "  " + brand.RiskBadge(risk)
-	return approvalMarker.ReplaceAllString(content, replacement)
+	if tool != "" {
+		replacement += "  tool: " + tool + " —"
+	}
+	return content[:loc[0]] + replacement + content[loc[1]:]
 }
 
 // extractJobID returns the forge job id mentioned in s, or "".
@@ -295,6 +355,7 @@ func (m AgentsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, readAgentStream(msg.ch)
 		}
+		msg.chunk = termSafe(msg.chunk)
 		if msg.done {
 			full := m.streamText
 			m.streamText = ""
@@ -325,11 +386,16 @@ func (m AgentsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, readAgentStream(msg.ch)
 		}
 		m.streamText += msg.chunk
-		if id := lastActionID(m.streamText); id != "" && id != m.streamApproval && !m.awaiting {
+		if before, box, id := splitApproval(m.streamText); id != "" && id != m.streamApproval && !m.awaiting {
 			// The run is now waiting on this approval with the stream open.
+			// Earlier output stays an ordinary message; the box is the
+			// approval line and its preview only (doc 38 §13.21 R14-1).
 			m.streamApproval = id
-			m.approvalBody = m.streamText
+			m.approvalBody = box
 			m.streamText = ""
+			if strings.TrimSpace(before) != "" {
+				m.messages = append(m.messages, ChatMessage{Role: "agent", Content: strings.TrimRight(before, "\n"), Timestamp: time.Now()})
+			}
 			m.messages = append(m.messages, ChatMessage{Role: "agent", Content: approvalBoxText(m.approvalBody), Timestamp: time.Now()})
 			m.awaiting, m.approvalReady, m.approvalChoice = true, false, ""
 			m.approvalID, m.approvalAction, m.approvalInBox = m.sessionID, id, true
@@ -355,15 +421,25 @@ func (m AgentsModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// keys, invalid key → run setup, etc.) instead of the raw error.
 			content = vortexerrors.NewFriendly(msg.err).Short()
 		}
-		// An [APPROVAL_REQUIRED...] line means the agent is waiting on a decision.
-		if approvalMarker.MatchString(content) {
+		content = termSafe(content)
+		// An [APPROVAL_REQUIRED...] line means the agent is waiting on a
+		// decision. The box is that line and what follows it; output before
+		// it is an ordinary message (doc 38 §13.21 R14-1).
+		before, box, id := splitApproval(content)
+		if id == "" && strings.HasPrefix(content, "[APPROVAL_REQUIRED") {
+			before, box = "", content // an older server's line without a binding
+		}
+		if box != "" {
+			if strings.TrimSpace(before) != "" {
+				m.messages = append(m.messages, ChatMessage{Role: "agent", Content: strings.TrimRight(before, "\n"), Timestamp: time.Now()})
+			}
 			m.awaiting = true
 			m.approvalReady = false // ignore keys until the box has rendered a frame
 			m.approvalChoice = ""
 			m.approvalID = m.sessionID
-			m.approvalAction = lastActionID(content)
+			m.approvalAction = id
 			m.approvalInBox = false
-			content = formatApproval(content)
+			content = formatApproval(box)
 			content += "\n\nPress [Y] then Enter to approve, or [N] then Enter to reject."
 			m.messages = append(m.messages, ChatMessage{Role: "agent", Content: content, Timestamp: time.Now()})
 			m.viewport.SetContent(m.renderMessages())
@@ -562,6 +638,10 @@ func (m AgentsModel) renderMessages() string {
 	}
 	var b strings.Builder
 	for _, msg := range m.messages {
+		// Every message reaches the terminal with its controls escaped,
+		// whichever handler added it (approval results, /resume history,
+		// forge progress; doc 38 §13.24 R17-3). Styling comes after.
+		msg.Content = termSafe(msg.Content)
 		switch msg.Role {
 		case "user":
 			box := titledBox("You", msg.Content, brand.ColorPrimary, minInt(w-2, 70))

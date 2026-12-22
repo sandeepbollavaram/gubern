@@ -33,6 +33,8 @@ const (
 	// ModeRequired refuses to start the server when the platform's adapter
 	// isn't available.
 	ModeRequired Mode = "required"
+	// ModeIsolated requires filesystem isolation as well as an adapter.
+	ModeIsolated Mode = "isolated"
 	// ModeOff runs commands without a sandbox.
 	ModeOff Mode = "off"
 )
@@ -116,6 +118,11 @@ type Sandbox interface {
 	Prepare(cmd *exec.Cmd, p Policy) (Process, error)
 }
 
+// GrantRevoker is optional. Only adapters that leave permissions behind need it.
+type GrantRevoker interface {
+	RevokeWorkspace(ws string) error
+}
+
 // Process is one prepared command.
 type Process interface {
 	// Started finishes setting up the boundary once cmd has started. If it
@@ -137,6 +144,9 @@ type Config struct {
 	// Windows picks the Windows adapter: "job" (default; containment) or
 	// "appcontainer" (isolation; see docs/design/windows-appcontainer-sandbox.md).
 	Windows string
+	// GrantLog records the folder permissions the AppContainer adapter adds;
+	// empty: beside Home, when there is one.
+	GrantLog string
 	Limits
 }
 
@@ -145,8 +155,13 @@ var DefaultLimits = Limits{MaxProcesses: 256, MemoryMB: 8192}
 
 // New returns the sandbox for this platform under cfg, and its Info. With
 // ModeOff, or ModeAuto when the adapter is unavailable, the Sandbox is nil
-// and Info says why. With ModeRequired and no adapter it returns an error.
+// and Info says why. ModeRequired needs an adapter. ModeIsolated also
+// refuses an adapter that only contains processes.
 func New(cfg Config) (Sandbox, Info, error) {
+	return newWithAdapter(cfg, newPlatform)
+}
+
+func newWithAdapter(cfg Config, platform func(Config) (Sandbox, error)) (Sandbox, Info, error) {
 	if cfg.Mode == "" {
 		cfg.Mode = ModeAuto
 	}
@@ -160,9 +175,9 @@ func New(cfg Config) (Sandbox, Info, error) {
 		cfg.MemoryMB = 0
 	}
 	switch cfg.Mode {
-	case ModeAuto, ModeRequired, ModeOff:
+	case ModeAuto, ModeRequired, ModeIsolated, ModeOff:
 	default:
-		return nil, Info{}, fmt.Errorf("sandbox mode %q: want auto, required or off", cfg.Mode)
+		return nil, Info{}, fmt.Errorf("sandbox mode %q: want auto, required, isolated or off", cfg.Mode)
 	}
 	switch cfg.Network {
 	case NetworkOn, NetworkOff:
@@ -177,14 +192,26 @@ func New(cfg Config) (Sandbox, Info, error) {
 	if cfg.Mode == ModeOff {
 		return nil, noneInfo(cfg, "turned off in agents.local_tools.sandbox"), nil
 	}
-	sb, err := newPlatform(cfg)
+	sb, err := platform(cfg)
 	if err != nil {
+		if cfg.Mode == ModeIsolated {
+			return nil, Info{}, fmt.Errorf("agents.local_tools.sandbox mode isolated needs bubblewrap on Linux or windows: \"appcontainer\" on Windows: %w", err)
+		}
 		if cfg.Mode == ModeRequired {
 			return nil, Info{}, fmt.Errorf("agents.local_tools.sandbox is required: %w", err)
 		}
+		// Windows already tried the Job Object fallback. Never silently
+		// lose both boundaries when AppContainer was explicitly requested.
+		if cfg.Windows == "appcontainer" && platformName() == "Windows" {
+			return nil, Info{}, fmt.Errorf("sandbox: Windows containment unavailable: %w", err)
+		}
 		return nil, noneInfo(cfg, err.Error()), nil
 	}
-	return sb, sb.Info(), nil
+	info := sb.Info()
+	if cfg.Mode == ModeIsolated && info.Level != LevelIsolated {
+		return nil, Info{}, fmt.Errorf("agents.local_tools.sandbox mode isolated refused %s (level %q): use bubblewrap on Linux or set windows: \"appcontainer\" on Windows", info.Adapter, info.Level)
+	}
+	return sb, info, nil
 }
 
 func noneInfo(cfg Config, reason string) Info {

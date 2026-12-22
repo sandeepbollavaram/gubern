@@ -1,6 +1,8 @@
 package forge
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,7 +20,10 @@ import (
 //   - Isolated (Linux bubblewrap): go builds, with the Go toolchain mounted
 //     read-only and the module and build caches in the sandbox's private
 //     home. Flutter writes into its own SDK folder, which an isolated build
-//     can't, so flutter builds stay unsandboxed there, and say so.
+//     can't. In isolated mode we refuse that build instead of falling back.
+
+// ErrBuildIsolationRequired means Forge cannot run this step in isolation.
+var ErrBuildIsolationRequired = errors.New("forge: isolated mode requires an isolated build")
 
 // sandboxSet is the box Forge builds use.
 type sandboxSet struct {
@@ -44,19 +49,36 @@ func (f *Forge) sandbox() sandboxSet {
 	return f.box
 }
 
+// Check every step before starting a mixed build, even if its first step is Go.
+func (s sandboxSet) checkIsolation(command string) error {
+	if s.cfg.Mode != sandbox.ModeIsolated {
+		return nil
+	}
+	if s.box == nil || s.box.Info().Level != sandbox.LevelIsolated {
+		return fmt.Errorf("%w: no isolating sandbox for %s", ErrBuildIsolationRequired, command)
+	}
+	if command != "go" {
+		return fmt.Errorf("%w: cannot isolate %s", ErrBuildIsolationRequired, command)
+	}
+	return nil
+}
+
 // plan decides how command runs in dir: the box and policy to use (nil box:
 // unsandboxed), extra environment, and the label recorded with the result.
-func (s sandboxSet) plan(command, dir string) (sandbox.Sandbox, sandbox.Policy, []string, string) {
+func (s sandboxSet) plan(command, dir string) (sandbox.Sandbox, sandbox.Policy, []string, string, error) {
+	if err := s.checkIsolation(command); err != nil {
+		return nil, sandbox.Policy{}, nil, "", err
+	}
 	if s.box == nil {
-		return nil, sandbox.Policy{}, nil, "none"
+		return nil, sandbox.Policy{}, nil, "none", nil
 	}
 	info := s.box.Info()
 	p := sandbox.Policy{Writable: dir, Dir: dir, Network: sandbox.NetworkOn, Limits: s.cfg.Limits}
 	if info.Level != sandbox.LevelIsolated {
-		return s.box, p, nil, info.Adapter
+		return s.box, p, nil, info.Adapter, nil
 	}
 	if command != "go" {
-		return nil, sandbox.Policy{}, nil, "none (" + command + " writes into its own SDK; not isolated on " + info.Platform + ")"
+		return nil, sandbox.Policy{}, nil, "none (" + command + " writes into its own SDK; not isolated on " + info.Platform + ")", nil
 	}
 	// The toolchain is read-only; caches live in the private home.
 	if goBin, err := exec.LookPath("go"); err == nil {
@@ -73,5 +95,5 @@ func (s sandboxSet) plan(command, dir string) (sandbox.Sandbox, sandbox.Policy, 
 			"GOCACHE=" + filepath.Join(home, ".cache", "go-build"),
 		}
 	}
-	return s.box, p, env, info.Adapter
+	return s.box, p, env, info.Adapter, nil
 }

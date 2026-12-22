@@ -19,7 +19,7 @@ import (
 func stopProcess(t *testing.T, p *VortexProcess) {
 	t.Helper()
 	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Post(apiBase+"/internal/shutdown", "application/json", nil)
+	resp, err := client.Post(p.APIAddr+"/internal/shutdown", "application/json", nil)
 	if err != nil {
 		t.Fatalf("POST /internal/shutdown: %v", err)
 	}

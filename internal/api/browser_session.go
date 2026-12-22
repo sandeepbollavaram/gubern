@@ -155,7 +155,23 @@ func (s *Server) sessionUser(r *http.Request) (auth.User, bool) {
 func sessionWriteAllowed(r *http.Request) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
-		return true
+		if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			return true
+		}
+		// A WebSocket upgrade opens a live channel (the Studio terminal is a
+		// shell), and a browser sends the Strict cookie to another port of
+		// the same host, which is same-site: the page must be this origin.
+		// Browsers can't add the guard header to an upgrade; they always
+		// send Origin.
+		origin := r.Header.Get("Origin")
+		if origin == "" {
+			return false
+		}
+		if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
+			return false
+		}
+		u, err := url.Parse(origin)
+		return err == nil && strings.EqualFold(u.Host, r.Host)
 	}
 	if r.Header.Get(sessionGuardHeader) == "" {
 		return false
@@ -202,6 +218,10 @@ func (s *Server) handleSessionCreate(w http.ResponseWriter, r *http.Request) {
 	ttl := sessionTTL
 	if req.Remember {
 		ttl = sessionRememberTTL
+	}
+	// A session is a new credential: its audit record first (D19; E3 round 2, R2-5).
+	if !s.requireAudit(w, r, "session.start.intent", user.KeyID, map[string]any{"remember": req.Remember}) {
+		return
 	}
 	token, exp, err := s.sessions.issue(user.KeyID, ttl, time.Now())
 	if err != nil {

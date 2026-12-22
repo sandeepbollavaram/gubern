@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -48,23 +47,24 @@ func defaultBackupRoot() (string, error) {
 	return filepath.Join(userdir.App(dir), "backups"), nil
 }
 
-// safeBackupSession matches session IDs usable as a directory name as-is.
-var safeBackupSession = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
-
 // backupDir returns the backup directory for a session, or "" when there is
 // no private place to keep backups (then nothing is backed up or undone).
 func backupDir(session string) string {
 	if session == "" {
 		session = "default"
 	}
-	if !safeBackupSession.MatchString(session) {
-		session = "s-" + hashPath(session)
-	}
 	root, err := backupRoot()
 	if err != nil || root == "" {
 		return ""
 	}
-	return filepath.Join(root, session)
+	// The folder is named by the full SHA-256 of the exact session id
+	// (E3 round 4, R4-6). Using the id as the name, or a short hash only
+	// for ids that can't be a name, let two sessions share a folder: a
+	// folded name was itself a valid session id, and NTFS folds case while
+	// sessions are owned case-sensitively, so one owner's undo restored
+	// another's backups.
+	sum := sha256.Sum256([]byte(session))
+	return filepath.Join(root, "b-"+hex.EncodeToString(sum[:]))
 }
 
 // backupBeforeWrite saves a copy of path (if it exists) under the session's
@@ -171,7 +171,7 @@ func (t UndoTool) Execute(_ context.Context, params map[string]any) (any, error)
 		return nil, fmt.Errorf("agents: undo: backup target %q: %w", latest.meta.OriginalPath, err)
 	}
 	if isProtectedPath(dest) {
-		return nil, fmt.Errorf("%w: %q is a protected system path", ErrDangerousAction, dest)
+		return nil, protectedPathError(dest)
 	}
 	if t.RequireApproval {
 		preview := "Restore " + latest.meta.OriginalPath + " to its previous contents"
@@ -186,7 +186,10 @@ func (t UndoTool) Execute(_ context.Context, params map[string]any) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	if werr := os.WriteFile(dest, data, 0o644); werr != nil { //nolint:gosec // restore
+	// Through the guarded writer (R2-10, R3-9): the file the open actually
+	// reached is checked against the protected set, so a junction swapped
+	// after the name check above can't steer the restore into Gubern's state.
+	if werr := writeGuarded(dest, data); werr != nil {
 		return nil, werr
 	}
 	_ = os.Remove(latest.bakPath)

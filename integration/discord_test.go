@@ -42,6 +42,8 @@ func TestDiscord_SameIdentityAndApprovalRules(t *testing.T) {
 	t.Setenv("GUBERN_DISCORD_PUBLIC_KEY", hex.EncodeToString(pk))
 	t.Setenv("GUBERN_DISCORD_BOT_TOKEN", "bot-token")
 	t.Setenv("GUBERN_DISCORD_APPROVAL_CHANNEL", "chan1")
+	// Interactions below come from that channel (Discord sends channel_id;
+	// approvals are decided only where the card was shown, doc 38 §13.25 R18-4).
 	t.Setenv("GUBERN_DISCORD_ALLOWED_USERS", "111")
 	t.Setenv("GUBERN_DISCORD_API_URL", fakeAPI.URL)
 	k := seedKeys(t, map[string]seededKey{"owner": {"admin", "setup key", []auth.Role{auth.RoleAdmin}}})
@@ -73,10 +75,10 @@ func TestDiscord_SameIdentityAndApprovalRules(t *testing.T) {
 		return resp.StatusCode, string(out)
 	}
 	press := func(user, custom string, forge bool) (int, string) {
-		return interact(map[string]any{"type": 3, "member": map[string]any{"user": map[string]any{"id": user}}, "data": map[string]any{"custom_id": custom}}, forge)
+		return interact(map[string]any{"type": 3, "channel_id": "chan1", "member": map[string]any{"user": map[string]any{"id": user}}, "data": map[string]any{"custom_id": custom}}, forge)
 	}
 	cmd := func(user, name, opt, val string) string {
-		_, out := interact(map[string]any{"type": 2, "user": map[string]any{"id": user}, "data": map[string]any{"name": name, "options": []map[string]any{{"name": opt, "value": val}}}}, false)
+		_, out := interact(map[string]any{"type": 2, "channel_id": "chan1", "user": map[string]any{"id": user}, "data": map[string]any{"name": name, "options": []map[string]any{{"name": opt, "value": val}}}}, false)
 		return out
 	}
 	newCode := func(key string) string {

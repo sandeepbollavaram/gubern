@@ -15,7 +15,7 @@ import (
 // caused shared %LocalAppData%\vortex state across integration runs.
 func TestVortexProcessEnvIsolatesWindowsCacheDir(t *testing.T) {
 	home := t.TempDir()
-	p := &VortexProcess{ConfigHome: home}
+	p := &VortexProcess{ConfigHome: home, apiListen: "127.0.0.1:47123"}
 	env := p.env()
 	want := map[string]string{
 		"XDG_CONFIG_HOME": home,
@@ -26,7 +26,8 @@ func TestVortexProcessEnvIsolatesWindowsCacheDir(t *testing.T) {
 		"LOCALAPPDATA":    home,
 		// Children must listen on loopback only (no network exposure, no
 		// Windows Firewall prompts).
-		"GUBERN_API_LISTEN":     "127.0.0.1:9090",
+		// The process's own port, never the default :9090.
+		"GUBERN_API_LISTEN":     "127.0.0.1:47123",
 		"GUBERN_EDGE_BIND_HOST": "127.0.0.1",
 	}
 	got := map[string]string{}

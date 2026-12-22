@@ -33,7 +33,8 @@ type RunChangesBackend interface {
 	Diff(ctx context.Context, dir, runID string, step int) (string, error)
 	// PrepareRestore opens an approval to restore dir to step; the restore
 	// runs if it is approved.
-	PrepareRestore(ctx context.Context, dir, runID, sessionID string, step int, requestedBy string) (approvalID string, files []string, err error)
+	// With only set, just those files of the run's changes are restored.
+	PrepareRestore(ctx context.Context, dir, runID, sessionID string, step int, requestedBy string, only []string) (approvalID string, files []string, err error)
 }
 
 // SetRunChanges wires run checkpoints.
@@ -103,12 +104,14 @@ func (s *Server) handleRunRestore(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Step *int `json:"step"`
+		// Files, when set, restores only these (undo one file).
+		Files []string `json:"files,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil || req.Step == nil || *req.Step < 0 {
 		http.Error(w, `body must be {"step": <checkpoint step>}`, http.StatusBadRequest)
 		return
 	}
-	id, files, err := s.runChanges.PrepareRestore(r.Context(), s.runWorkspace(run.ID), run.ID, run.SessionID, *req.Step, principalID(r))
+	id, files, err := s.runChanges.PrepareRestore(r.Context(), s.runWorkspace(run.ID), run.ID, run.SessionID, *req.Step, principalID(r), req.Files)
 	if errors.Is(err, ErrNoCheckpoints) {
 		s.writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return

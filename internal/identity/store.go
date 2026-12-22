@@ -533,6 +533,10 @@ func (s *Store) addGrantTx(tx *sql.Tx, p Principal, scope authz.Scope, resource,
 	if authz.PersonOnly(scope) && p.Kind != authz.Person {
 		return Grant{}, fmt.Errorf("%w: %s can only be granted to a person", ErrInvalid, scope)
 	}
+	// A machine's scope on a person would lock them out of everything else.
+	if authz.MachineOnly(scope) && p.Kind != authz.Service {
+		return Grant{}, fmt.Errorf("%w: %s belongs to a machine's own service principal", ErrInvalid, scope)
+	}
 	g := Grant{PrincipalID: p.ID, Scope: scope, Resource: resource, GrantedBy: by, CreatedAt: s.now(), ExpiresAt: expires}
 	var exp any
 	if expires != nil {

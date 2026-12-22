@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/sandeepbollavaram/vortex/internal/approvals"
 )
@@ -30,6 +30,9 @@ type ChannelApprovals struct {
 	whatsapp *WhatsAppBot
 	waTo     string
 	discord  *DiscordBot
+
+	mu    sync.Mutex
+	shown map[string]time.Time // channel+"\x00"+approval id -> when its whole card was sent there
 }
 
 // NewChannelApprovals builds the bridge around decide.
@@ -82,7 +85,13 @@ func (c *ChannelApprovals) Notify(a approvals.Approval) {
 		if c.telegram != nil && c.tgChat != 0 && (a.Status == approvals.Pending || a.DecidedVia != "telegram") {
 			var err error
 			if a.Status == approvals.Pending {
-				err = c.telegram.SendApprovalRequest(ctx, c.tgChat, text, "approve:"+a.ID, "reject:"+a.ID)
+				// Sent with no parse mode, so Telegram shows it as written; a
+				// message too long is refused by Telegram (an error).
+				if !promptWhole(a) {
+					err = c.telegram.SendMessage(ctx, c.tgChat, TooLongForChannel(a.ID))
+				} else if err = c.telegram.SendApprovalRequest(ctx, c.tgChat, text, "approve:"+a.ID, "reject:"+a.ID); err == nil {
+					c.markShown("telegram:"+strconv.FormatInt(c.tgChat, 10), a.ID)
+				}
 			} else {
 				err = c.telegram.SendMessage(ctx, c.tgChat, text)
 			}
@@ -93,7 +102,16 @@ func (c *ChannelApprovals) Notify(a approvals.Approval) {
 		if c.discord != nil && (a.Status == approvals.Pending || a.DecidedVia != "discord") {
 			var err error
 			if a.Status == approvals.Pending {
-				err = c.discord.SendApprovalRequest(ctx, text, a.ID)
+				_, notice := DiscordCard(text, a.ID)
+				if !promptWhole(a) {
+					notice = TooLongForChannel(a.ID)
+					text = notice
+				}
+				// Marked shown only when the card was really posted, whole
+				// (doc 38 §13.21 R14-6).
+				if err = c.discord.SendApprovalRequest(ctx, text, a.ID); err == nil && notice == "" && c.discord.CanPost() {
+					c.markShown("discord:"+c.discord.cfg.ApprovalChannel, a.ID)
+				}
 			} else {
 				err = c.discord.SendText(ctx, text)
 			}
@@ -104,7 +122,14 @@ func (c *ChannelApprovals) Notify(a approvals.Approval) {
 		if c.whatsapp != nil && c.waTo != "" && (a.Status == approvals.Pending || a.DecidedVia != "whatsapp") {
 			var err error
 			if a.Status == approvals.Pending {
-				err = c.whatsapp.SendApprovalRequest(ctx, c.waTo, text, a.ID)
+				_, notice := WhatsAppCard(text, a.ID)
+				if !promptWhole(a) {
+					notice = TooLongForChannel(a.ID)
+					text = notice
+				}
+				if err = c.whatsapp.SendApprovalRequest(ctx, c.waTo, text, a.ID); err == nil && notice == "" {
+					c.markShown("whatsapp:"+NormalizeWhatsAppNumber(c.waTo), a.ID)
+				}
 			} else {
 				err = c.whatsapp.SendText(ctx, c.waTo, text)
 			}
@@ -130,18 +155,46 @@ func (c *ChannelApprovals) ResolveFrom(ctx context.Context, data string, fromID,
 	if !ok {
 		return false
 	}
-	reply := c.Decide(ctx, "telegram", strconv.FormatInt(fromID, 10), "", id, approve)
+	reply := c.DecideIn(ctx, "telegram", "telegram:"+strconv.FormatInt(chatID, 10), strconv.FormatInt(fromID, 10), "", id, approve)
 	if c.telegram != nil {
 		_ = c.telegram.SendMessage(ctx, chatID, reply)
 	}
 	return true
 }
 
+// place is where on channel a decision was typed, as the shown-record
+// keys it (doc 38 §13.21 R14-7): the Telegram chat (from its session
+// "telegram:<chat>"), the WhatsApp number, or the channel itself.
+func place(channel, external, sessionID string) string {
+	switch channel {
+	case "telegram":
+		return "telegram:" + strings.TrimPrefix(sessionID, "telegram:")
+	case "whatsapp":
+		return "whatsapp:" + NormalizeWhatsAppNumber(external)
+	}
+	return channel
+}
+
 // Decide applies a decision from channel by the channel user external and
 // returns the reply to show them.
 func (c *ChannelApprovals) Decide(ctx context.Context, channel, external, sessionID, approvalID string, approve bool) string {
+	return c.DecideIn(ctx, channel, place(channel, external, sessionID), external, sessionID, approvalID, approve)
+}
+
+// DecideIn is Decide for a decision typed or pressed at where (a chat or
+// number; see place).
+func (c *ChannelApprovals) DecideIn(ctx context.Context, channel, where, external, sessionID, approvalID string, approve bool) string {
 	if c == nil || c.decide == nil {
 		return "Approvals are not available."
+	}
+	// A channel approves only an approval whose whole card it showed, in
+	// that chat (doc 38 §13.20 R13-3, §13.21 R14-7): a card sent as a
+	// "decide elsewhere" notice, sent to another chat, or never sent here
+	// (Slack), is approved on the dashboard or the app. Rejecting is
+	// always allowed.
+	if approve && approvalID != "" && !c.wasShown(where, approvalID) {
+		return "🔐 " + approvalID + "'s card wasn't shown here in full, so it can't be approved here. " +
+			"Open it on the dashboard or the Gubern app to read it and decide."
 	}
 	tr, err := c.decide(ctx, sessionID, approvalID, approve, approvals.Decider{Channel: channel, External: external})
 	return DecisionReply(approvalID, approve, tr, err)
@@ -244,16 +297,22 @@ func approvalPrompt(a approvals.Approval) string {
 		preview = "(no details were supplied for this action — reject unless you expected it)"
 	}
 	if preview != "" {
-		if len(preview) > maxApprovalPreview {
-			cut := maxApprovalPreview
-			for cut > 0 && !utf8.RuneStart(preview[cut]) {
-				cut--
-			}
-			preview = preview[:cut] + "\n…(truncated)"
-		}
+		// Never cut: a card whose preview is too long is not sent as a
+		// prompt at all (promptWhole; doc 38 §13.21 R14-8).
 		b.WriteString("\n" + preview)
 	}
-	return b.String()
+	// Escaped here too (idempotent), for a card that reached the store by
+	// another path (replication, a restore).
+	return approvals.VisibleText(b.String())
+}
+
+// promptWhole reports whether a's card fits a channel prompt whole: the
+// approvals service refuses larger cards at creation, but a card can reach
+// the store by replication or a restore, so channels check again rather
+// than cut (doc 38 §13.21 R14-8).
+func promptWhole(a approvals.Approval) bool {
+	return len(approvals.VisibleText(a.Preview)) <= maxApprovalPreview &&
+		len(approvals.VisibleText(a.Description))+len(approvals.VisibleText(a.Command))+len(approvals.VisibleText(a.Preview)) <= approvals.MaxCardBytes
 }
 
 // approvalOutcome tells a channel how an approval ended.
@@ -276,4 +335,72 @@ func approvalOutcome(a approvals.Approval) string {
 		}
 		return "ℹ️ " + a.ID + " (" + a.Tool + ") was closed: " + reason + "."
 	}
+}
+
+// TooLongForChannel is what a channel sends instead of an approval card it
+// can't show whole: no buttons, so nobody approves a cut card here.
+func TooLongForChannel(id string) string {
+	return "🔐 Approval " + id + " is waiting, but its card is too long to show here in full. " +
+		"Open it on the dashboard or the Gubern app to read it and decide."
+}
+
+// CardSafeReply prepares a chat reply for a channel that renders
+// formatting (Discord, WhatsApp, Slack). A reply carrying an approval card
+// (the run's own card line; forged markers are already neutralised by the
+// coordinator) is sent verbatim in a code block. When it can't be (it
+// holds a fence, or is longer than limit once wrapped), it is replaced by
+// a pointer to where the card is shown whole: a card is never cut or
+// reformatted (doc 38 §13.24 R17-4). Other replies are unchanged.
+func CardSafeReply(text string, limit int) string {
+	if !strings.Contains(text, "[APPROVAL_REQUIRED") {
+		return text
+	}
+	if v, ok := Verbatim(text); ok && len(v) <= limit {
+		return v
+	}
+	return "🔐 This reply carries an approval card that can't be shown here exactly as written. " +
+		"Open it on the dashboard or the Gubern app to read it and decide."
+}
+
+// NotShownHere is what a channel sends instead of an approval card it
+// can't show verbatim (its formatting would change the text): no buttons.
+func NotShownHere(id string) string {
+	return "🔐 Approval " + id + " is waiting, but its card can't be shown here exactly as written. " +
+		"Open it on the dashboard or the Gubern app to read it and decide."
+}
+
+// Verbatim wraps a card for a channel that renders Markdown-like
+// formatting (Discord, WhatsApp) in a code block, where the platform shows
+// text as written: no bold or italics eating "*", no spoilers, masked
+// links or mentions (doc 38 §13.20 R13-1). A card that itself contains a
+// code fence can't be wrapped safely: ok is false.
+func Verbatim(card string) (string, bool) {
+	if strings.Contains(card, "```") {
+		return "", false
+	}
+	return "```\n" + card + "\n```", true
+}
+
+// markShown records that channel showed approval id's whole card with
+// its buttons; only then may a typed command on that channel approve it.
+func (c *ChannelApprovals) markShown(channel, id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.shown == nil {
+		c.shown = map[string]time.Time{}
+	}
+	now := time.Now()
+	for k, at := range c.shown { // approvals expire; keep the set small
+		if now.Sub(at) > 24*time.Hour {
+			delete(c.shown, k)
+		}
+	}
+	c.shown[channel+"\x00"+id] = now
+}
+
+func (c *ChannelApprovals) wasShown(channel, id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.shown[channel+"\x00"+id]
+	return ok
 }

@@ -29,6 +29,18 @@ func setProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr.CreationFlags |= syscall.CREATE_NEW_PROCESS_GROUP
 }
 
+// setShellCommandLine hands cmd.exe the command exactly as written. Go's
+// usual quoting puts \" in front of a quote, which cmd.exe doesn't
+// understand, so a quoted command didn't run as the approval showed it (E10
+// review, E10-10). /d skips the registry's AutoRun commands; /s makes cmd
+// strip just the outer quotes.
+func setShellCommandLine(cmd *exec.Cmd, command string) {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.CmdLine = `cmd /d /s /c "` + command + `"`
+}
+
 // killProcessTree terminates the command and every descendant.
 //
 // /T walks the tree, /F forces termination. Failures are ignored on purpose:

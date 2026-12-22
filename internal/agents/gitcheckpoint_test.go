@@ -197,3 +197,31 @@ func TestGitCheckpoints_RestoreLeavesLaterUserEdits(t *testing.T) {
 		t.Errorf("restored %v; edit.txt=%q keep.txt=%q", restored, read(t, dir, "edit.txt"), read(t, dir, "keep.txt"))
 	}
 }
+
+// Undo one file: only it goes back; the run's other changes stay.
+func TestGitCheckpoints_RestoreOneFile(t *testing.T) {
+	ctx := context.Background()
+	dir := gitRepo(t)
+	g := NewGitCheckpointer(ctx, dir, "r-one")
+	if _, err := g.Snapshot(ctx, "before"); err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "edit.txt", "changed\n")
+	write(t, dir, "src/new.go", "package src\n")
+	if _, err := g.Snapshot(ctx, "two files"); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := RestoreGitCheckpoint(ctx, dir, "r-one", 0, "src/new.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(restored) != 1 || restored[0] != "src/new.go" {
+		t.Fatalf("restored %v, want only src/new.go", restored)
+	}
+	if read(t, dir, "src/new.go") != "<missing>" {
+		t.Error("the created file is still there")
+	}
+	if read(t, dir, "edit.txt") != "changed\n" {
+		t.Error("undoing one file touched another")
+	}
+}

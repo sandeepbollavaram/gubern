@@ -166,7 +166,8 @@ func TestFakeAI_ChatIsDeterministic(t *testing.T) {
 	if !strings.Contains(string(body), "pong-42") {
 		t.Errorf("reply = %s, want the fake's scripted pong-42", body)
 	}
-	if gen, _ := fake.Counts(); gen == 0 {
+	// Chat runs on the agent loop (R3 G-5), which uses the chat endpoint.
+	if gen, chat := fake.Counts(); gen+chat == 0 {
 		t.Error("the fake provider was never called")
 	}
 }

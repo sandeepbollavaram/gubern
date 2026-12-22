@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sandeepbollavaram/vortex/internal/gitsafe"
 )
 
 // initRepo creates a temp git repo with one commit and returns its path. It
@@ -170,6 +172,7 @@ func TestGitPanel_Push(t *testing.T) {
 	dir := initRepo(t)
 	// Create a bare remote and wire it as origin.
 	remote := t.TempDir()
+	gitsafe.AllowLocalRemotesForTest(t) // the remote is a local bare repository (R8-2)
 	runGit(t, remote, "init", "--bare", "-b", "main")
 	runGit(t, dir, "remote", "add", "origin", remote)
 

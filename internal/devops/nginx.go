@@ -35,7 +35,7 @@ func (n *NginxManager) Status(ctx context.Context) (string, error) {
 
 // Reload tests the config then reloads nginx (approval-gated).
 func (n *NginxManager) Reload(ctx context.Context) error {
-	if !n.server.approve("reload nginx") {
+	if !n.server.approve(ctx, "reload nginx") {
 		return fmt.Errorf("devops: nginx reload not approved")
 	}
 	_, stderr, code, err := n.server.ssh.Run(ctx, "nginx -t && systemctl reload nginx")
@@ -57,7 +57,7 @@ func (n *NginxManager) AddSite(ctx context.Context, domain, upstream string, ssl
 	if err := validUpstream(upstream); err != nil {
 		return err
 	}
-	if !n.server.approve("add nginx site " + domain + " → " + upstream) {
+	if !n.server.approve(ctx, "add nginx site "+domain+" → "+upstream) {
 		return fmt.Errorf("devops: add site not approved")
 	}
 	if n.writer == nil {
@@ -86,7 +86,7 @@ func (n *NginxManager) EnableSSL(ctx context.Context, domain, email string) erro
 	if err := validDomain(domain); err != nil {
 		return err
 	}
-	if !n.server.approve("enable SSL for " + domain) {
+	if !n.server.approve(ctx, "enable SSL for "+domain) {
 		return fmt.Errorf("devops: enable SSL not approved")
 	}
 	cmd := fmt.Sprintf(
@@ -117,7 +117,7 @@ func (n *NginxManager) RemoveSite(ctx context.Context, domain string) error {
 	if err := validDomain(domain); err != nil {
 		return err
 	}
-	if !n.server.approve("remove nginx site " + domain) {
+	if !n.server.approve(ctx, "remove nginx site "+domain) {
 		return fmt.Errorf("devops: remove site not approved")
 	}
 	cmd := fmt.Sprintf("rm -f /etc/nginx/sites-enabled/%s && systemctl reload nginx", shellQuote(domain))

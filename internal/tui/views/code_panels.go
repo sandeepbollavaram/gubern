@@ -127,13 +127,15 @@ func (m CodeModel) HandleAGUI(msg tea.Msg) (CodeModel, bool) {
 		m.checkpointFlashUntil = time.Now().Add(2 * time.Second) // amber top-bar flash
 		m.comms = append(m.comms, CommsEntry{
 			Time: time.Now(), From: cp.FromAgent, To: "user", Kind: "checkpoint",
-			Content: cp.Description,
+			Content: termSafe(cp.Description),
 		})
 		// Ring the terminal bell so an away-from-keyboard user is alerted.
 		m.pendingCmd = ringBell
 		return m, true
 	case DirectReplyMsg:
-		m.chat = append(m.chat, ChatLine{Role: "agent", Agent: msg.Agent, Content: msg.Content})
+		// Terminal and bidi controls escaped before anything renders it
+		// (doc 38 §13.23 R16-6).
+		m.chat = append(m.chat, ChatLine{Role: "agent", Agent: termSafe(msg.Agent), Content: termSafe(msg.Content)})
 		return m, true
 	case tea.KeyMsg:
 		return m.handleAGUIKey(msg)
@@ -340,7 +342,7 @@ func (m CodeModel) renderChat() string {
 	if m.working {
 		c := lipgloss.NewStyle().Foreground(lipgloss.Color(agentColor("coordinator")))
 		if m.streamText != "" {
-			b.WriteString(c.Render(m.selectAgentName()+": ") + m.streamText + " " + m.spin.View() + "\n")
+			b.WriteString(c.Render(m.selectAgentName()+": ") + termSafe(m.streamText) + " " + m.spin.View() + "\n")
 		} else {
 			b.WriteString(c.Render(brand.IconAgent+" "+m.selectAgentName()) + " " +
 				m.spin.View() + brand.StyleSubtitle.Render(" thinking...") + "\n")
@@ -360,7 +362,7 @@ func (m CodeModel) renderCheckpoint() string {
 	b.WriteString(amber.Render("⏸  CHECKPOINT — Your review is needed") + "\n")
 	b.WriteString(brand.StyleSubtitle.Render(strings.Repeat(brand.IconSep, minInt(w, 44))) + "\n\n")
 	if cp.Description != "" {
-		b.WriteString(cp.Description + "\n\n")
+		b.WriteString(termSafe(cp.Description) + "\n\n")
 	}
 	b.WriteString("Files produced:\n")
 	for _, f := range cp.Files {

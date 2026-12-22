@@ -47,6 +47,9 @@ func (s *Server) handlePipelineAnalyze(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "source or data is required", http.StatusBadRequest)
 		return
 	}
+	if !s.requireStartable(w, r, "", "A pipeline analysis") {
+		return
+	}
 	res, err := s.pipelineAnalyze(r.Context(), req.Source, req.Data, req.Request)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)

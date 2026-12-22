@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/sandeepbollavaram/vortex/internal/agents"
 )
@@ -113,6 +112,7 @@ func (wb *WhatsAppBot) post(ctx context.Context, path string, payload any) ([]by
 
 // SendText sends a plain text message to the recipient phone number.
 func (wb *WhatsAppBot) SendText(ctx context.Context, to, text string) error {
+	text = CardSafeReply(text, 4000) // a card verbatim or not at all (doc 38 §13.24 R17-4)
 	_, err := wb.post(ctx, "/messages", map[string]any{
 		"messaging_product": "whatsapp",
 		"to":                to,
@@ -359,7 +359,7 @@ func (wb *WhatsAppBot) dispatch(ctx context.Context, runtime *agents.Runtime, fr
 		_ = wb.SendText(ctx, from, reply)
 		return
 	}
-	ch, err := runtime.Submit(ctx, text, "whatsapp:"+from)
+	ch, err := runtime.Submit(runtime.ChannelContextFor(ctx, "whatsapp", from), text, "whatsapp:"+from)
 	if err != nil {
 		_ = wb.SendText(ctx, from, "⚠️ "+err.Error())
 		return
@@ -373,16 +373,31 @@ func (wb *WhatsAppBot) dispatch(ctx context.Context, runtime *agents.Runtime, fr
 	}
 }
 
+// WhatsAppCard is how WhatsApp shows card text for approval id: the
+// verbatim body sent with buttons, or the notice sent instead, without.
+func WhatsAppCard(text, id string) (body, notice string) {
+	v, ok := Verbatim(text)
+	switch {
+	case !ok:
+		return "", NotShownHere(id)
+	case len(v) > 1000:
+		return "", TooLongForChannel(id)
+	}
+	return v, ""
+}
+
 // SendApprovalRequest sends an interactive button message (Approve / Reject)
 // for approval id; the buttons come back as "approve:<id>" / "reject:<id>".
 func (wb *WhatsAppBot) SendApprovalRequest(ctx context.Context, to, description, id string) error {
 	// WhatsApp caps an interactive body at 1024 characters.
-	if len(description) > 1000 {
-		cut := 1000
-		for cut > 0 && !utf8.RuneStart(description[cut]) {
-			cut--
-		}
-		description = description[:cut] + "…"
+	// A card is never cut (doc 38 §13.19 R12-1): too long for an
+	// interactive body, it goes as plain text without buttons and points to
+	// where it can be read whole.
+	// Verbatim (a code block, where WhatsApp applies no formatting; doc 38
+	// §13.20 R13-1), or without buttons.
+	description, notice := WhatsAppCard(description, id)
+	if notice != "" {
+		return wb.SendText(ctx, to, notice)
 	}
 	_, err := wb.post(ctx, "/messages", map[string]any{
 		"messaging_product": "whatsapp",

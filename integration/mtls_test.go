@@ -47,8 +47,8 @@ observability: { log_level: "info", log_sink: "stderr" }
 
 // startMTLSVortex starts vortex with an mtls:true route, pointing its mTLS store
 // at a shared temp dir (so a test client can obtain a cert from the same cluster
-// CA). It returns the listen address.
-func startMTLSVortex(t *testing.T, cluster string) (addr, storeDir string) {
+// CA). It returns the listen address and the process.
+func startMTLSVortex(t *testing.T, cluster string) (addr, storeDir string, p *testutil.VortexProcess) {
 	t.Helper()
 	storeDir = t.TempDir()
 	t.Setenv("GUBERN_MTLS_STORE", storeDir)
@@ -61,12 +61,12 @@ func startMTLSVortex(t *testing.T, cluster string) (addr, storeDir string) {
 	listen := testutil.FreePort(t)
 	cfg := testutil.WriteTestConfig(t, mtlsConfig(listen, bePort, cluster))
 
-	p := testutil.StartVortex(t, bin, cfg)
+	p = testutil.StartVortex(t, bin, cfg)
 	t.Cleanup(func() { p.Stop(t) })
 
 	addr = "127.0.0.1:" + strconv.Itoa(listen)
 	waitListening(t, addr)
-	return addr, storeDir
+	return addr, storeDir, p
 }
 
 // clientTLS builds a client mTLS config from a RotationManager over storeDir
@@ -95,7 +95,7 @@ func clientTLS(t *testing.T, storeDir, cluster string) *tls.Config {
 }
 
 func TestMTLS_PlainClientRejected(t *testing.T) {
-	addr, _ := startMTLSVortex(t, "prod-cluster-1")
+	addr, _, p := startMTLSVortex(t, "prod-cluster-1")
 
 	// A plain TCP client (no TLS) must not get an echo: the mTLS handshake
 	// fails and the connection is closed before any data reaches the backend.
@@ -112,13 +112,13 @@ func TestMTLS_PlainClientRejected(t *testing.T) {
 	_ = c.Close()
 
 	// vortex stays healthy.
-	if h := healthStatus(t); h != "ok" {
+	if h := healthStatus(t, p); h != "ok" {
 		t.Errorf("vortex health = %q after rejecting plain client, want ok", h)
 	}
 }
 
 func TestMTLS_CertBearingClientAccepted(t *testing.T) {
-	addr, storeDir := startMTLSVortex(t, "prod-cluster-1")
+	addr, storeDir, p := startMTLSVortex(t, "prod-cluster-1")
 
 	// Client uses the SAME store + cluster, so its cert chains to vortex's CA.
 	conn, err := tls.Dial("tcp", addr, clientTLS(t, storeDir, "prod-cluster-1"))
@@ -140,13 +140,13 @@ func TestMTLS_CertBearingClientAccepted(t *testing.T) {
 		t.Errorf("echo = %q, want %q", got, want)
 	}
 
-	if h := healthStatus(t); h != "ok" {
+	if h := healthStatus(t, p); h != "ok" {
 		t.Errorf("vortex health = %q, want ok", h)
 	}
 }
 
 func TestMTLS_WrongClusterRejected(t *testing.T) {
-	addr, _ := startMTLSVortex(t, "prod-cluster-1")
+	addr, _, p := startMTLSVortex(t, "prod-cluster-1")
 
 	// Client cert comes from a DIFFERENT cluster (its own store + CA + trust
 	// domain), so the handshake must fail.
@@ -157,15 +157,14 @@ func TestMTLS_WrongClusterRejected(t *testing.T) {
 		t.Error("mTLS dial with wrong-cluster cert should fail")
 	}
 
-	if h := healthStatus(t); h != "ok" {
+	if h := healthStatus(t, p); h != "ok" {
 		t.Errorf("vortex health = %q after rejecting wrong cluster, want ok", h)
 	}
 }
 
-// healthStatus returns the status field from vortex's /health.
-func healthStatus(t *testing.T) string {
+// healthStatus returns the status field from p's /health.
+func healthStatus(t *testing.T, p *testutil.VortexProcess) string {
 	t.Helper()
-	p := &testutil.VortexProcess{APIAddr: "http://127.0.0.1:9090"}
 	h := p.Health(t)
 	s, _ := h["status"].(string)
 	return s

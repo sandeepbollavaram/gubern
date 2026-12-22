@@ -70,7 +70,7 @@ func applyEnvOverrides(cfg *Config, env map[string]string) {
 
 	// secrets
 	str("SECRETS_STORE", &cfg.Secrets.Store)
-	boolv("SECRETS_INJECT_ENV", &cfg.Secrets.InjectEnv)
+	// SECRETS_INJECT_ENV is deprecated and ignored; Deprecations reports it.
 
 	// observability
 	str("OBSERVABILITY_METRICS_PATH", &cfg.Observability.MetricsPath)

@@ -80,6 +80,10 @@ func (s *Server) startLoggedRun(w http.ResponseWriter, r *http.Request, message,
 			_, _ = s.events.Append(run.ID, ev)
 		})
 		ctx = agentevents.WithRunID(ctx, run.ID)
+		// Who started the run travels with it: per-principal resources (the
+		// browser sessions) are bound to it.
+		ctx = authz.WithPrincipal(ctx, principalID(r))
+		ctx = agentevents.WithPrincipal(ctx, principalID(r))
 		if resumeFrom != "" {
 			if err := s.events.ClaimResume(resumeFrom, run.ID); err != nil {
 				s.events.Finish(run.ID, eventlog.StatusFailed)
@@ -219,6 +223,118 @@ func (s *Server) loadRun(w http.ResponseWriter, r *http.Request, scope authz.Sco
 	return run, true
 }
 
+// handleRunChildren serves GET /api/runs/{id}/children: the run's child
+// runs (orchestration tasks, R3 G-2) as recorded, with their status. Access
+// is the parent's: children share its session.
+func (s *Server) handleRunChildren(w http.ResponseWriter, r *http.Request) {
+	run, ok := s.loadRun(w, r, authz.SessionsRead)
+	if !ok {
+		return
+	}
+	children, err := s.events.Children(run.ID)
+	if err != nil {
+		http.Error(w, "listing child runs failed", http.StatusInternalServerError)
+		return
+	}
+	if children == nil {
+		children = []eventlog.Run{}
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"parent": run.ID, "children": children})
+}
+
+// rootRun walks a child run's recorded parents to its top-level run. A
+// missing parent (pruned or deleted) ends the walk: nothing is invented.
+func (s *Server) rootRun(run eventlog.Run) (eventlog.Run, bool) {
+	cur := run
+	for i := 0; i < 16 && cur.ParentID != ""; i++ {
+		p, err := s.events.Get(cur.ParentID)
+		if err != nil {
+			return eventlog.Run{}, false
+		}
+		cur = p
+	}
+	return cur, cur.ParentID == ""
+}
+
+// runNode is one run in GET /api/runs/{id}/tree.
+type runNode struct {
+	eventlog.Run
+	// From the stored events: model turns, tokens and tool steps of this
+	// run itself (not its children), and its last status line.
+	Turns     int        `json:"turns"`
+	Tokens    int        `json:"tokens"`
+	Steps     int        `json:"steps"`
+	Approvals int        `json:"approvals_requested"`
+	Outcome   string     `json:"outcome,omitempty"`
+	Children  []*runNode `json:"children"`
+}
+
+// handleRunTree serves GET /api/runs/{id}/tree: the run and its recorded
+// descendants (depth ≤ 4, at most 200 runs), each with figures computed
+// from the stored events. Relationships come only from the run records.
+func (s *Server) handleRunTree(w http.ResponseWriter, r *http.Request) {
+	run, ok := s.loadRun(w, r, authz.SessionsRead)
+	if !ok {
+		return
+	}
+	root, haveRoot := run, true
+	if run.ParentID != "" {
+		root, haveRoot = s.rootRun(run)
+	}
+	stats := map[string]*runNode{}
+	if haveRoot {
+		if sub, err := s.events.Subscribe(root.ID, 0); err == nil {
+			sub.Close()
+			for _, ev := range sub.Replay {
+				id := root.ID
+				if ev.ChildRunID != "" {
+					id = ev.ChildRunID
+				}
+				n := stats[id]
+				if n == nil {
+					n = &runNode{}
+					stats[id] = n
+				}
+				switch ev.Type {
+				case agentevents.ModelTurnFinished:
+					n.Turns++
+					n.Tokens += ev.Tokens
+				case agentevents.ToolStart:
+					n.Steps++
+				case agentevents.ApprovalRequired:
+					n.Approvals++
+				case agentevents.RunOutcome:
+					n.Outcome = ev.Status
+				}
+			}
+		}
+	}
+	count := 0
+	var build func(r eventlog.Run, depth int) *runNode
+	build = func(r eventlog.Run, depth int) *runNode {
+		count++
+		n := &runNode{Run: r, Children: []*runNode{}}
+		if st := stats[r.ID]; st != nil {
+			n.Turns, n.Tokens, n.Steps, n.Approvals, n.Outcome = st.Turns, st.Tokens, st.Steps, st.Approvals, st.Outcome
+		}
+		if depth >= 4 {
+			return n
+		}
+		kids, err := s.events.Children(r.ID)
+		if err != nil {
+			return n
+		}
+		for _, k := range kids {
+			if count >= 200 {
+				break
+			}
+			n.Children = append(n.Children, build(k, depth+1))
+		}
+		return n
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"tree": build(run, 0), "root_id": root.ID, "missing_parent": !haveRoot})
+}
+
 // handleRunsList serves GET /api/runs?session_id=&limit=.
 func (s *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
 	out := []eventlog.Run{}
@@ -252,6 +368,29 @@ func (s *Server) handleRunGet(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 	run, ok := s.loadRun(w, r, authz.SessionsRead)
 	if !ok {
+		return
+	}
+	// A child run's events are in its root run's log, stamped with its id:
+	// its timeline is that log filtered to it (from stored events only).
+	if run.ParentID != "" {
+		root, ok := s.rootRun(run)
+		if !ok {
+			s.writeJSON(w, http.StatusOK, map[string]any{"run": run, "events": []agentevents.Event{}, "missing_parent": true})
+			return
+		}
+		sub, err := s.events.Subscribe(root.ID, lastEventID(r))
+		if err != nil {
+			http.Error(w, "run not found", http.StatusNotFound)
+			return
+		}
+		sub.Close()
+		out := []agentevents.Event{}
+		for _, ev := range sub.Replay {
+			if ev.ChildRunID == run.ID {
+				out = append(out, ev)
+			}
+		}
+		s.writeJSON(w, http.StatusOK, map[string]any{"run": run, "root_id": root.ID, "events": out})
 		return
 	}
 	if wantsSSE(r) {
@@ -352,6 +491,15 @@ func (s *Server) handleRunResume(w http.ResponseWriter, r *http.Request) {
 		// The folder the run worked in, as the server itself recorded it.
 		r = r.WithContext(agentevents.WithWorkspace(r.Context(), cp.Workspace))
 	}
+	// The resumed run runs at the chat's level as it stands now, resolved
+	// like a submit with nothing requested: never higher, never unset (E3
+	// review F5).
+	auto, aerr := s.resolveAutonomy(r, run.SessionID, "", "", "", "")
+	if aerr != nil {
+		http.Error(w, "resolving the chat's autonomy level failed", http.StatusInternalServerError)
+		return
+	}
+	r = r.WithContext(s.withAutonomy(r.Context(), auto))
 	s.startLoggedRun(w, r, cp.message(), run.SessionID, run.ID)
 }
 

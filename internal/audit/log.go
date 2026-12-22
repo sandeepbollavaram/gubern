@@ -6,7 +6,6 @@
 package audit
 
 import (
-	"bufio"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -40,8 +39,16 @@ type Entry struct {
 	// V is the hash format. 0 (absent; entries written before v2) covers
 	// seq, timestamp, actor, action and resource but NOT Detail. 2 also
 	// covers a canonical encoding of Detail, so outcomes, queries and other
-	// details can't be edited without breaking the chain.
+	// details can't be edited without breaking the chain. 3 is 2 plus the
+	// signing key's identifier (KID), written once the audit key has been
+	// rotated (see rotation.go).
 	V int `json:"v,omitempty"`
+	// KID names the key that signed this entry ("" for the original key,
+	// in v0 and v2 entries). Covered by the v3 hash.
+	KID string `json:"kid,omitempty"`
+
+	// Set from the original bytes. Only verification rejects ambiguous lines.
+	keyIssue string
 }
 
 // hashVersion is the format new entries are written with.
@@ -55,6 +62,10 @@ type Log struct {
 	mu       sync.Mutex
 	lastSeq  uint64
 	lastHash string
+	// Key rotation (rotation.go): the keys by identifier ("" is key, the
+	// original) and the one new entries are signed with.
+	keys map[string]KeyInfo
+	kid  string
 }
 
 // NewLog opens (creating if needed) the audit log at path and reads the tail so
@@ -73,22 +84,22 @@ func NewLog(path string, hmacKey []byte) (*Log, error) {
 	defer func() { _ = f.Close() }()
 
 	// Scan to the last entry to recover the chain tail.
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for sc.Scan() {
-		line := sc.Bytes()
-		if len(line) == 0 {
-			continue
-		}
+	if err := eachLine(f, func(line []byte) error {
 		var e Entry
 		if err := json.Unmarshal(line, &e); err != nil {
-			return nil, fmt.Errorf("audit: corrupt log line: %w", err)
+			return fmt.Errorf("audit: corrupt log line: %w", err)
 		}
 		l.lastSeq = e.Seq
 		l.lastHash = e.Hash
-	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("audit: reading log: %w", err)
+		// The tail tells which key signs next: the last entry's, or the
+		// one a rotation entry handed over to.
+		l.kid = e.KID
+		if next, ok := rotationNext(e); ok {
+			l.kid = next
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return l, nil
 }
@@ -108,9 +119,30 @@ func (l *Log) computeHash(prevHash string, seq uint64, ts time.Time, actor, acti
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// entryHash returns the chain hash for e under its own format version.
+// entryHash returns the chain hash for e under its own format version and
+// its own signing key.
 func (l *Log) entryHash(prevHash string, e Entry) (string, error) {
+	key, err := l.keyFor(e.KID)
+	if err != nil {
+		return "", err
+	}
+	if e.KID != "" && e.V != 3 {
+		return "", fmt.Errorf("audit: entry %d names key %q but uses hash version %d", e.Seq, e.KID, e.V)
+	}
 	switch e.V {
+	case 3:
+		detail, err := canonicalDetail(e.Detail)
+		if err != nil {
+			return "", err
+		}
+		mac := hmac.New(sha256.New, key)
+		const sep = ""
+		mac.Write([]byte("v3" + sep + e.KID + sep + prevHash + sep +
+			strconv.FormatUint(e.Seq, 10) + sep +
+			strconv.FormatInt(e.Timestamp.UTC().UnixNano(), 10) + sep +
+			e.Actor + sep + e.Action + sep + e.Resource + sep))
+		mac.Write(detail)
+		return hex.EncodeToString(mac.Sum(nil)), nil
 	case 0:
 		return l.computeHash(prevHash, e.Seq, e.Timestamp, e.Actor, e.Action, e.Resource), nil
 	case 2:
@@ -155,10 +187,33 @@ func canonicalDetail(detail map[string]any) ([]byte, error) {
 func (l *Log) Append(_ context.Context, actor, action, resource string, detail map[string]any) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.appendLocked(actor, action, resource, detail)
+}
 
+// appendLocked is Append with l.mu held.
+func (l *Log) appendLocked(actor, action, resource string, detail map[string]any) error {
+	// Bounded and made valid text before the hash (bounds.go).
+	actor, action, resource = boundText(actor), boundText(action), boundText(resource)
+	detail, err := boundDetail(detail)
+	if err != nil {
+		return err
+	}
+	// A raw message or different invalid UTF-8 keys can encode to duplicate
+	// names. Freeze the decoded values once so we sign and write the same map.
+	if len(detail) != 0 {
+		detail, err = normalizedDetail(detail)
+		if err != nil {
+			return err
+		}
+	}
 	entry := Entry{
 		Seq: l.lastSeq + 1, Timestamp: time.Now().UTC(), Actor: actor, Action: action,
 		Resource: resource, Detail: detail, V: hashVersion,
+	}
+	if l.kid != "" {
+		// After a rotation, entries name their key (and its absence fails
+		// the append: no entry is written unsigned or under a guessed key).
+		entry.V, entry.KID = 3, l.kid
 	}
 	hash, err := l.entryHash(l.lastHash, entry)
 	if err != nil {
@@ -223,9 +278,22 @@ func (l *Log) Verify() error {
 func (l *Log) verifyLocked(entries []Entry) error {
 	prevHash := ""
 	var expectSeq uint64 = 1
+	expectKID, haveKID := "", false
 	for _, e := range entries {
+		if e.keyIssue != "" {
+			return fmt.Errorf("audit: chain broken at entry %d: %s (entry modified)", expectSeq, e.keyIssue)
+		}
 		if e.Seq != expectSeq {
 			return fmt.Errorf("audit: chain broken at entry %d: expected seq %d, got %d (entry deleted or reordered)", expectSeq, expectSeq, e.Seq)
+		}
+		// The signing key changes only through a rotation entry; the first
+		// entry of a file (a fresh live log after archival) may use any
+		// known key.
+		if haveKID && e.KID != expectKID {
+			return fmt.Errorf("audit: chain broken at entry %d: signed with key %q where %q was expected (key changed without a rotation entry)", e.Seq, e.KID, expectKID)
+		}
+		if err := l.checkKeyValidAt(e); err != nil {
+			return fmt.Errorf("audit: chain broken at entry %d: %w", e.Seq, err)
 		}
 		want, err := l.entryHash(prevHash, e)
 		if err != nil {
@@ -245,6 +313,13 @@ func (l *Log) verifyLocked(entries []Entry) error {
 					"the log was written with a different key, or entry 1 was modified (%w)", ErrChainUnverified)
 			}
 			return fmt.Errorf("audit: chain broken at entry %d: hash mismatch (entry modified)", e.Seq)
+		}
+		expectKID, haveKID = e.KID, true
+		if next, ok := rotationNext(e); ok {
+			if err := l.checkRotation(prevHash, e, next); err != nil {
+				return fmt.Errorf("audit: chain broken at entry %d: %w", e.Seq, err)
+			}
+			expectKID = next
 		}
 		prevHash = e.Hash
 		expectSeq++
@@ -322,21 +397,16 @@ func (l *Log) readAll() ([]Entry, error) {
 	defer func() { _ = f.Close() }()
 
 	var entries []Entry
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for sc.Scan() {
-		line := sc.Bytes()
-		if len(line) == 0 {
-			continue
-		}
+	if err := eachLine(f, func(line []byte) error {
 		var e Entry
 		if err := json.Unmarshal(line, &e); err != nil {
-			return nil, fmt.Errorf("audit: corrupt log line: %w", err)
+			return fmt.Errorf("audit: corrupt log line: %w", err)
 		}
+		e.keyIssue = entryKeyIssue(line)
 		entries = append(entries, e)
-	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("audit: reading log: %w", err)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return entries, nil
 }

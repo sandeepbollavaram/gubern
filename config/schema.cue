@@ -15,6 +15,8 @@ package vortex
 	tls:           #TLS
 	routes: [...#Route]
 	security:      #Security
+	// nodes turns execution nodes on (off by default).
+	nodes: #Nodes
 	secrets:       #Secrets
 	observability: #Observability
 	// agents configures coordinator / local-tool behaviour (workspace trust).
@@ -118,14 +120,41 @@ package vortex
 	block_clouds: bool | *false
 	// ip_allowlist, when non-null, restricts access to the listed CIDRs/IPs.
 	ip_allowlist: [...string] | *null
+	// presence is at-PC confirmation: privileged operations at this computer
+	// (audit-key rotation, later break-glass) need a WebAuthn confirmation
+	// with user verification (Windows Hello), bound to that one operation, on
+	// a loopback-only listener. Off by default until a real Windows Hello
+	// ceremony has been verified on the machine; while off, the API-key
+	// step-up applies.
+	presence: #Presence
+}
+
+// #Nodes configures execution nodes (internal/nodes): other machines that
+// run commands a person approved. Off by default.
+#Nodes: {
+	enabled: bool | *false
+}
+
+// #Presence configures at-PC confirmation (internal/presence).
+#Presence: {
+	enabled: bool | *false
+	// listen must be 127.0.0.1:<port>; the page's origin is
+	// http://localhost:<port> and the WebAuthn RP ID "localhost".
+	listen: =~#"^127\.0\.0\.1:[0-9]{1,5}$"# | *"127.0.0.1:9091"
+	// allow_backup_eligible admits credentials that sync to other devices
+	// (passkeys). Off: device-bound credentials only.
+	allow_backup_eligible: bool | *false
 }
 
 // #Secrets declares secret *names* only. Values live in the encrypted store
-// and are injected at runtime (Rule #2).
+// (Rule #2); startup checks which declared names are set.
 #Secrets: {
 	store: "local" | "vault" | "aws-ssm" | "gcp-sm" | *"local"
 	keys: [...string] | *[]
-	inject_env: bool | *true
+	// Deprecated and ignored: Gubern never injected secrets into any
+	// process. Still accepted so existing configs keep loading; startup and
+	// `gubern check` warn when it is set.
+	inject_env?: bool
 }
 
 // #Observability configures metrics, tracing, and logging.
@@ -158,6 +187,50 @@ package vortex
 #Agents: {
 	local_tools: #LocalTools
 	policy:      #AgentPolicy
+	// lsp configures the language servers behind the read-only code tools.
+	lsp: #LSP
+	// legacy_dispatch: true brings back the keyword dispatcher (research,
+	// DevOps, pipeline, build, file words, the AI classifier) as a temporary
+	// compatibility setting (R3 G-5). The default, false, runs chat messages
+	// as agent-loop runs: one engine, with events, approvals and
+	// checkpoints. /agent, /team and the local slash commands (/ls, /run,
+	// ...) behave the same either way.
+	legacy_dispatch: bool | *false
+	// memory_compiler chooses how each agent-loop turn's prompt is built.
+	// "new" (the default) uses the context compiler: the rules, the goal
+	// and the run ledger's digest always; recent turns while they fit the
+	// model's context window; older turns left out first, with a note.
+	// "legacy" sends every message every turn, as before (the rollback).
+	memory_compiler: "new" | "legacy" | *"new"
+	// default_mode is the mode a new chat starts in (decision D17: Assist,
+	// autonomy level L1, is the initial default): "ask" answers only,
+	// "assist" reads and prepares, "operate" may change things behind
+	// approvals. A chat can switch at any time.
+	default_mode: *"assist" | "operate" | "ask"
+	// channel_mode is the mode a message from a communication channel
+	// (Telegram, Discord, Slack, WhatsApp) runs in (decision D17: Assist by
+	// default); channel_modes overrides it per channel.
+	channel_mode: *"assist" | "operate" | "ask"
+	channel_modes?: {
+		telegram?: "assist" | "operate" | "ask"
+		discord?:  "assist" | "operate" | "ask"
+		slack?:    "assist" | "operate" | "ask"
+		whatsapp?: "assist" | "operate" | "ask"
+	}
+	// default_autonomy_level and channel_autonomy_level are the canonical
+	// form (owner decision Q-4); the modes above are their aliases. When set
+	// they win: "L1" (Assisted, the mode assist) or "L2" (Approval, the mode
+	// operate). L0, L3 and L4 aren't available until the server enforces
+	// them, so they aren't accepted here.
+	default_autonomy_level?: "L1" | "L2"
+	channel_autonomy_level?: "L1" | "L2"
+}
+
+// #LSP: the Go language server runs by default, held so that it can't run
+// the project's code. The others can (build scripts, plugins), and the code
+// tools ask nobody, so each starts only when named here.
+#LSP: {
+	project_code: [..."rust" | "typescript" | "python"] | *[]
 }
 
 // #AgentPolicy is the per-tool policy for the local agent tools: tools that
@@ -191,9 +264,10 @@ package vortex
 // Object: the whole process tree is killed together and processes and memory
 // are capped, but the file system and network are not fenced (containment,
 // not isolation). "auto" uses the adapter when it is available; "required"
-// refuses to start without it.
+// refuses to start without it. "isolated" also requires filesystem isolation
+// (bubblewrap on Linux or windows: "appcontainer" on Windows).
 #Sandbox: {
-	mode:          *"auto" | "required" | "off"
+	mode:          *"auto" | "required" | "isolated" | "off"
 	network:       *"on" | "off"
 	// windows picks the Windows adapter: "job" contains commands (tree kill,
 	// caps); "appcontainer" also fences files and network (M.8).

@@ -95,13 +95,15 @@ type openaiChatRequest struct {
 
 // handleOpenAIModels serves GET /v1/models: one entry per servable model.
 func (s *Server) handleOpenAIModels(w http.ResponseWriter, _ *http.Request) {
-	if s.openaiModels == nil {
-		openaiError(w, http.StatusServiceUnavailable, "server_error", "AI gateway not configured")
-		return
+	// With no AI gateway there are no servable models: an empty list, as
+	// OpenAI-style clients expect (M-8). Generating still answers 503.
+	var ids []string
+	if s.openaiModels != nil {
+		ids = s.openaiModels()
 	}
 	created := s.startTime.Unix()
 	data := []map[string]any{}
-	for _, id := range s.openaiModels() {
+	for _, id := range ids {
 		data = append(data, map[string]any{
 			"id": id, "object": "model", "created": created, "owned_by": "vortex",
 		})

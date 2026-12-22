@@ -4,6 +4,7 @@ package integration
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"testing"
@@ -99,7 +100,10 @@ func TestStudio_DBConnectionsList(t *testing.T) {
 
 	bin := getNetBinary(t)
 	// A config with an mTLS TCP route so DB studio has a connection to list.
-	routes := `{name: "pg", protocol: "tcp", listen: 15432, backends: [{host: "127.0.0.1", port: 5432}], mtls: true}`
+	// The listen port is a free one: a fixed port (it was 15432) collides
+	// with whatever else the machine runs (here, a Docker published port).
+	routes := fmt.Sprintf(`{name: "pg", protocol: "tcp", listen: %d, backends: [{host: "127.0.0.1", port: 5432}], mtls: true}`,
+		testutil.FreePort(t))
 	cfg := testutil.WriteTestConfig(t, netConfig(routes))
 	p := testutil.StartVortex(t, bin, cfg)
 	defer p.Stop(t)

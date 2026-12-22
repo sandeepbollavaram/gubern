@@ -35,7 +35,21 @@ func openAuditLog() (*audit.Log, error) {
 	if err != nil {
 		return nil, err
 	}
-	return audit.NewLog(auditLogPath(), auditKey)
+	al, err := audit.NewLog(auditLogPath(), auditKey)
+	if err != nil {
+		return nil, err
+	}
+	// Rotated audit keys (if any): without them a rotated log can't be
+	// verified or extended. Nothing is written when there are none.
+	if _, err := audit.OpenKeys(al, auditKeyFilePath()); err != nil {
+		return nil, err
+	}
+	return al, nil
+}
+
+// auditKeyFilePath is the rotated audit keys' file, beside the audit log.
+func auditKeyFilePath() string {
+	return filepath.Join(filepath.Dir(auditLogPath()), "audit-keys.json")
 }
 
 // auditCLI records a CLI-initiated audit event (actor "cli"), never logging

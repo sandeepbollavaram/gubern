@@ -19,6 +19,13 @@ type SecurityHeadersConfig struct {
 	// Version, when non-empty, is advertised as X-Vortex-Version. Off by
 	// default: version disclosure aids attackers fingerprinting deployments.
 	Version string
+	// HSTS, when non-empty, replaces the default Strict-Transport-Security
+	// value (the edge proxy keeps includeSubDomains; preload).
+	HSTS string
+	// HSTSSkipLocal sends no HSTS when the request's Host is localhost or an
+	// IP literal: a browser that pinned https for localhost would lock the
+	// owner out of the plain-HTTP at-PC dashboard (pentest PT-3).
+	HSTSSkipLocal bool
 }
 
 // SecurityHeadersMiddleware returns a middleware that hardens every HTTP
@@ -40,6 +47,7 @@ func NewSecurityHeaders(cfg SecurityHeadersConfig) func(http.Handler) http.Handl
 				ResponseWriter: w,
 				cfg:            cfg,
 				tls:            r.TLS != nil,
+				host:           r.Host,
 			}, r)
 		})
 	}
@@ -53,8 +61,14 @@ type securityHeaderWriter struct {
 	http.ResponseWriter
 	cfg     SecurityHeadersConfig
 	tls     bool
+	host    string
 	applied bool
 }
+
+// Unwrap lets http.ResponseController reach the connection, so a handler can
+// lift the server's write deadline for a long response. Flush and Hijack are
+// this writer's own, so the headers are still applied first.
+func (w *securityHeaderWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // apply mutates the pending header map. Must be called before the first
 // WriteHeader/Write.
@@ -76,12 +90,31 @@ func (w *securityHeaderWriter) apply() {
 	setIfAbsent(h, "Permissions-Policy", permissionsValue)
 	setIfAbsent(h, "Content-Security-Policy", cspValue)
 	// HSTS is only meaningful (and only spec-permitted) over TLS.
-	if w.tls {
-		setIfAbsent(h, "Strict-Transport-Security", hstsValue)
+	if w.tls && !(w.cfg.HSTSSkipLocal && localHost(w.host)) {
+		v := hstsValue
+		if w.cfg.HSTS != "" {
+			v = w.cfg.HSTS
+		}
+		setIfAbsent(h, "Strict-Transport-Security", v)
 	}
 	if w.cfg.Version != "" {
 		setIfAbsent(h, "X-Vortex-Version", w.cfg.Version)
 	}
+}
+
+// localHost reports a Host header naming localhost or an IP literal.
+func localHost(hostport string) bool {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	if host == "localhost" || len(host) > len(".localhost") && host[len(host)-len(".localhost"):] == ".localhost" {
+		return true
+	}
+	if len(host) > 1 && host[0] == '[' && host[len(host)-1] == ']' {
+		host = host[1 : len(host)-1]
+	}
+	return net.ParseIP(host) != nil
 }
 
 func setIfAbsent(h http.Header, key, value string) {

@@ -7,6 +7,7 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"log/slog"
@@ -21,18 +22,23 @@ import (
 
 	"github.com/sandeepbollavaram/vortex/internal/audit"
 	"github.com/sandeepbollavaram/vortex/internal/auth"
+	"github.com/sandeepbollavaram/vortex/internal/autonomy"
 	"github.com/sandeepbollavaram/vortex/internal/config"
 	"github.com/sandeepbollavaram/vortex/internal/dashboard"
 	"github.com/sandeepbollavaram/vortex/internal/eventlog"
 	"github.com/sandeepbollavaram/vortex/internal/identity"
+	"github.com/sandeepbollavaram/vortex/internal/presence"
 	proxyhttp "github.com/sandeepbollavaram/vortex/internal/proxy/http"
 	"github.com/sandeepbollavaram/vortex/internal/sandbox"
 	"github.com/sandeepbollavaram/vortex/internal/security"
 	"github.com/sandeepbollavaram/vortex/pkg/logger"
 )
 
-// DefaultAddr is the management server's default listen address.
-const DefaultAddr = ":9090"
+// DefaultAddr is the management server's default listen address: plain HTTP
+// on loopback only. Other machines (a phone, a remote dashboard) reach the
+// API over the TLS listener (GUBERN_API_TLS_LISTEN), never in the clear.
+// GUBERN_API_LISTEN still overrides it (e.g. ":9090" for the old behaviour).
+const DefaultAddr = "127.0.0.1:9090"
 
 // correlationHeader is the request/response header carrying the correlation ID
 // that ties together all log lines emitted while handling one request.
@@ -46,8 +52,12 @@ type Server struct {
 	// runHooks record logged runs in the cluster's run registry (P.3).
 	runHooks RunHooks
 
-	srv       *http.Server
-	ln        net.Listener // set by Listen; Start serves on it
+	srv *http.Server
+	ln  net.Listener // set by Listen; Start serves on it
+	// The TLS listener for other devices (ListenTLS); nil when off.
+	tlsSrv    *http.Server
+	tlsLns    []net.Listener
+	mgmtTLS   *ManagementTLS
 	holder    *config.Holder
 	log       *slog.Logger
 	version   string
@@ -78,13 +88,46 @@ type Server struct {
 	// pairLimiter rate-limits pairing redemption per address; deviceSeen
 	// throttles last-seen writes (milestone F).
 	pairLimiter *security.HTTPRateLimiter
-	stepUp      stepUpStore
-	deviceSeen  sync.Map
+	// nodeHub runs execution nodes (E10); nil while they are off.
+	nodeHub         NodeHub
+	nodeEnrollLimit *security.HTTPRateLimiter
+	stepUp          stepUpStore
+	deviceSeen      sync.Map
+	// configMaintainer changes the active configuration through the
+	// maintenance path (decision D18). Optional.
+	configMaintainer ConfigMaintainer
 	// approvalStore reads the persistent approval service (milestone B).
 	approvalStore ApprovalStore
+	// autonomy keeps autonomy levels and L3/L4 grants (Q-4); nil: levels
+	// follow the in-memory chat modes only.
+	autonomy *autonomy.Store
+	// auditKeys rotates the audit signing key (maintenance path).
+	auditKeys AuditKeyMaintainer
+	// sessionStepUps records dashboard sessions freshly re-authenticated.
+	sessionStepUps sessionStepUps
+	// presence is at-PC user verification (WebAuthn); nil keeps the API-key
+	// step-up (presence.go).
+	presence *presence.Service
+	// presenceBroken is set when presence was turned on but couldn't start:
+	// at-PC operations are then refused, never downgraded to the key step-up.
+	presenceBroken string
+	// browser is the persistent browser runtime's session view (browser.go).
+	browser BrowserSessions
+	// autoApprove is the owner's auto-approve switch (D-AUTO1); nil: off.
+	autoApprove AutoApprove
+	// pcFiles is this computer's files for devices (D-FILES1); nil: none.
+	pcFiles PCFiles
+	// gitPusher opens push approvals for the Git panel; nil: no push.
+	gitPusher GitPusher
+	// modes is each chat's mode (R3).
+	modes chatModes
 	// identity maps credentials to principals and holds grants and
 	// resource ownership (milestone A). Wired via SetIdentity.
 	identity *identity.Store
+
+	// File automations' watcher state (E6 stage 2; autonomy_files.go).
+	fileWatchOnce sync.Once
+	fileWatchSt   *fileWatchState
 	// registeredRoutes lists the protected patterns registered through
 	// route, for the registry completeness test.
 	registeredRoutes []string
@@ -134,6 +177,12 @@ type Server struct {
 	// webhooks maps /webhook/<platform> paths to rate-limited, signature-self-
 	// verifying handlers (Telegram/WhatsApp/Slack). Set via SetWebhooks.
 	webhooks map[string]http.Handler
+	// lsp serves language-server diagnostics for the Studio editor.
+	lsp LSPDiagnoser
+	// models is the model registry and policy.
+	models ModelRegistry
+	// localModels manages the local model server's models.
+	localModels LocalModels
 	// studioHandler serves the Gubern Studio tree under /studio/ (auth-gated).
 	studioHandler http.Handler
 
@@ -241,6 +290,9 @@ type StatusInfo struct {
 	RouteNames      []string `json:"route_names,omitempty"`
 	// LastReload is nil until the first reload.
 	LastReload *ReloadStatus `json:"last_reload,omitempty"`
+	// Machine names this server and its TLS fingerprint, so clients can show
+	// which machine they are talking to.
+	Machine MachineInfo `json:"machine"`
 }
 
 // SecretStatus is one declared secret's set/unset state (never its value).
@@ -432,6 +484,32 @@ func (s *Server) SetMetricsHandler(h http.Handler) { s.metricsHandler = h }
 // events. A nil log disables audit recording.
 func (s *Server) SetAuditLog(l *audit.Log) { s.auditLog = l }
 
+// requireAudit durably records that a consequential operator action is about
+// to run, before it runs (decision D19, risk-based audit failure). When the
+// record can't be written it answers 503 audit-unavailable and returns false,
+// and the action must not run. With no audit log wired (tests, embedded
+// uses) there is nothing to fail and it allows.
+func (s *Server) requireAudit(w http.ResponseWriter, r *http.Request, action, resource string, detail map[string]any) bool {
+	if s.auditLog == nil {
+		return true
+	}
+	if detail == nil {
+		detail = map[string]any{}
+	}
+	if dev := deviceFrom(r.Context()); dev != "" {
+		detail["device"] = dev
+	}
+	if err := s.auditLog.Append(r.Context(), principalID(r), action, resource, detail); err != nil {
+		s.log.Error("operator action refused: its audit record could not be written", "action", action, "err", err)
+		s.writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error":  "the audit log can't be written, so this action can't be recorded and was not run",
+			"reason": "audit-unavailable",
+		})
+		return false
+	}
+	return true
+}
+
 // audit records an event if an audit log is wired; it is a no-op otherwise.
 func (s *Server) audit(actor, action, resource string, detail map[string]any) {
 	if s.auditLog == nil {
@@ -538,6 +616,9 @@ func New(addr string, holder *config.Holder, version string, log *slog.Logger) *
 	mux := http.NewServeMux()
 	// Public endpoints — liveness/readiness must never require auth.
 	mux.HandleFunc("GET /health", s.handleHealth)
+	// A webhook automation's trigger (E6): authenticated by the grant's own
+	// token, not an API key (see handleAutonomyHook).
+	mux.HandleFunc("POST /api/autonomy/hooks/{grant}", s.handleAutonomyHook)
 	mux.HandleFunc("GET /ready", s.handleReady)
 	// The management dashboard SPA is served (unauthenticated; it is the login
 	// surface) under /dashboard/.
@@ -615,12 +696,18 @@ func New(addr string, holder *config.Holder, version string, log *slog.Logger) *
 	s.route(mux, "POST /api/skills/{name}/enable", http.HandlerFunc(s.handleSkillEnable))
 	s.route(mux, "POST /api/skills/{name}/disable", http.HandlerFunc(s.handleSkillDisable))
 	s.route(mux, "DELETE /api/devices/{id}", http.HandlerFunc(s.handleDeviceRevoke))
+	s.route(mux, "GET /api/nodes", http.HandlerFunc(s.handleNodesList))
+	s.route(mux, "POST /api/nodes/codes", http.HandlerFunc(s.handleNodeCode))
+	s.route(mux, "DELETE /api/nodes/{id}", http.HandlerFunc(s.handleNodeRevoke))
+	s.route(mux, "POST /api/node/poll", http.HandlerFunc(s.handleNodePoll))
+	s.route(mux, "POST /api/node/result", http.HandlerFunc(s.handleNodeResult))
 	s.route(mux, "POST /api/devices/{id}/rotate", http.HandlerFunc(s.handleDeviceRotate))
 	s.route(mux, "GET /api/links", http.HandlerFunc(s.handleLinksList))
 	s.route(mux, "DELETE /api/links/{provider}/{subject}", http.HandlerFunc(s.handleLinkRevoke))
 	// Redeeming a pairing code is the one unauthenticated write: the code is
 	// the credential. It is rate limited per address.
 	mux.HandleFunc("POST /api/pairing/redeem", s.handlePairingRedeem)
+	mux.HandleFunc("POST /api/nodes/enroll", s.handleNodeEnroll)
 	// Writes forwarded by cluster followers authenticate with an HMAC keyed
 	// by the cluster secret, not an API key (cluster.ApplyHandler checks it).
 	// On a single node the route doesn't exist (404).
@@ -628,6 +715,25 @@ func New(addr string, holder *config.Holder, version string, log *slog.Logger) *
 	s.route(mux, "GET /api/runs", http.HandlerFunc(s.handleRunsList))
 	s.route(mux, "GET /api/runs/{id}", http.HandlerFunc(s.handleRunGet))
 	s.route(mux, "GET /api/runs/{id}/events", http.HandlerFunc(s.handleRunEvents))
+	s.route(mux, "GET /api/runs/{id}/children", http.HandlerFunc(s.handleRunChildren))
+	s.route(mux, "GET /api/runs/{id}/tree", http.HandlerFunc(s.handleRunTree))
+	s.route(mux, "POST /api/session/step-up", http.HandlerFunc(s.handleSessionStepUp))
+	s.route(mux, "GET /api/maintenance/audit-key", http.HandlerFunc(s.handleAuditKeyGet))
+	s.route(mux, "POST /api/maintenance/audit-key", http.HandlerFunc(s.handleAuditKeyRotate))
+	s.route(mux, "GET /api/presence", http.HandlerFunc(s.handlePresenceGet))
+	s.route(mux, "GET /api/browser/sessions", http.HandlerFunc(s.handleBrowserSessions))
+	s.route(mux, "GET /api/browser/sessions/{id}", http.HandlerFunc(s.handleBrowserSession))
+	s.route(mux, "GET /api/browser/sessions/{id}/view", http.HandlerFunc(s.handleBrowserView))
+	s.route(mux, "POST /api/browser/sessions/{id}/close", http.HandlerFunc(s.handleBrowserClose))
+	s.route(mux, "POST /api/presence/enroll", http.HandlerFunc(s.handlePresenceEnroll))
+	s.route(mux, "GET /api/presence/requests/{id}", http.HandlerFunc(s.handlePresenceStatus))
+	s.route(mux, "POST /api/presence/credentials/{id}/revoke", http.HandlerFunc(s.handlePresenceRevoke))
+	s.route(mux, "GET /api/autonomy", http.HandlerFunc(s.handleAutonomyGet))
+	s.route(mux, "PUT /api/autonomy", http.HandlerFunc(s.handleAutonomySet))
+	s.route(mux, "GET /api/autonomy/grants", http.HandlerFunc(s.handleGrantsList))
+	s.route(mux, "POST /api/autonomy/grants", http.HandlerFunc(s.handleGrantCreate))
+	s.route(mux, "DELETE /api/autonomy/grants/{id}", http.HandlerFunc(s.handleGrantRevoke))
+	s.route(mux, "POST /api/autonomy/grants/{id}/renew", http.HandlerFunc(s.handleGrantRenew))
 	s.route(mux, "POST /api/runs/{id}/resume", http.HandlerFunc(s.handleRunResume))
 	s.route(mux, "GET /api/runs/{id}/changes", http.HandlerFunc(s.handleRunChanges))
 	s.route(mux, "GET /api/runs/{id}/changes/{step}", http.HandlerFunc(s.handleRunChangeDiff))
@@ -637,6 +743,41 @@ func New(addr string, holder *config.Holder, version string, log *slog.Logger) *
 	s.route(mux, "GET /api/approvals", http.HandlerFunc(s.handleApprovalsList))
 	s.route(mux, "GET /api/approvals/{id}", http.HandlerFunc(s.handleApprovalGet))
 	s.route(mux, "POST /api/approvals/{id}/decision", http.HandlerFunc(s.handleApprovalDecision))
+	s.route(mux, "GET /api/approvals/auto", http.HandlerFunc(s.handleAutoApproveGet))
+	s.route(mux, "GET /api/maintenance/config", http.HandlerFunc(s.handleMaintenanceConfigGet))
+	s.route(mux, "POST /api/maintenance/config", http.HandlerFunc(s.handleMaintenanceConfigPropose))
+	s.route(mux, "GET /api/emergency-stop", http.HandlerFunc(s.handleEmergencyGet))
+	s.route(mux, "POST /api/emergency-stop", http.HandlerFunc(s.handleEmergencyStop))
+	s.route(mux, "POST /api/emergency-stop/release", http.HandlerFunc(s.handleEmergencyRelease))
+	s.route(mux, "PUT /api/approvals/auto", http.HandlerFunc(s.handleAutoApproveSet))
+	s.route(mux, "GET /api/files/access", http.HandlerFunc(s.handleFilesAccessGet))
+	s.route(mux, "PUT /api/files/access", http.HandlerFunc(s.handleFilesAccessSet))
+	s.route(mux, "GET /api/files/roots", http.HandlerFunc(s.handleFilesRoots))
+	s.route(mux, "GET /api/files/list", http.HandlerFunc(s.handleFilesList))
+	s.route(mux, "GET /api/files/content", http.HandlerFunc(s.handleFilesRead))
+	s.route(mux, "PUT /api/files/content", http.HandlerFunc(s.handleFilesWrite))
+	s.route(mux, "DELETE /api/files/content", http.HandlerFunc(s.handleFilesDelete))
+	s.route(mux, "POST /api/files/mkdir", http.HandlerFunc(s.handleFilesMkdir))
+	s.route(mux, "POST /api/files/rename", http.HandlerFunc(s.handleFilesRename))
+	s.route(mux, "GET /api/files/search", http.HandlerFunc(s.handleFilesSearch))
+	s.route(mux, "POST /api/files/workspace", http.HandlerFunc(s.handleFilesWorkspace))
+	s.route(mux, "GET /api/workspaces/{name}/git", http.HandlerFunc(s.handleGitStatus))
+	s.route(mux, "GET /api/workspaces/{name}/git/diff", http.HandlerFunc(s.handleGitDiff))
+	s.route(mux, "POST /api/workspaces/{name}/git/commit", http.HandlerFunc(s.handleGitCommit))
+	s.route(mux, "POST /api/workspaces/{name}/git/push", http.HandlerFunc(s.handleGitPush))
+	s.route(mux, "GET /api/workspaces/{name}/diagnostics", http.HandlerFunc(s.handleWorkspaceDiagnostics))
+	s.route(mux, "GET /api/workspaces/{name}/symbol", http.HandlerFunc(s.handleWorkspaceSymbol))
+	// The model registry and policy (E5a stage 1).
+	s.route(mux, "GET /api/models", http.HandlerFunc(s.handleModels))
+	s.route(mux, "POST /api/models/probe", http.HandlerFunc(s.handleModelsProbe))
+	s.route(mux, "POST /api/models/evaluate", http.HandlerFunc(s.handleModelsEvaluate))
+	s.route(mux, "PUT /api/models/roles", http.HandlerFunc(s.handleModelsRoles))
+	s.route(mux, "PUT /api/models/offline", http.HandlerFunc(s.handleModelsOffline))
+	s.route(mux, "GET /api/models/local", http.HandlerFunc(s.handleLocalModels))
+	s.route(mux, "POST /api/models/local/pull", s.handleLocalModelRequest(false))
+	s.route(mux, "POST /api/models/local/remove", s.handleLocalModelRequest(true))
+	s.route(mux, "GET /api/models/hardware", http.HandlerFunc(s.handleHardware))
+	s.route(mux, "GET /api/search", http.HandlerFunc(s.handleSearch))
 	s.route(mux, "GET /api/agents/history", http.HandlerFunc(s.handleAgentHistory))
 	s.route(mux, "GET /api/agents/history/{id}", http.HandlerFunc(s.handleAgentSessionHistory))
 
@@ -687,9 +828,13 @@ func New(addr string, holder *config.Holder, version string, log *slog.Logger) *
 	// correlation IDs, per-IP burst auto-banning, then the global request
 	// budget. Per-key limits are applied per-route after auth (see keyLimit).
 	handler := s.globalLimiter.Middleware()(mux)
-	handler = s.burst.Middleware()(handler)
+	handler = burstExceptStaticDashboard(s.burst.Middleware(), handler, mux)
 	handler = s.correlationMiddleware(handler)
-	handler = proxyhttp.NewSecurityHeaders(proxyhttp.SecurityHeadersConfig{Version: version})(handler)
+	handler = noStoreAPI(handler)
+	// HSTS without includeSubDomains or preload, and none for localhost or
+	// an IP (pentest PT-3): the management API isn't a public site.
+	handler = proxyhttp.NewSecurityHeaders(proxyhttp.SecurityHeadersConfig{Version: version, HSTS: "max-age=31536000", HSTSSkipLocal: true})(handler)
+	handler = drainSmallBody(handler)
 	s.srv = &http.Server{
 		Addr:    addr,
 		Handler: handler,
@@ -771,10 +916,22 @@ func (s *Server) handleNotify(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "title/body required", http.StatusBadRequest)
 		return
 	}
+	// Decision D19: the message leaves the machine, so it is sent only once
+	// its audit record is durably written (ninth E3 review, R9-7). The record
+	// names the message by length and hash, never its text.
+	sum := sha256.Sum256([]byte(req.Title + "\n" + req.Body))
+	detail := map[string]any{"title_len": len(req.Title), "body_len": len(req.Body), "sha256": hex.EncodeToString(sum[:])}
+	if !s.requireAudit(w, r, "notify.send.intent", "notify", detail) {
+		return
+	}
 	if err := s.notifier(req.Title, req.Body); err != nil {
+		// The error isn't recorded: a channel's transport error can carry
+		// its URL, and a bot token with it.
+		s.audit(principalID(r), "notify.send_failed", "notify", map[string]any{"sha256": detail["sha256"]})
 		http.Error(w, "send failed: "+err.Error(), http.StatusBadGateway)
 		return
 	}
+	s.audit(principalID(r), "notify.sent", "notify", map[string]any{"sha256": detail["sha256"]})
 	s.writeJSON(w, http.StatusOK, map[string]string{"status": "sent"})
 }
 
@@ -936,7 +1093,7 @@ func (s *Server) handleReady(w http.ResponseWriter, _ *http.Request) {
 // running with no management API: no /health, no auth'd API, and on Windows
 // no way for `gubern stop` (which goes through /internal/shutdown) to reach it.
 func (s *Server) Listen() error {
-	ln, err := net.Listen("tcp", s.srv.Addr)
+	ln, err := listenExclusive(s.srv.Addr)
 	if err != nil {
 		return err
 	}
@@ -960,6 +1117,16 @@ func (s *Server) Start() {
 			s.log.Error("management API stopped unexpectedly", "err", err)
 		}
 	}()
+	if s.tlsSrv != nil {
+		for _, ln := range s.tlsLns {
+			go func(ln net.Listener) {
+				s.log.Info("management API listening (TLS)", "addr", ln.Addr().String(), "fingerprint", s.mgmtTLS.Fingerprint)
+				if err := s.tlsSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+					s.log.Error("management TLS listener stopped unexpectedly", "addr", ln.Addr().String(), "err", err)
+				}
+			}(ln)
+		}
+	}
 }
 
 // StartCleanup runs the background sweeps that bound the rate-limiter maps
@@ -974,5 +1141,11 @@ func (s *Server) StartCleanup(ctx context.Context) {
 
 // Shutdown gracefully stops the server, respecting ctx's deadline.
 func (s *Server) Shutdown(ctx context.Context) error {
+	if s.tlsSrv != nil {
+		if err := s.tlsSrv.Shutdown(ctx); err != nil {
+			_ = s.srv.Shutdown(ctx)
+			return err
+		}
+	}
 	return s.srv.Shutdown(ctx)
 }

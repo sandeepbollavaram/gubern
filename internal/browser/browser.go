@@ -2,6 +2,7 @@ package browser
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -16,6 +17,8 @@ import (
 	neturl "net/url"
 
 	"github.com/chromedp/cdproto/browser"
+	"github.com/chromedp/cdproto/fetch"
+	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
 )
@@ -74,6 +77,8 @@ type Browser struct {
 	Exec string // Chrome or Edge
 	// allowLoopback is for tests serving pages from httptest.
 	allowLoopback bool
+	// upstreamRoots, tests only: roots for verifying servers (nil: system).
+	upstreamRoots *x509.CertPool
 }
 
 // Visit opens url in a fresh browser and returns its text and a screenshot.
@@ -88,20 +93,27 @@ func (b *Browser) Visit(ctx context.Context, url string) (Page, error) {
 	if u, err := neturl.Parse(url); err == nil {
 		px.target = strings.ToLower(u.Hostname())
 	}
+	px.roots = b.upstreamRoots // TLS inspection (mitm.go); a visit never writes
 	defer px.close()
 	profile, err := os.MkdirTemp("", "gubern-browser-")
 	if err != nil {
 		return Page{}, err
 	}
-	defer os.RemoveAll(profile)
+	defer removeProfile(profile)
 
 	opts := append(chromedp.DefaultExecAllocatorOptions[:],
 		chromedp.ExecPath(b.Exec),
 		chromedp.UserDataDir(profile),
 		chromedp.ProxyServer("http://"+px.addr()),
+		chromedp.Flag("ignore-certificate-errors-spki-list", px.spki()), // this visit's inspection key only
 		// Everything through the proxy, loopback included.
 		chromedp.Flag("proxy-bypass-list", "<-loopback>"),
 		chromedp.Flag("disable-quic", true),
+		// WebRTC may use only proxied TCP (the proxy's allow-list and address
+		// filter apply). This Chrome honours webrtc-ip-handling-policy; the
+		// force- spelling alone let pages send UDP to any address (doc 38
+		// re-review, BR-M5). Both are kept for older builds.
+		chromedp.Flag("webrtc-ip-handling-policy", "disable_non_proxied_udp"),
 		chromedp.Flag("force-webrtc-ip-handling-policy", "disable_non_proxied_udp"),
 		chromedp.Flag("disable-extensions", true),
 		chromedp.Flag("disable-background-networking", true),
@@ -117,6 +129,7 @@ func (b *Browser) Visit(ctx context.Context, url string) (Page, error) {
 		chromedp.Flag("disable-default-apps", true),
 		chromedp.Flag("allow-browser-signin", "false"),
 		chromedp.Flag("disable-features", "Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,AutofillServerCommunication,CertificateTransparencyComponentUpdater,OptimizationGuideModelDownloading,InterestFeedContentSuggestions"),
+		chromedp.Flag("disable-blink-features", "BackgroundFetch,BackgroundSync,PeriodicBackgroundSync,NotificationTriggers"),
 		chromedp.WindowSize(1280, 800),
 	)
 	vctx, cancel := context.WithTimeout(ctx, visitTimeout)
@@ -126,9 +139,24 @@ func (b *Browser) Visit(ctx context.Context, url string) (Page, error) {
 	cctx, cancelC := chromedp.NewContext(actx)
 	defer cancelC()
 
+	// A visit is read-only: nothing it loads may write. Page-initiated
+	// cross-origin POST/PUT/PATCH/DELETE (fetch, XHR, sendBeacon, workers)
+	// and any non-GET document request are blocked (owner decision
+	// 2026-11-15, doc 38 §13.5).
+	if err := chromedp.ListenBrowser(cctx, func(ev any) {
+		if e, ok := ev.(*fetch.EventRequestPaused); ok {
+			go visitGate(cctx, px, e)
+		}
+	}); err != nil {
+		return Page{}, fmt.Errorf("browser: starting the browser: %w", err)
+	}
 	if err := chromedp.Do(cctx,
 		chromedp.Func(func(ctx context.Context, _ *chromedp.Target) error {
 			_, err := chromedp.Call(ctx, browser.SetDownloadBehavior, browser.SetDownloadBehaviorParams{Behavior: browser.SetDownloadBehaviorBehaviorDeny})
+			return err
+		}),
+		chromedp.Func(func(ctx context.Context, _ *chromedp.Target) error {
+			_, err := chromedp.CallBrowser(ctx, fetch.Enable, fetch.EnableParams{Patterns: []*fetch.RequestPattern{{URLPattern: "*"}}})
 			return err
 		}),
 		chromedp.Navigate(url),
@@ -171,10 +199,46 @@ func (b *Browser) Visit(ctx context.Context, url string) (Page, error) {
 	return pg, nil
 }
 
+// visitGate decides one request of a read-only visit: writes are blocked
+// (a non-GET document, or an unsafe method to another origin than the
+// sender's, or from an unknown one); everything else continues (the proxy
+// still filters destinations).
+func visitGate(ctx context.Context, px *proxy, e *fetch.EventRequestPaused) {
+	method := strings.ToUpper(e.Request.Method)
+	block := serviceWorkerScript(e.Request.Headers) // no service workers in a visit either
+	if !block && !safeMethod(method) {
+		if e.ResourceType == network.ResourceTypeDocument {
+			block = true
+		} else {
+			from := requestOrigin(e.Request.Headers)
+			block = from == "" || from == "null" || from != OriginOf(e.Request.URL)
+		}
+	}
+	if block {
+		px.blocked.Add(1)
+		_, _ = chromedp.CallBrowser(ctx, fetch.FailRequest, fetch.FailRequestParams{RequestID: e.RequestID, ErrorReason: network.ErrorReasonBlockedByClient})
+		return
+	}
+	_, _ = chromedp.CallBrowser(ctx, fetch.ContinueRequest, fetch.ContinueRequestParams{RequestID: e.RequestID})
+}
+
 // DataURL is the screenshot as a data URL for events and the dashboard.
 func (p Page) DataURL() string {
 	if len(p.Screenshot) == 0 {
 		return ""
 	}
 	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(p.Screenshot)
+}
+
+// removeProfile deletes the throwaway profile. On Windows the browser's
+// helper processes (renderer, GPU, crash handler) can keep files open for a
+// moment after the browser is stopped, and a single RemoveAll then fails
+// silently and leaves browsing data on disk; so it retries for a few seconds.
+func removeProfile(dir string) {
+	for i := 0; i < 50; i++ {
+		if err := os.RemoveAll(dir); err == nil {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }

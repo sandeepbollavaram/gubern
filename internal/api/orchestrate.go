@@ -37,6 +37,9 @@ func (s *Server) handleOrchestrate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "goal is required", http.StatusBadRequest)
 		return
 	}
+	if !s.requireStartable(w, r, "", "An orchestration") {
+		return
+	}
 	summary, err := s.orchestrateRun(r.Context(), req.Goal)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)

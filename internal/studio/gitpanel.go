@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+
+	"github.com/sandeepbollavaram/vortex/internal/gitsafe"
 )
 
 // GitAuditLogger records destructive Git operations. Satisfied by *audit.Log.
@@ -54,9 +57,35 @@ func (g *GitPanel) git(ctx context.Context, args ...string) (string, error) {
 
 // gitRaw is like git but does not trim stdout — used for porcelain output where
 // the leading status columns (which can be spaces) are significant.
+//
+// Every call carries Gubern's git hardening and empties every
+// program-running key the repository's own config sets (internal/gitsafe;
+// sixth E3 review, R6-4): an agent can write the workspace's .git, and this
+// panel runs git unsandboxed when a person uses it. Hooks don't run.
 func (g *GitPanel) gitRaw(ctx context.Context, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	if len(args) > 0 && (args[0] == "diff" || args[0] == "show" || args[0] == "log") {
+		args = append(append([]string{args[0]}, gitsafe.DiffFlags...), args[1:]...)
+	}
+	if err := gitsafe.CheckGitFile(g.cfg.RepoPath); err != nil { // .git file to another repo (R9-4)
+		return "", err
+	}
+	local, _ := g.gitExec(ctx, gitsafe.LocalConfigArgs...)
+	if err := gitsafe.Refuse(local); err != nil { // core.worktree moved out (R8-3)
+		return "", err
+	}
+	return g.gitExecEnv(ctx, gitsafe.OverrideEnv(local), args...)
+}
+
+// gitExec runs one git command in the repo with gitsafe.Args.
+func (g *GitPanel) gitExec(ctx context.Context, args ...string) (string, error) {
+	return g.gitExecEnv(ctx, nil, args...)
+}
+
+// gitExecEnv runs one git command with gitsafe.Args and extra environment.
+func (g *GitPanel) gitExecEnv(ctx context.Context, extra []string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", append(gitsafe.Args(), args...)...)
 	cmd.Dir = g.cfg.RepoPath
+	cmd.Env = append(append(os.Environ(), gitsafe.Env()...), extra...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -183,6 +212,12 @@ func (g *GitPanel) handleCommit(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "commit message required"})
 		return
 	}
+	// A commit is consequential: its audit record is written first, and
+	// without it nothing is staged or committed (decision D19).
+	if err := g.audit(r.Context(), "studio.git.commit.intent", req.Message); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "commit refused: the audit log can't be written right now"})
+		return
+	}
 	addArgs := append([]string{"add", "--"}, req.Files...)
 	if len(req.Files) == 0 {
 		addArgs = []string{"add", "-A"}
@@ -195,7 +230,7 @@ func (g *GitPanel) handleCommit(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	g.audit(r.Context(), "studio.git.commit", req.Message)
+	_ = g.audit(r.Context(), "studio.git.commit", req.Message)
 	hash, _ := g.git(r.Context(), "rev-parse", "--short", "HEAD")
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "hash": hash})
 }
@@ -207,20 +242,26 @@ func (g *GitPanel) handlePush(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	// Outward and consequential: audited before it runs, or refused (D19).
+	if err := g.audit(r.Context(), "studio.git.push.intent", branch); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "push refused: the audit log can't be written right now"})
+		return
+	}
 	out, err := g.git(r.Context(), "push", "origin", branch)
 	if err != nil {
-		g.audit(r.Context(), "studio.git.push.failed", branch)
+		_ = g.audit(r.Context(), "studio.git.push.failed", branch)
 		writeJSON(w, http.StatusOK, map[string]any{"success": false, "output": err.Error()})
 		return
 	}
-	g.audit(r.Context(), "studio.git.push", branch)
+	_ = g.audit(r.Context(), "studio.git.push", branch)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "output": out})
 }
 
-// audit records a destructive git operation.
-func (g *GitPanel) audit(ctx context.Context, action, detail string) {
+// audit records a destructive git operation, naming the authorized person
+// (like the terminal); the error lets callers refuse before acting.
+func (g *GitPanel) audit(ctx context.Context, action, detail string) error {
 	if g.cfg.AuditLog == nil {
-		return
+		return nil
 	}
-	_ = g.cfg.AuditLog.Append(ctx, "studio", action, g.cfg.RepoPath, map[string]any{"detail": detail})
+	return g.cfg.AuditLog.Append(ctx, studioActor(ctx), action, g.cfg.RepoPath, map[string]any{"detail": detail})
 }

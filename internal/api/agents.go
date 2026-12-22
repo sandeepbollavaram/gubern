@@ -86,6 +86,18 @@ type agentSubmitRequest struct {
 	// request: turning the network on beyond the server's default waits for
 	// an approval, and the run says what it got.
 	Network string `json:"network,omitempty"`
+	// Mode is the chat's mode (R3): "ask" (answers only), "assist" (reads
+	// only) or "operate" (changes things, behind approvals). The server
+	// remembers it per chat; message text can't change it.
+	Mode string `json:"mode,omitempty"`
+	// AutonomyLevel is the canonical form (owner decision Q-4): "L1"
+	// (Assisted, the mode assist) or "L2" (Approval, the mode operate).
+	// L0, L3 and L4 are refused until the server enforces them. With both
+	// fields set they must agree.
+	AutonomyLevel string `json:"autonomy_level,omitempty"`
+	// GrantID names an L3/L4 authorization envelope; the message must be
+	// exactly its task, in its chat, from the person who created it.
+	GrantID string `json:"grant_id,omitempty"`
 }
 
 // maxCheckLen bounds a declared completion check.
@@ -122,6 +134,25 @@ func applyCheck(message, check string) (string, error) {
 type agentSubmitResponse struct {
 	Response  string `json:"response"`
 	SessionID string `json:"session_id"`
+	// Truncated: the reply hit the size cap and was cut (see cutReply).
+	Truncated bool `json:"truncated,omitempty"`
+}
+
+// cutReply ends a reply cut at the size cap on a whole line, and never
+// inside an approval card: from the last approval line on, the reply is
+// replaced by a pointer to where the card is shown whole (doc 38 §13.25
+// R18-5).
+func cutReply(s string) string {
+	if i := strings.LastIndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	} else {
+		s = ""
+	}
+	if i := strings.LastIndex(s, "[APPROVAL_REQUIRED"); i >= 0 && (i == 0 || s[i-1] == '\n') {
+		s = s[:i] + "🔐 An approval card was here, but the reply was too long to return whole. " +
+			"Open it on the dashboard or the Gubern app to read it and decide."
+	}
+	return s + "\n…(reply cut at the size limit)"
 }
 
 // sessionIDPattern allows only characters that are safe as a single path
@@ -205,6 +236,25 @@ func (s *Server) handleAgentSubmit(w http.ResponseWriter, r *http.Request) {
 	if !s.claim(w, r, authz.AgentsRun, resSession, req.SessionID) {
 		return
 	}
+	// The autonomy level (Q-4), decided by the server: requested values are
+	// checked and remembered; L3/L4 only under a matching grant.
+	auto, aerr := s.resolveAutonomy(r, req.SessionID, req.AutonomyLevel, req.Mode, req.GrantID, req.Message)
+	if aerr != nil {
+		var es errStatus
+		if errors.As(aerr, &es) {
+			http.Error(w, es.msg, es.code)
+			return
+		}
+		http.Error(w, aerr.Error(), http.StatusBadRequest)
+		return
+	}
+	if auto.Grant != nil {
+		// An authorized run goes to the agent loop with its envelope.
+		req.Message = "/agent " + strings.TrimSpace(req.Message)
+	}
+	r = r.WithContext(s.withAutonomy(r.Context(), auto))
+	w.Header().Set("X-Gubern-Mode", auto.Intent)
+	w.Header().Set("X-Gubern-Autonomy-Level", auto.Level)
 
 	// ?events=1 with Accept: text/event-stream asks for the structured event
 	// stream (dashboard, mobile app): text, tool steps and approvals on one
@@ -263,11 +313,13 @@ func (s *Server) handleAgentSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 		b.WriteString(chunk)
 	}
+	out := b.String()
 	if truncated {
 		s.log.Warn("agent response truncated at cap", "cap_bytes", maxAgentResponseBytes, "session", req.SessionID)
+		out = cutReply(out)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(agentSubmitResponse{Response: b.String(), SessionID: req.SessionID}); err != nil {
+	if err := json.NewEncoder(w).Encode(agentSubmitResponse{Response: out, SessionID: req.SessionID, Truncated: truncated}); err != nil {
 		s.log.Error("encoding agent submit response", "err", err)
 	}
 }

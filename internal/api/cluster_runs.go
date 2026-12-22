@@ -45,6 +45,11 @@ func (s *Server) runStarted(runID, session, principal, message string) {
 }
 
 func (s *Server) runFinished(runID, status string) {
+	// Browser sessions follow their run: cancelled or failed runs close
+	// them; a normal end leaves them for the conversation's next run.
+	if s.browser != nil {
+		s.browser.RunEnded(runID, status)
+	}
 	if h := s.hooks(); h.Finished != nil {
 		go h.Finished(context.Background(), runID, status)
 	}
@@ -63,6 +68,19 @@ func (s *Server) ResumeDetached(ctx context.Context, oldRunID, principal string,
 	if err := json.Unmarshal(checkpoint, &cp); err != nil || cp.Task == "" || cp.Session == "" {
 		return "", errors.New("api: the run's checkpoint is unreadable")
 	}
+	// A takeover runs work in the recorded person's name, so the same rules
+	// as any run they start apply: nothing new during the emergency stop,
+	// and only for a person who is still active and may run agents (E3
+	// round 4, R4-4). It runs at the chat's stored level, capped by the
+	// person's own (never the node's, never higher).
+	if st, ok := s.agentRuntime.(EmergencyStopper); ok && st.EmergencyState().Stopped {
+		return "", errors.New("api: an emergency stop is on; the run isn't resumed")
+	}
+	if !s.principalCanRun(principal) {
+		s.audit("system", "run.resume_refused", oldRunID, map[string]any{"session": cp.Session, "reason": "principal disabled or without agents:run"})
+		return "", errors.New("api: the run's person is disabled or can no longer run agents")
+	}
+	auto := s.capToPerson(principal, s.storedAutonomy(principal, cp.Session))
 	run, runCtx, _, err := s.events.StartRun(context.WithoutCancel(ctx), cp.Session, principal, "")
 	if err != nil {
 		return "", err
@@ -72,6 +90,7 @@ func (s *Server) ResumeDetached(ctx context.Context, oldRunID, principal string,
 	})
 	rctx = agentevents.WithRunID(rctx, run.ID)
 	rctx = agentevents.WithResume(rctx, oldRunID)
+	rctx = s.withAutonomy(rctx, auto)
 	if cp.Workspace != "" {
 		rctx = agentevents.WithWorkspace(rctx, cp.Workspace)
 	}

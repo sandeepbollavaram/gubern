@@ -26,20 +26,38 @@ func freePort(t *testing.T) string {
 	// made TestDualStack_StartsBoth flaky), so probe both and retry. Start
 	// from UDP: the OS only assigns UDP ports outside the reserved ranges,
 	// while consecutive TCP picks can all land inside one.
+	// Windows also reserves TCP ranges (Hyper-V/WSL take large blocks after
+	// a restart), so alternate: a UDP-assigned port tried for TCP, then a
+	// TCP-assigned port tried for UDP.
 	var lastErr error
 	for i := 0; i < 50; i++ {
-		uc, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if i%2 == 0 {
+			uc, err := net.ListenPacket("udp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr := uc.LocalAddr().String()
+			_ = uc.Close()
+			ln, err := net.Listen("tcp", addr)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			_ = ln.Close()
+			return addr
+		}
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
-		addr := uc.LocalAddr().String()
-		_ = uc.Close()
-		ln, err := net.Listen("tcp", addr)
+		addr := ln.Addr().String()
+		_ = ln.Close()
+		uc, err := net.ListenPacket("udp", addr)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		_ = ln.Close()
+		_ = uc.Close()
 		return addr
 	}
 	t.Fatalf("no port free for both TCP and UDP after 50 tries: %v", lastErr)

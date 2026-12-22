@@ -3,6 +3,7 @@ package agents
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -62,11 +63,31 @@ type LSPClient struct {
 	mu      sync.Mutex
 	nextID  int
 	pending map[int]chan json.RawMessage
-	// diagnostics collected from publishDiagnostics notifications, keyed by URI.
+	// diagnostics collected from publishDiagnostics notifications, keyed by
+	// URI; pubs counts the reports per URI, so a check waits for a report
+	// newer than its own change; docs is each open document's version.
 	diagMu sync.Mutex
 	diags  map[string][]Diagnostic
+	pubs   map[string]int
+	docs   map[string]int
 	closed bool
 }
+
+// ErrNoReportYet: the language server didn't report on the file within the
+// wait (a cold server may still be loading the workspace). It is not a
+// clean result.
+var ErrNoReportYet = errors.New("the language server hasn't reported on this file yet")
+
+// diagWait is how long a check waits for the server's report, and
+// diagSettle how long it then waits for a later one (servers may report in
+// waves: syntax first, types after).
+var (
+	diagWait   = 20 * time.Second
+	// callWait bounds one request. A server answering its first question on
+	// an empty cache is still loading the workspace (gopls: about 25 s).
+	callWait = 30 * time.Second
+	diagSettle = 400 * time.Millisecond
+)
 
 // NewLSPClient starts the language server for cfg and performs the LSP
 // initialize handshake. If the server binary is not on PATH it returns
@@ -79,6 +100,10 @@ func NewLSPClient(cfg LSPConfig) (*LSPClient, error) {
 	if len(cfg.ServerCmd) == 0 {
 		return nil, nil // unknown language, no server
 	}
+	// Here, so no caller can start one that runs project code unasked.
+	if !lspMayStart(cfg.Language) {
+		return nil, ErrLSPProjectCode
+	}
 	if _, err := exec.LookPath(cfg.ServerCmd[0]); err != nil {
 		return nil, nil // server not installed — graceful no-op
 	}
@@ -87,6 +112,7 @@ func NewLSPClient(cfg LSPConfig) (*LSPClient, error) {
 	if cfg.WorkDir != "" {
 		cmd.Dir = cfg.WorkDir
 	}
+	cmd.Env = lspEnv(cfg.Language) // never the server's secrets
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -106,6 +132,8 @@ func NewLSPClient(cfg LSPConfig) (*LSPClient, error) {
 		stdout:  bufio.NewReader(stdout),
 		pending: make(map[int]chan json.RawMessage),
 		diags:   make(map[string][]Diagnostic),
+		pubs:    make(map[string]int),
+		docs:    make(map[string]int),
 	}
 	go c.readLoop()
 
@@ -129,6 +157,9 @@ func (c *LSPClient) initialize() error {
 		"capabilities": map[string]any{
 			"textDocument": map[string]any{
 				"publishDiagnostics": map[string]any{},
+				"hover":              map[string]any{"contentFormat": []string{"plaintext", "markdown"}},
+				"definition":         map[string]any{},
+				"references":         map[string]any{},
 			},
 		},
 	})
@@ -138,8 +169,11 @@ func (c *LSPClient) initialize() error {
 	return c.notify("initialized", map[string]any{})
 }
 
-// Diagnostics opens file in the server and returns the diagnostics it reports.
-// It waits briefly for the server's asynchronous publishDiagnostics.
+// Diagnostics sends the file's current content to the server (opening it
+// the first time, a new version after that) and returns the diagnostics the
+// server reports for that content. It waits for a report newer than the
+// change; without one it returns ErrNoReportYet, never an empty "clean"
+// answer it didn't receive.
 func (c *LSPClient) Diagnostics(file string) ([]Diagnostic, error) {
 	abs, err := filepath.Abs(file)
 	if err != nil {
@@ -150,26 +184,56 @@ func (c *LSPClient) Diagnostics(file string) ([]Diagnostic, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := c.notify("textDocument/didOpen", map[string]any{
-		"textDocument": map[string]any{
-			"uri": uri, "languageId": c.cfg.Language, "version": 1, "text": content,
-		},
-	}); err != nil {
+	c.diagMu.Lock()
+	before := c.pubs[uri]
+	c.diagMu.Unlock()
+	if err := c.syncDoc(uri, content); err != nil {
 		return nil, err
 	}
 
-	// Diagnostics arrive asynchronously; poll for up to 2s.
-	deadline := time.Now().Add(2 * time.Second)
+	// Diagnostics arrive asynchronously: wait for a newer report, then a
+	// moment for a later wave, and answer with the latest.
+	deadline := time.Now().Add(diagWait)
+	var settleBy time.Time
 	for time.Now().Before(deadline) {
 		c.diagMu.Lock()
-		d, ok := c.diags[uri]
+		n, d := c.pubs[uri], c.diags[uri]
 		c.diagMu.Unlock()
-		if ok {
-			return d, nil
+		if n > before {
+			if settleBy.IsZero() {
+				settleBy = time.Now().Add(diagSettle)
+			}
+			if time.Now().After(settleBy) {
+				return d, nil
+			}
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	return nil, nil // no diagnostics within the window (clean file or slow server)
+	if !settleBy.IsZero() {
+		c.diagMu.Lock()
+		d := c.diags[uri]
+		c.diagMu.Unlock()
+		return d, nil
+	}
+	return nil, ErrNoReportYet
+}
+
+// syncDoc opens uri with content, or sends content as its next version
+// (full text) when it is already open.
+func (c *LSPClient) syncDoc(uri, content string) error {
+	c.diagMu.Lock()
+	v, open := c.docs[uri]
+	c.docs[uri] = v + 1
+	c.diagMu.Unlock()
+	if !open {
+		return c.notify("textDocument/didOpen", map[string]any{
+			"textDocument": map[string]any{"uri": uri, "languageId": c.cfg.Language, "version": 1, "text": content},
+		})
+	}
+	return c.notify("textDocument/didChange", map[string]any{
+		"textDocument":   map[string]any{"uri": uri, "version": v + 1},
+		"contentChanges": []map[string]any{{"text": content}},
+	})
 }
 
 // Hover returns documentation for the symbol at (line, col) (both 1-based).
@@ -242,11 +306,7 @@ func (c *LSPClient) openForQuery(file string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_ = c.notify("textDocument/didOpen", map[string]any{
-		"textDocument": map[string]any{
-			"uri": uri, "languageId": c.cfg.Language, "version": 1, "text": content,
-		},
-	})
+	_ = c.syncDoc(uri, content)
 	return uri, nil
 }
 
@@ -288,7 +348,7 @@ func (c *LSPClient) call(method string, params any) (json.RawMessage, error) {
 	select {
 	case res := <-ch:
 		return res, nil
-	case <-time.After(5 * time.Second):
+	case <-time.After(callWait):
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
@@ -378,6 +438,7 @@ func (c *LSPClient) handleDiagnostics(params json.RawMessage) {
 	}
 	c.diagMu.Lock()
 	c.diags[p.URI] = out
+	c.pubs[p.URI]++
 	c.diagMu.Unlock()
 }
 

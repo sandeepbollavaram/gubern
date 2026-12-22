@@ -33,6 +33,8 @@ import (
 	"github.com/sandeepbollavaram/vortex/internal/approvals"
 	"github.com/sandeepbollavaram/vortex/internal/audit"
 	"github.com/sandeepbollavaram/vortex/internal/auth"
+	"github.com/sandeepbollavaram/vortex/internal/autoapprove"
+	"github.com/sandeepbollavaram/vortex/internal/autonomy"
 	"github.com/sandeepbollavaram/vortex/internal/cluster"
 	"github.com/sandeepbollavaram/vortex/internal/config"
 	"github.com/sandeepbollavaram/vortex/internal/devops"
@@ -40,9 +42,12 @@ import (
 	"github.com/sandeepbollavaram/vortex/internal/gateway"
 	"github.com/sandeepbollavaram/vortex/internal/healing"
 	"github.com/sandeepbollavaram/vortex/internal/identity"
+	"github.com/sandeepbollavaram/vortex/internal/llm"
 	"github.com/sandeepbollavaram/vortex/internal/messaging"
+	"github.com/sandeepbollavaram/vortex/internal/models"
 	"github.com/sandeepbollavaram/vortex/internal/observability"
 	"github.com/sandeepbollavaram/vortex/internal/orchestration"
+	"github.com/sandeepbollavaram/vortex/internal/pcfiles"
 	"github.com/sandeepbollavaram/vortex/internal/perf"
 	"github.com/sandeepbollavaram/vortex/internal/pipeline"
 	"github.com/sandeepbollavaram/vortex/internal/plugins"
@@ -555,8 +560,52 @@ func routeNames(cfg *config.Config) []string {
 	return out
 }
 
+// managementCert loads (or, the first time and near expiry, issues) the
+// management API's TLS certificate from its own encrypted store and CA, kept
+// apart from the edge routes' certificates so tls.provider doesn't affect it.
+func managementCert(log *slog.Logger) (*vtls.ManagementCert, error) {
+	key, err := deriveKey("management-tls")
+	if err != nil {
+		return nil, err
+	}
+	store, err := vtls.NewStore(filepath.Join(userdir.App(userdir.Cache()), "management-tls"), key)
+	if err != nil {
+		return nil, err
+	}
+	ca, err := vtls.NewLocalCA(store)
+	if err != nil {
+		return nil, err
+	}
+	mc, err := vtls.LoadOrIssueManagementCert(store, ca, machineNames())
+	if err != nil {
+		return nil, err
+	}
+	if mc.Reissued {
+		log.Warn("issued a new management TLS certificate; devices paired with an older one must pair again",
+			"fingerprint", mc.Fingerprint, "not_after", mc.NotAfter)
+	}
+	return mc, nil
+}
+
+// machineNames is this machine's hostname and interface addresses, for the
+// management certificate's names (a pinned device doesn't depend on them).
+func machineNames() []string {
+	var out []string
+	if h, err := os.Hostname(); err == nil && h != "" {
+		out = append(out, h)
+	}
+	if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range addrs {
+			if ipn, ok := a.(*net.IPNet); ok && !ipn.IP.IsLoopback() && !ipn.IP.IsLinkLocalUnicast() {
+				out = append(out, ipn.IP.String())
+			}
+		}
+	}
+	return out
+}
+
 // managementAPIListenAddr returns the management HTTP listen address.
-// Default is api.DefaultAddr (":9090", all interfaces). Override with
+// Default is api.DefaultAddr ("127.0.0.1:9090", loopback only). Override with
 // GUBERN_API_LISTEN (e.g. "127.0.0.1:0" in unit tests) so Windows Firewall is
 // not prompted for a wildcard bind from ephemeral go test binaries.
 func managementAPIListenAddr() string {
@@ -637,6 +686,11 @@ func runStart(ctx context.Context, pidfile string) error {
 		}
 	}
 	if auditLog != nil {
+		if masterKeyReplaced {
+			_ = auditLog.Append(ctx, "system", "keyring.master_key.replaced", "server", map[string]any{
+				"detail": "the master key was missing and a new one was created by explicit override; earlier secrets are unreadable and the audit chain breaks before this entry",
+			})
+		}
 		_ = auditLog.Append(ctx, "system", "vortex.start", "server", map[string]any{
 			"version": version, "cluster": cfg.Cluster.Name,
 		})
@@ -695,12 +749,70 @@ func runStart(ctx context.Context, pidfile string) error {
 		return fmt.Errorf("initialising approval service: %w", err)
 	}
 	apiSrv.SetApprovals(approvalSvc)
+	// PC files for the owner's devices (D-FILES1): off until the owner turns
+	// it on at the PC. Gubern's own state is never served.
+	// The protected system boundary (decision D18): ordinary file tools,
+	// the agent's and PC files', can read but never change Gubern's
+	// configuration, executable and state.
+	systemFiles := protectedSystemFiles(flags.configPath)
+	// The one sanctioned way to change the active configuration from inside
+	// Gubern (D18, G-15b): validated, approved, audited, reloaded.
+	if cfgFile, err := filepath.Abs(config.ResolvePath(flags.configPath)); err == nil {
+		apiSrv.SetConfigMaintainer(configMaintenance{path: cfgFile, approvals: approvalSvc, audit: auditLog, reload: cfgMgr.Reload, log: log, stopped: haltFileStopped(emergencyStopPath(keyStorePath))})
+	}
+	// Audit-key rotation through the same maintenance path (approved,
+	// recorded in the chain itself, never rewriting history).
+	if auditLog != nil {
+		apiSrv.SetAuditKeyMaintainer(auditKeyMaintenance{log: auditLog, keyPath: auditKeyFilePath(), approvals: approvalSvc, logger: log, mu: &sync.Mutex{}, stopped: haltFileStopped(emergencyStopPath(keyStorePath))})
+	}
+	// At-PC confirmation with Windows Hello (security.presence; off by
+	// default). When it is on but can't start, privileged at-PC operations
+	// are refused (fail closed), never downgraded to the API-key step-up.
+	if perr := startPresence(ctx, cfg.Security.Presence, keyStorePath, auditLog, apiSrv, log); perr != nil {
+		log.Error("at-PC confirmation is on but unavailable; privileged at-PC operations are refused", "err", perr)
+		apiSrv.SetPresenceUnavailable(perr.Error())
+	}
+	// Which language servers may start although they can run project code.
+	agents.AllowLSPProjectCode(cfg.Agents.LSP.ProjectCode)
+	if len(cfg.Agents.LSP.ProjectCode) > 0 {
+		log.Warn("language servers that can run project code are allowed (agents.lsp.project_code)", "languages", cfg.Agents.LSP.ProjectCode)
+	}
+	agents.SetProtectedSystemPaths(append(pcFilesProtected(keyStorePath), systemFiles...))
+	if pf, err := pcfiles.Open(filepath.Join(filepath.Dir(keyStorePath), "pc-files.json"), pcFilesProtected(keyStorePath)); err != nil {
+		log.Error("PC files switch unreadable; PC file access stays off", "err", err)
+	} else {
+		pf.SetWriteProtected(systemFiles)
+		apiSrv.SetPCFiles(pf)
+		if p := pf.Get(); p.Mode != pcfiles.Off {
+			log.Warn("PC FILE ACCESS IS ON for paired devices", "mode", p.Mode, "owner", p.PrincipalID, "since", p.Since)
+		}
+	}
 	// Skills (Phase 2): list, switch, and install only through an approval.
-	apiSrv.SetSkills(newSkillsBackend(resolveWorkingDir(), userdir.Config(), approvalSvc, auditLog, log))
+	skillsBE := newSkillsBackend(resolveWorkingDir(), userdir.Config(), approvalSvc, auditLog, log)
+	skillsBE.stopped = haltFileStopped(emergencyStopPath(keyStorePath))
+	apiSrv.SetSkills(skillsBE)
 	// Workspaces: the folders /agent runs may work in (default + added).
-	apiSrv.SetWorkspaces(newWorkspacesBackend(resolveWorkingDir(), userdir.Config()))
+	workDir := resolveWorkingDir()
+	bootSteps.step("local workspace config")
+	localFS, lerr := resolveLocalFSConfig(cfg, workDir)
+	if lerr != nil {
+		display.StepFail("Configuration", lerr.Error())
+		return fmt.Errorf("config invalid, refusing to start: %w", lerr)
+	}
+	apiSrv.SetSandboxInfo(localFS.SandboxInfo)
+	apiSrv.SetWorkspaces(api.WithWorkspaceSandbox(newWorkspacesBackend(workDir, userdir.Config()), localFS.Sandbox))
+	// The Studio editor's diagnostics: the agents' lsp_diagnostics, per
+	// workspace; its language servers stop with us.
+	wsLSP := newWorkspaceLSP()
+	apiSrv.SetLSP(wsLSP)
+	mgr.OnShutdown("studio-language-servers", func(context.Context) error { wsLSP.Close(); return nil })
 	// Runs' git checkpoints: diffs, and restores behind an approval.
-	apiSrv.SetRunChanges(runChangesBackend{approvals: approvalSvc, audit: auditLog, log: log})
+	apiSrv.SetRunChanges(runChangesBackend{approvals: approvalSvc, audit: auditLog, log: log, stopped: haltFileStopped(emergencyStopPath(keyStorePath))})
+	pusher := gitPushBackend{approvals: approvalSvc, audit: auditLog, log: log, stopped: haltFileStopped(emergencyStopPath(keyStorePath))}
+	apiSrv.SetGitPusher(pusher)
+	// Push approvals a previous process left behind are acted on (approved)
+	// or waited for again (pending), never run twice (R3 G-6).
+	go pusher.Recover(ctx)
 	mgr.OnShutdown("approvals", func(context.Context) error { return approvalSvc.Close() })
 	// Run event log (milestone D): structured streams are recorded, redacted,
 	// and resumable.
@@ -711,6 +823,19 @@ func runStart(ctx context.Context, pidfile string) error {
 	}
 	apiSrv.SetEventLog(eventLog)
 	mgr.OnShutdown("eventlog", func(context.Context) error { return eventLog.Close() })
+	// Autonomy levels and L3/L4 grants, kept durably (owner decision Q-4),
+	// and the L4 scheduler. The store sits in the data directory, inside the
+	// protected boundary (D18).
+	var levelStore *autonomy.Store // for channel runs' person ceiling, below
+	if autoStore, aerr := autonomy.Open(filepath.Join(filepath.Dir(keyStorePath), "autonomy.db")); aerr != nil {
+		log.Error("autonomy store unavailable; levels follow chat modes and L3/L4 are off", "err", aerr)
+	} else {
+		apiSrv.SetAutonomyStore(autoStore)
+		levelStore = autoStore
+		schedCtx, schedStop := context.WithCancel(context.Background())
+		go apiSrv.RunAutonomySchedules(schedCtx, time.Minute)
+		mgr.OnShutdown("autonomy", func(context.Context) error { schedStop(); return autoStore.Close() })
+	}
 	display.Step("Authentication", fmt.Sprintf("enabled, %d key(s)", keyStore.Count()))
 	mgr.OnShutdown("apikeys", func(context.Context) error {
 		if err := keyStore.Save(keyStorePath); err != nil {
@@ -747,6 +872,26 @@ func runStart(ctx context.Context, pidfile string) error {
 		_ = removeOwnPIDFile(pidfile)
 		return fmt.Errorf("management API can't listen on %s (is another vortex or program using it? set GUBERN_API_LISTEN to change it): %w",
 			managementAPIListenAddr(), err)
+	}
+	if addr := strings.TrimSpace(os.Getenv("GUBERN_API_TLS_LISTEN")); addr != "" {
+		mc, err := managementCert(log)
+		if err != nil {
+			_ = removeOwnPIDFile(pidfile)
+			return fmt.Errorf("management TLS certificate: %w", err)
+		}
+		// One address, or several separated by commas (R10: the LAN
+		// interface and a VPN one, e.g. 192.168.1.20:9443,100.101.102.103:9443).
+		var addrs []string
+		for _, a := range strings.Split(addr, ",") {
+			if a = strings.TrimSpace(a); a != "" {
+				addrs = append(addrs, a)
+			}
+		}
+		if err := apiSrv.ListenTLS(addrs, *mc.Cert, mc.Fingerprint, mc.NotAfter); err != nil {
+			_ = removeOwnPIDFile(pidfile)
+			return fmt.Errorf("management API can't listen for TLS on %s (GUBERN_API_TLS_LISTEN): %w", addr, err)
+		}
+		display.Step("Remote access", "TLS on "+addr+", fingerprint "+mc.Fingerprint[:16]+"…")
 	}
 	apiSrv.Start()
 	// Background sweeps that bound the rate-limiter maps (production audit H5).
@@ -785,13 +930,16 @@ func runStart(ctx context.Context, pidfile string) error {
 		Buffer:   &logBufferAdapter{buf: logBuffer},
 	})
 
-	// --- secrets: validate declared keys, open store, load injectable env ---
-	secretEnv, err := loadSecrets(ctx, cfg, log)
+	// --- secrets: validate declared keys, open store, check which are set ---
+	for _, msg := range config.Deprecations(cfg) {
+		log.Warn("deprecated setting ignored", "detail", msg)
+	}
+	setSecrets, err := checkSecrets(ctx, cfg, log)
 	if err != nil {
 		display.StepFail("Secrets", err.Error())
 		return fmt.Errorf("initialising secrets: %w", err)
 	}
-	display.Step("Secrets", fmt.Sprintf("%d/%d loaded", len(secretEnv), len(cfg.Secrets.Keys)))
+	display.Step("Secrets", fmt.Sprintf("%d/%d set", setSecrets, len(cfg.Secrets.Keys)))
 
 	// --- policy: OPA authorization engine (opt-in via GUBERN_POLICY_DIR) -----
 	policyEngine, err := buildPolicyEngine(log)
@@ -1051,6 +1199,20 @@ func runStart(ctx context.Context, pidfile string) error {
 		}
 	}
 	if msg.gateway != nil {
+		// The model registry and the owner's policy (E5a stage 1): roles and
+		// strict offline. A damaged settings file stops the start rather
+		// than silently running online with no roles.
+		modelStore, merr := models.Open(filepath.Join(filepath.Dir(keyStorePath), "models.json"))
+		if merr != nil {
+			return fmt.Errorf("model settings: %w", merr)
+		}
+		msg.gateway.SetModelSettings(modelStore.Get())
+		apiSrv.SetModels(modelsBackend{gw: msg.gateway, store: modelStore})
+		// Local models: pulls and removals only through an approval.
+		apiSrv.SetLocalModels(localModelsBackend{gw: msg.gateway, approvals: approvalSvc, audit: auditLog, log: log, stopped: haltFileStopped(emergencyStopPath(keyStorePath))})
+		if modelStore.Get().Offline {
+			log.Warn("STRICT OFFLINE: model calls stay on this machine and its private network")
+		}
 		display.Step("AI gateway", "provider="+strings.Join(msg.gateway.ProviderNames(), ","))
 	} else {
 		display.Step("AI gateway", "not configured — run: gubern setup")
@@ -1164,7 +1326,7 @@ func runStart(ctx context.Context, pidfile string) error {
 	// --- research agent (M15) -----------------------------------------------
 	researchFn := buildResearch(gateway, msg, resolveWorkingDir(), apiSrv, log)
 	// --- devops agent (M16) -------------------------------------------------
-	devopsFn := buildDevOps(ctx, cfg, gateway, msg, apiSrv, log)
+	devopsFn, devopsTyped := buildDevOps(ctx, cfg, gateway, msg, apiSrv, log)
 	// --- data pipeline agent (M17) ------------------------------------------
 	pipelineFn := buildPipeline(gateway, msg, resolveWorkingDir(), apiSrv, log)
 	// --- multi-agent orchestration (M18) ------------------------------------
@@ -1186,7 +1348,10 @@ func runStart(ctx context.Context, pidfile string) error {
 		}
 	}
 	bootSteps.step("orchestration")
-	orchestrateFn := buildOrchestration(ctx, gateway, msg, apiSrv, log, researchFn, devopsFn, pipelineFn, metrics, orchStore)
+	// Orchestration tasks run as coordinator child runs once the runtime is
+	// up (R3 G-2); children is filled in after buildAgentRuntime.
+	children := &childRunnerRef{}
+	orchestrateFn := buildOrchestration(ctx, gateway, msg, apiSrv, log, researchFn, devopsFn, pipelineFn, metrics, orchStore, children)
 	// Durable workflow store (upgrade 4 — crash recovery): opened here so the
 	// startup resume below can notify via the messaging router.
 	bootSteps.step("workflow store")
@@ -1199,14 +1364,6 @@ func runStart(ctx context.Context, pidfile string) error {
 			workflowStore = ws
 		}
 	}
-	workDir := resolveWorkingDir()
-	bootSteps.step("local workspace config")
-	localFS, lerr := resolveLocalFSConfig(cfg, workDir)
-	if lerr != nil {
-		display.StepFail("Configuration", lerr.Error())
-		return fmt.Errorf("config invalid, refusing to start: %w", lerr)
-	}
-	apiSrv.SetSandboxInfo(localFS.SandboxInfo)
 	if forgeJobs != nil {
 		forgeJobs.SetSandbox(localFS.Sandbox, localFS.SandboxConfig) // Forge builds too (Phase 4)
 	}
@@ -1220,16 +1377,62 @@ func runStart(ctx context.Context, pidfile string) error {
 	if agentRuntime != nil {
 		agentRuntime.Coordinator().SetApprovals(approvalSvc)
 		agentRuntime.Coordinator().SetRunCheckpoints(runCheckpoints{log: eventLog, cluster: runNode})
+		if eventLog != nil {
+			// Child runs keep a durable record under their parent (G-2).
+			agentRuntime.Coordinator().SetRunTree(eventLog)
+		}
+		agentRuntime.Coordinator().SetLegacyDispatch(cfg.Agents.Legacy())
+		// Memory engine M1: each turn's prompt from the context compiler
+		// within the model's window, or every message (legacy).
+		agentRuntime.Coordinator().SetMemoryCompiler(cfg.Agents.MemoryCompiler, contextWindowOf(msg.gateway))
+		// The specialists as typed tools in the agent loop (R3 G-1), under the
+		// same agents.policy as the local tools.
+		agentRuntime.Coordinator().SetSpecialistOps(devopsTyped, localFS.Policy)
+		children.set(agentRuntime.Coordinator().RunChild)
+		// The emergency stop survives a restart: nothing resumes until a
+		// person releases it (R3 G-17).
+		if err := agentRuntime.Coordinator().SetHaltFile(emergencyStopPath(keyStorePath)); err != nil {
+			log.Error("emergency-stop state unreadable; staying stopped until released", "err", err)
+		} else if agentRuntime.Coordinator().Halted() {
+			log.Warn("Gubern is in emergency stop; release it at the computer to resume")
+		}
+		apiSrv.SetDefaultChatMode(cfg.Agents.EffectiveDefaultMode())
+		// Channel messages run in their channel's mode, Assist unless set
+		// (decision D17).
+		agentRuntime.SetChannelModes(cfg.Agents.EffectiveChannelMode(), cfg.Agents.ChannelModes)
+		// A channel run never exceeds the level its sender's person set for
+		// themselves; an account not linked to a person runs at L1 (E3 round
+		// 2, R2-8).
+		agentRuntime.SetChannelPersonLevel(channelPersonLevel(idStore, levelStore))
+		if cfg.Agents.Legacy() {
+			log.Warn("agents.legacy_dispatch: true, so chat messages use the old keyword dispatcher (temporary compatibility setting)")
+		}
 		// Per-run network (M.4): widening the default needs an approval,
 		// and only where the sandbox can enforce it.
 		agentRuntime.Coordinator().SetNetworkPolicy(string(localFS.SandboxConfig.Network),
 			localFS.Sandbox != nil && localFS.SandboxInfo.Network != "not enforced")
 		wireChannelApprovals(approvalSvc, agentRuntime, &msg, log)
+		if sw, err := autoapprove.Open(autoApprovePath(keyStorePath)); err != nil {
+			// Unreadable or tampered: refuse to guess; approvals wait for a person.
+			log.Error("auto-approve switch unreadable; it stays off", "err", err)
+		} else {
+			wireAutoApprove(approvalSvc, agentRuntime, sw, log)
+			apiSrv.SetAutoApprove(sw)
+			if p := sw.Get(); p.Enabled {
+				log.Warn("AUTO-APPROVE IS ON: every approval is decided automatically", "owner", p.PrincipalID, "since", p.Since)
+			}
+		}
 		wireConnectors(ctx, cfg, apiSrv, agentRuntime, approvalSvc, auditLog, localFS, mgr, log)
-		wireBrowser(cfg, agentRuntime, log)
+		wireBrowser(cfg, agentRuntime, apiSrv, mgr, auditLog, log)
+		wireNodes(cfg, agentRuntime, apiSrv, keyStorePath, auditLog, log)
 		adapter := &agentRuntimeAdapter{rt: agentRuntime}
 		apiSrv.SetAgentRuntime(adapter)
-		mgr.OnShutdown("agents", func(c context.Context) error { return agentRuntime.Stop(c) })
+		mgr.OnShutdown("agents", func(c context.Context) error {
+			// lsp_diagnostics starts language servers on demand; they stop
+			// with the agents.
+			agentRuntime.Coordinator().CloseLanguageServers()
+			return agentRuntime.Stop(c)
+		})
 		display.Step("Agent runtime", "8 slots ready")
 		resumeInterruptedWorkflows(ctx, workflowStore, agentRuntime, msg.router, log)
 
@@ -1505,6 +1708,17 @@ func needsTLS(cfg *config.Config) bool {
 	return false
 }
 
+// mtlsStorePath is the mTLS store (the cluster CA and node certificates). It
+// defaults to the user cache dir but can be overridden via GUBERN_MTLS_STORE
+// so peers (and tests) can share the same cluster CA. The protected set
+// (relocatedStateDirs) uses it too.
+func mtlsStorePath() string {
+	if p := os.Getenv("GUBERN_MTLS_STORE"); p != "" {
+		return p
+	}
+	return filepath.Join(userdir.App(userdir.Cache()), "mtls")
+}
+
 // buildMTLS sets up the cluster CA + node cert rotation and the mTLS config when
 // any route has mtls:true, starting the rotation loop. Returns nil when no route
 // uses mTLS.
@@ -1512,13 +1726,7 @@ func buildMTLS(ctx context.Context, cfg *config.Config, log *slog.Logger) (*vtls
 	if !needsMTLS(cfg) {
 		return nil, nil
 	}
-	// The mTLS store path defaults to the user cache dir but can be overridden
-	// via GUBERN_MTLS_STORE so peers (and tests) can share the same cluster CA.
-	storePath := os.Getenv("GUBERN_MTLS_STORE")
-	if storePath == "" {
-		cacheDir := userdir.Cache()
-		storePath = filepath.Join(userdir.App(cacheDir), "mtls")
-	}
+	storePath := mtlsStorePath()
 	mtlsKey, err := deriveKey("mtls-store")
 	if err != nil {
 		return nil, err
@@ -1653,6 +1861,11 @@ func openRuntimeAuditLog(log *slog.Logger) (*audit.Log, error) {
 	al, err := audit.NewLog(path, auditKey)
 	if err != nil {
 		return nil, err
+	}
+	// Rotated audit keys, and recovery of an interrupted rotation. With no
+	// rotation ever done this reads nothing and writes nothing.
+	if _, err := audit.OpenKeys(al, auditKeyFilePath()); err != nil {
+		return nil, fmt.Errorf("audit: loading rotated keys: %w", err)
 	}
 	log.Info("audit log enabled", "path", path)
 	return al, nil
@@ -2334,6 +2547,19 @@ func (a *agentRuntimeAdapter) ListSessions() []api.SessionSummary {
 	return out
 }
 
+// SearchMessages implements the API's chat search.
+func (a *agentRuntimeAdapter) SearchMessages(query string) ([]api.MessageHit, error) {
+	src, err := a.rt.SearchMessages(query)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]api.MessageHit, 0, len(src))
+	for _, h := range src {
+		out = append(out, api.MessageHit{SessionID: h.SessionID, Role: h.Message.Role, Content: h.Message.Content, At: h.Message.Timestamp})
+	}
+	return out, nil
+}
+
 func (a *agentRuntimeAdapter) SessionHistory(sessionID string) []api.SessionMessage {
 	src := a.rt.SessionHistory(sessionID)
 	out := make([]api.SessionMessage, 0, len(src))
@@ -2492,6 +2718,7 @@ func buildResearch(gateway agents.AIGateway, msg messagingComponents, workingDir
 
 	log.Info("research agent enabled")
 	return func(ctx context.Context, query string, progressFn func(string)) (string, error) {
+		ctx = llm.WithRole(ctx, models.RoleResearch) // the owner's research models (E5a)
 		report, err := agent.Research(ctx, query, 1, progressFn)
 		if err != nil {
 			return "", err
@@ -2517,7 +2744,7 @@ func buildResearch(gateway agents.AIGateway, msg messagingComponents, workingDir
 // Returns nil when no AI gateway is configured (planning needs it).
 func buildOrchestration(ctx context.Context, gateway agents.AIGateway, msg messagingComponents, apiSrv *api.Server, log *slog.Logger,
 	research agents.ResearchFunc, devops agents.DevOpsFunc, pipeline agents.PipelineFunc,
-	metrics *observability.Metrics, store *orchestration.RunStore) agents.OrchestrateFunc {
+	metrics *observability.Metrics, store *orchestration.RunStore, children *childRunnerRef) agents.OrchestrateFunc {
 	if gateway == nil {
 		apiSrv.SetOrchestrateProvider(nil)
 		return nil
@@ -2525,6 +2752,17 @@ func buildOrchestration(ctx context.Context, gateway agents.AIGateway, msg messa
 	// Router: dispatch a task to its agent type. Each handler is the same *Func
 	// the coordinator uses; "general" falls back to a direct gateway completion.
 	router := orchestration.AgentRouterFunc(func(ctx context.Context, agentType, input string) (string, error) {
+		// One engine (R3 G-2): each task is a child agent-loop run, so its
+		// actions pass the decision point with typed tools, its approvals
+		// land in the chat's session, and depth, fan-out and the tree's
+		// token budget are enforced. The direct routes below remain only for
+		// a server without local tools or a tool-capable model.
+		if run := children.get(); run != nil {
+			out, err := run(ctx, agentType, input)
+			if !errors.Is(err, agents.ErrChildRunsUnavailable) {
+				return out, err
+			}
+		}
 		switch agentType {
 		case "research":
 			if research != nil {
@@ -2663,11 +2901,11 @@ func openEffectLedger(log *slog.Logger) *agents.EffectLedger {
 	return effectLedger
 }
 
-func buildDevOps(ctx context.Context, cfg *config.Config, gateway agents.AIGateway, msg messagingComponents, apiSrv *api.Server, log *slog.Logger) agents.DevOpsFunc {
+func buildDevOps(ctx context.Context, cfg *config.Config, gateway agents.AIGateway, msg messagingComponents, apiSrv *api.Server, log *slog.Logger) (agents.DevOpsFunc, agents.DevOpsOps) {
 	if len(cfg.Servers) == 0 {
 		// No servers configured — still register the (empty) servers endpoint.
 		apiSrv.SetDevOpsProvider(func() []api.DevOpsServer { return nil }, nil)
-		return nil
+		return nil, nil
 	}
 	var notifier devops.Notifier
 	if msg.router != nil {
@@ -2711,7 +2949,7 @@ func buildDevOps(ctx context.Context, cfg *config.Config, gateway agents.AIGatew
 	log.Info("devops agent enabled", "servers", connected)
 	return func(ctx context.Context, m string, progressFn func(string)) (string, error) {
 		return agent.Handle(ctx, m, progressFn)
-	}
+	}, devopsOps{agent: agent}
 }
 
 // buildHealing wires the M14 self-healing subsystem: a health monitor with a
@@ -2940,7 +3178,7 @@ func aiProviders(log *slog.Logger) []messaging.AIProvider {
 	if u := os.Getenv("GUBERN_OLLAMA_URL"); u != "" {
 		providers = append(providers, messaging.AIProvider{
 			Name: messaging.ProviderOllama, Endpoint: u,
-			Models: []string{"llama3"}, Priority: 2,
+			Models: []string{ollamaModel(u, log)}, Priority: 2,
 		})
 	}
 	if k := os.Getenv("GUBERN_DEEPSEEK_KEY"); k != "" {
@@ -3245,7 +3483,7 @@ func newTelegramBot(token string, allowed []int64, log *slog.Logger) (*messaging
 		if secret, err = a2a.NewToken(); err != nil {
 			return nil, fmt.Errorf("generating a webhook secret: %w", err)
 		}
-		if os.Getenv("GUBERN_PUBLIC_URL") == "" && os.Getenv("GUBERN_TELEGRAM_POLLING") != "true" {
+		if api.PublicURL() == "" && os.Getenv("GUBERN_TELEGRAM_POLLING") != "true" {
 			log.Warn("Telegram webhook secret not set: a webhook registered outside Gubern will be refused; " +
 				"set GUBERN_TELEGRAM_SECRET to its secret_token, or use GUBERN_PUBLIC_URL / GUBERN_TELEGRAM_POLLING=true")
 		}
@@ -3304,7 +3542,7 @@ func startTelegramDelivery(bot *messaging.TelegramBot, rt *agents.Runtime, log *
 		log.Info("Telegram polling mode enabled")
 		return
 	}
-	if pub := os.Getenv("GUBERN_PUBLIC_URL"); pub != "" {
+	if pub := api.PublicURL(); pub != "" {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
@@ -3355,10 +3593,24 @@ func buildStudio(ctx context.Context, cfg *config.Config, auditLog *audit.Log, m
 	}
 
 	// Terminal.
+	// The Studio page opens the terminal in a registered workspace
+	// (?workspace=name); without one it starts in the Studio folder.
+	wsBackend := newWorkspacesBackend(resolveWorkingDir(), userdir.Config())
 	term := studio.NewTerminalManager(studio.TerminalConfig{
 		WorkDir:  workspace,
 		AuditLog: auditLog,
 		Logger:   log,
+		WorkDirFor: func(r *http.Request) (string, error) {
+			name := r.URL.Query().Get("workspace")
+			if name == "" {
+				return workspace, nil
+			}
+			dir, err := wsBackend.Resolve(name)
+			if err != nil || dir == "" {
+				return "", fmt.Errorf("studio: unknown workspace %q", name)
+			}
+			return dir, nil
+		},
 	})
 	mux.Handle("/studio/terminal", term.Handler())
 	mgr.OnShutdown("studio-terminal", func(context.Context) error { return term.CloseSessions() })
@@ -3526,60 +3778,57 @@ func buildPolicyEngine(log *slog.Logger) (*policy.Engine, error) {
 	return engine, nil
 }
 
-// loadSecrets validates the declared secret keys, opens the secret store, warns
-// (non-fatally) about any declared secret that is not yet set, and — when
-// inject_env is enabled — resolves the secrets that ARE set into an env map for
-// injection into managed processes. Invalid key names or a store that cannot be
-// opened are fatal; missing secret values are not (they may be set later).
-func loadSecrets(ctx context.Context, cfg *config.Config, log *slog.Logger) (map[string]string, error) {
+// checkSecrets validates the declared secret keys, opens the secret store and
+// warns (non-fatally) about any declared secret that is not yet set. It
+// returns how many declared secrets are set. It never keeps a secret's value:
+// the presence check discards what the backend returns. Invalid key names or a
+// store that cannot be opened are fatal; missing values are not (they may be
+// set later).
+func checkSecrets(ctx context.Context, cfg *config.Config, log *slog.Logger) (int, error) {
 	if err := secrets.ValidateKeys(cfg.Secrets.Keys); err != nil {
-		return nil, err
+		return 0, err
 	}
 
 	ac, err := buildAdapterConfig(cfg)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
 	adapter, err := secrets.NewAdapter(ac)
 	if err != nil {
-		return nil, fmt.Errorf("opening secret backend: %w", err)
+		return 0, fmt.Errorf("opening secret backend: %w", err)
 	}
+	return countSetSecrets(ctx, adapter, ac.Kind, cfg.Secrets.Keys, log)
+}
+
+// countSetSecrets checks each declared key against the backend and returns
+// how many are set, logging the ones that are not.
+func countSetSecrets(ctx context.Context, adapter secrets.Adapter, kind string, keys []string, log *slog.Logger) (int, error) {
 
 	// Verify connectivity to the backend. An unreachable external backend is a
 	// warning, not a fatal error: secrets may be resolved later, and a transient
 	// outage should not prevent the proxy from starting.
 	if perr := adapter.Ping(ctx); perr != nil {
-		log.Warn("secret backend unreachable at startup", "kind", ac.Kind, "err", perr)
+		log.Warn("secret backend unreachable at startup", "kind", kind, "err", perr)
 	} else {
-		log.Info("secret backend connected", "kind", ac.Kind)
+		log.Info("secret backend connected", "kind", kind)
 	}
 
-	// Warn about declared-but-unset secrets and collect the ones that are set.
-	var present, missing []string
-	for _, key := range cfg.Secrets.Keys {
+	// Warn about declared-but-unset secrets and count the ones that are set.
+	set := 0
+	for _, key := range keys {
 		_, gerr := adapter.Get(ctx, key)
 		switch {
 		case gerr == nil:
-			present = append(present, key)
+			set++
 		case errors.Is(gerr, os.ErrNotExist):
-			missing = append(missing, key)
 			log.Warn("declared secret not set", "name", key,
 				"hint", "run: gubern secret set "+key+" <value>")
 		default:
-			return nil, fmt.Errorf("checking secret %s: %w", key, gerr)
+			return 0, fmt.Errorf("checking secret %s: %w", key, gerr)
 		}
 	}
-
-	if !cfg.Secrets.InjectEnv {
-		return nil, nil
-	}
-
-	env, err := secrets.ResolveAdapter(ctx, adapter, present)
-	if err != nil {
-		return nil, err
-	}
-	log.Info("secrets loaded", "count", len(present), "missing", len(missing))
-	return env, nil
+	log.Info("declared secrets checked", "set", set, "missing", len(keys)-set)
+	return set, nil
 }
 
 // checkSecretRotation scans the local secret store for expired or
@@ -3695,3 +3944,4 @@ func removeOwnPIDFile(path string) error {
 	}
 	return pidfile.Remove(path)
 }
+

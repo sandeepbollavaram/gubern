@@ -226,9 +226,14 @@ func (t *TelegramBot) post(ctx context.Context, method string, payload any) erro
 // SendMessage sends a Markdown text message to chatID.
 func (t *TelegramBot) SendMessage(ctx context.Context, chatID int64, text string) error {
 	return t.post(ctx, "sendMessage", map[string]any{
-		"chat_id":    chatID,
-		"text":       text,
-		"parse_mode": "Markdown",
+		"chat_id": chatID,
+		"text":    text,
+		// No parse mode: a reply can carry an approval card or text the
+		// agent saw, and Markdown would hide a link's address or drop
+		// characters (doc 38 §13.24 R17-4). Shown as written.
+		// No fetched page content inside Gubern's messages (doc 38 §13.23
+		// R16-5).
+		"link_preview_options": map[string]any{"is_disabled": true},
 	})
 }
 
@@ -564,7 +569,7 @@ func (t *TelegramBot) dispatch(ctx context.Context, runtime *agents.Runtime, cha
 	if runtime == nil {
 		return
 	}
-	ch, err := runtime.Submit(ctx, text, fmt.Sprintf("telegram:%d", chatID))
+	ch, err := runtime.Submit(runtime.ChannelContextFor(ctx, "telegram", strconv.FormatInt(chatID, 10)), text, fmt.Sprintf("telegram:%d", chatID))
 	if err != nil {
 		_ = t.SendMessage(ctx, chatID, "⚠️ "+err.Error())
 		return
@@ -626,6 +631,9 @@ func (t *TelegramBot) SendApprovalRequest(ctx context.Context, chatID int64, des
 	return t.post(ctx, "sendMessage", map[string]any{
 		"chat_id": chatID,
 		"text":    description,
+		// No link preview: Telegram would fetch a URL on the card and show
+		// that page's title and text inside the card (doc 38 §13.23 R16-5).
+		"link_preview_options": map[string]any{"is_disabled": true},
 		"reply_markup": map[string]any{
 			"inline_keyboard": [][]map[string]any{{
 				{"text": "✅ Approve", "callback_data": approveAction},

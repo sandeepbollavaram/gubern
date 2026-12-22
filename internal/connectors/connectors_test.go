@@ -153,7 +153,8 @@ func TestStdio_CallsNeedApprovalAndRunTheApprovedAction(t *testing.T) {
 		t.Errorf("output = %q", o)
 	}
 
-	// "allow" runs without asking (outside release builds).
+	// "allow" no longer runs without asking: every connector tool asks a
+	// person (owner decision 2026-11-15).
 	if _, err := st.Update("fake", func(c *Connector) (bool, error) {
 		c.ToolPolicy = map[string]string{"echo": PolicyAllow, "fail": PolicyDeny}
 		return false, nil
@@ -162,11 +163,8 @@ func TestStdio_CallsNeedApprovalAndRunTheApprovedAction(t *testing.T) {
 	}
 	m.SetPolicy("fake", "echo", PolicyAllow)
 	m.SetPolicy("fake", "fail", PolicyDeny)
-	if agents.ApprovalAlwaysRequired() {
-		t.Skip("release build: allow still asks")
-	}
-	if _, err := toolByName(m.AgentTools(), "mcp__fake__echo").Execute(context.Background(), map[string]any{"text": "again"}); err != nil {
-		t.Errorf("allowed tool asked: %v", err)
+	if _, err := toolByName(m.AgentTools(), "mcp__fake__echo").Execute(context.Background(), map[string]any{"text": "again"}); !errors.As(err, &ae) {
+		t.Errorf("an allowed connector tool ran without asking: %v", err)
 	}
 	if toolByName(m.AgentTools(), "mcp__fake__fail") != nil {
 		t.Error("a denied tool is still offered")

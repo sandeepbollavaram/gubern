@@ -92,6 +92,10 @@ type statusRecorder struct {
 	wroteHeader bool
 }
 
+// Unwrap lets http.ResponseController reach the connection, so a handler can
+// lift the server's write deadline for a long response.
+func (w *statusRecorder) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func (w *statusRecorder) WriteHeader(code int) {
 	if !w.wroteHeader {
 		w.status = code

@@ -21,3 +21,6 @@ func platformName() string {
 func newPlatform(Config) (Sandbox, error) {
 	return nil, fmt.Errorf("%w: no sandbox adapter for %s yet", ErrUnavailable, platformName())
 }
+
+// Exposed has no meaning without an adapter: nothing is fenced.
+func Exposed(string) bool { return true }

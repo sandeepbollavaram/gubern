@@ -16,11 +16,19 @@ type approvalAuditRecorder struct {
 	mu      sync.Mutex
 	entries []string // action|resource
 	details []map[string]any
+	// intents are the D19 "about to run" records (agent.action.intent),
+	// kept apart so the approval-audit sequences above stay exact; the
+	// audit-gate tests assert them.
+	intents []string
 }
 
 func (r *approvalAuditRecorder) Append(_ context.Context, _, action, resource string, detail map[string]any) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if action == "agent.action.intent" {
+		r.intents = append(r.intents, resource)
+		return nil
+	}
 	r.entries = append(r.entries, action+"|"+resource)
 	r.details = append(r.details, detail)
 	return nil

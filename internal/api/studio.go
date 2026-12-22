@@ -24,5 +24,9 @@ func (s *Server) handleStudio(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	s.authorizeWith(authz.SystemManage, false, s.studioHandler).ServeHTTP(w, r)
+	// Studio's audit entries name the authorized person (R3 G-8).
+	named := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.studioHandler.ServeHTTP(w, r.WithContext(authz.WithPrincipal(r.Context(), principalID(r))))
+	})
+	s.authorizeWith(authz.SystemManage, false, named).ServeHTTP(w, r)
 }

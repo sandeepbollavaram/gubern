@@ -58,6 +58,9 @@ func printCheckOK(cmd *cobra.Command, cfg *config.Config, localFS agents.LocalFS
 		trusted = "none"
 	}
 	fmt.Fprintf(out, "✓ agents        (local_tools: trusted_root=%s, auto_mode=%t)\n", trusted, localFS.AutoMode)
+	for _, msg := range config.Deprecations(cfg) {
+		fmt.Fprintf(out, "! deprecated    %s\n", msg)
+	}
 	fmt.Fprintf(out, "%s is valid (hash: %s)\n", flags.configPath, shortHash(cfg.Hash()))
 }
 

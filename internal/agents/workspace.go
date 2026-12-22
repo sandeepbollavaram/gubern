@@ -35,7 +35,7 @@ func containInTrustedRoot(trustedRoot, abs string) (string, error) {
 	// IsLocal also rejects reserved Windows device names such as NUL. Rebuilding
 	// target from the checked relative part means nothing below can touch the
 	// unvalidated input.
-	realBase, err := filepath.EvalSymlinks(base)
+	realBase, err := evalLinks(base)
 	if err != nil {
 		return "", fmt.Errorf("agents: resolve trusted root symlinks: %w", err)
 	}
@@ -53,7 +53,7 @@ func containInTrustedRoot(trustedRoot, abs string) (string, error) {
 	}
 
 	if _, lerr := os.Lstat(target); lerr == nil {
-		resolved, rerr := filepath.EvalSymlinks(target)
+		resolved, rerr := evalLinks(target)
 		if rerr != nil {
 			return "", fmt.Errorf("agents: resolve path symlinks: %w", rerr)
 		}
@@ -68,13 +68,13 @@ func containInTrustedRoot(trustedRoot, abs string) (string, error) {
 	// trusted root. Checking only the immediate parent is not enough — with
 	// create_dirs, `<root>/link/newdir/f.txt` (newdir absent, link → outside)
 	// would pass because Lstat(parent) fails, and MkdirAll would then follow
-	// the symlink out of the workspace. base exists (EvalSymlinks succeeded)
+	// the symlink out of the workspace. base exists (evalLinks succeeded)
 	// and target is lexically inside it, so this loop always stops at or
 	// below base.
 	anc := filepath.Dir(target)
 	for {
 		if _, lerr := os.Lstat(anc); lerr == nil {
-			realAnc, rerr := filepath.EvalSymlinks(anc)
+			realAnc, rerr := evalLinks(anc)
 			if rerr != nil {
 				return "", fmt.Errorf("agents: resolve parent symlinks: %w", rerr)
 			}
@@ -130,23 +130,23 @@ func (cfg LocalFSConfig) waivesApproval(abs string) bool {
 		return false
 	}
 	resolved, err := containInTrustedRoot(cfg.TrustedRoot, abs)
-	return err == nil && !autoModeSensitive(cfg.TrustedRoot, resolveExistingPrefix(resolved))
+	if err != nil {
+		return false
+	}
+	rp, err := resolvePrefix(resolved)
+	return err == nil && !autoModeSensitive(cfg.TrustedRoot, rp)
 }
 
-// resolveExistingPrefix evaluates symlinks in the part of p that exists and
-// keeps the rest as written. A file about to be created stays unresolved in
-// containInTrustedRoot, which would hide a link in its parent directories.
+// resolveExistingPrefix evaluates links in the part of p that exists and
+// keeps the rest as written; p itself when that fails. A file about to be
+// created stays unresolved in containInTrustedRoot, which would hide a link
+// in its parent directories. Security checks use resolvePrefix, which
+// reports the failure so they can fail closed.
 func resolveExistingPrefix(p string) string {
-	rest := ""
-	for dir := p; ; dir = filepath.Dir(dir) {
-		if evaluated, err := filepath.EvalSymlinks(dir); err == nil {
-			return filepath.Join(evaluated, rest)
-		}
-		if filepath.Dir(dir) == dir {
-			return p
-		}
-		rest = filepath.Join(filepath.Base(dir), rest)
+	if r, err := resolvePrefix(p); err == nil {
+		return r
 	}
+	return p
 }
 
 // autoModeSensitiveDirs hold files that run as code on a later, unrelated
@@ -199,9 +199,14 @@ func (cfg LocalFSConfig) needsApproval(toolRequires bool, abs string) bool {
 }
 
 // pathIsSensitive checks every component of abs, both as written and with
-// existing symlinks resolved, so a link into .git counts as .git.
+// existing links and junctions resolved, so a link into .git counts as .git.
+// A path whose existing part can't be resolved counts as sensitive.
 func pathIsSensitive(abs string) bool {
-	for _, p := range []string{abs, resolveExistingPrefix(abs)} {
+	rp, err := resolvePrefix(abs)
+	if err != nil {
+		return true
+	}
+	for _, p := range []string{abs, rp} {
 		if sensitiveParts(strings.Split(filepath.ToSlash(filepath.Clean(p)), "/")) {
 			return true
 		}
@@ -220,7 +225,7 @@ func relToTrustedRoot(trustedRoot, resolved string) (string, bool) {
 	if rel, err := filepath.Rel(base, resolved); err == nil && filepath.IsLocal(rel) {
 		return rel, true
 	}
-	realBase, err := filepath.EvalSymlinks(base)
+	realBase, err := evalLinks(base)
 	if err != nil {
 		return "", false
 	}

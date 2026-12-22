@@ -112,13 +112,7 @@ func TestEveryProtectedRouteHasARule(t *testing.T) {
 
 	// Source scan: a mux.Handle/HandleFunc call outside route() must be one
 	// of the public or self-verifying endpoints.
-	public := map[string]bool{
-		"GET /health": true, "GET /ready": true, "GET /dashboard/": true,
-		"/webhook/": true, "/studio/": true, "/a2a/": true, "POST /api/pairing/redeem": true,
-		// Self-verifying: cluster.ApplyHandler checks an HMAC keyed by the
-		// cluster secret; on a single node the route answers 404.
-		"POST /internal/cluster/apply": true,
-	}
+	public := publicRoutes
 	files, _ := filepath.Glob("*.go")
 	fset := token.NewFileSet()
 	for _, fn := range files {
@@ -151,7 +145,7 @@ func TestEveryProtectedRouteHasARule(t *testing.T) {
 				return true
 			}
 			pattern := strings.Trim(lit.Value, `"`)
-			if !public[pattern] {
+			if _, ok := public[pattern]; !ok {
 				t.Errorf("%s: %q is registered outside route(): add it to routeScopes", fset.Position(call.Pos()), pattern)
 			}
 			return true

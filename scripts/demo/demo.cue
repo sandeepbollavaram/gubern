@@ -78,9 +78,8 @@ security: {
 secrets: {
 	// Named here, values set by demo.ps1 with `vortex secret set`, so the
 	// Secrets view shows real encrypted entries rather than an empty table.
-	store:      "local"
-	keys:       ["db_password", "jwt_secret"]
-	inject_env: true
+	store: "local"
+	keys:  ["db_password", "jwt_secret"]
 }
 
 observability: {

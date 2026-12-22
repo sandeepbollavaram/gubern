@@ -2,14 +2,27 @@ package cluster
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
+)
+
+const (
+	ForwardHTTP        = "http"
+	ForwardMTLS        = "mtls"
+	defaultForwardPort = 7948
+	// A distinct metadata format prevents an HTTP follower from treating
+	// this port as a management API endpoint.
+	forwardMeta = "/mtls/v1/"
 )
 
 // Config configures a cluster Manager.
@@ -22,7 +35,10 @@ type Config struct {
 	Bootstrap   bool   // bootstrap a new cluster (first node)
 	// APIAddr is this node's management API address (host:port), shared
 	// through gossip so followers can forward writes to the leader.
-	APIAddr string
+	APIAddr          string
+	ForwardTransport string           // "http" (default) or "mtls"
+	ForwardPort      int              // mTLS listener on Node.BindAddr, default 7948
+	ForwardClock     func() time.Time // optional mTLS clock, defaults to time.Now
 	// Stores are replicated through Raft (registered before Raft starts).
 	Stores map[string]Applier
 	Peers  []string // gossip peer addresses to join
@@ -32,11 +48,15 @@ type Config struct {
 // Manager orchestrates the gossip membership layer and the Raft consensus layer,
 // translating gossip member events into Raft voter membership changes.
 type Manager struct {
-	cfg    Config
-	log    *slog.Logger
-	gossip *Gossip
-	raft   *RaftNode
-	rep    *Replicator
+	cfg        Config
+	log        *slog.Logger
+	gossip     *Gossip
+	raft       *RaftNode
+	rep        *Replicator
+	management http.Handler
+	identity   *forwardingTLS
+	server     *http.Server
+	served     chan struct{}
 
 	mu      sync.Mutex
 	started bool
@@ -57,11 +77,38 @@ func NewManager(cfg Config) (*Manager, error) {
 		cfg.RaftPort = defaultRaftPort
 	}
 
+	if cfg.ForwardTransport == "" {
+		cfg.ForwardTransport = ForwardHTTP
+	}
+	meta := cfg.APIAddr
+	m := &Manager{log: cfg.Logger, stopCh: make(chan struct{})}
+	switch cfg.ForwardTransport {
+	case ForwardHTTP:
+	case ForwardMTLS:
+		if cfg.ForwardPort == 0 {
+			cfg.ForwardPort = defaultForwardPort
+		}
+		if cfg.ForwardPort < 1 || cfg.ForwardPort > 65535 {
+			return nil, errors.New("cluster: invalid forwarding port")
+		}
+		if cfg.ForwardClock == nil {
+			cfg.ForwardClock = time.Now
+		}
+		identity, err := newForwardingTLS(cfg.SecretKey, cfg.Node.ClusterName, cfg.Node.NodeID, cfg.ForwardClock, m.liveMember)
+		if err != nil {
+			return nil, err
+		}
+		m.identity = identity
+		meta = forwardMeta + strconv.Itoa(cfg.ForwardPort)
+	default:
+		return nil, errors.New("cluster: invalid forwarding transport")
+	}
+	m.cfg = cfg
 	gossip, err := NewGossip(GossipConfig{
 		NodeConfig: cfg.Node,
 		SecretKey:  cfg.SecretKey,
 		LogOutput:  io.Discard,
-		Meta:       []byte(cfg.APIAddr),
+		Meta:       []byte(meta),
 	})
 	if err != nil {
 		return nil, err
@@ -79,18 +126,19 @@ func NewManager(cfg Config) (*Manager, error) {
 		return nil, err
 	}
 
-	m := &Manager{
-		cfg:    cfg,
-		log:    cfg.Logger,
-		gossip: gossip,
-		raft:   raftNode,
-		stopCh: make(chan struct{}),
-	}
+	m.gossip, m.raft = gossip, raftNode
 	var forward ForwardFunc
-	if len(cfg.SecretKey) > 0 {
+	if m.identity != nil {
+		forward = m.forwardSecure
+	} else if len(cfg.SecretKey) > 0 {
 		forward = HTTPForwarder(cfg.SecretKey, m.apiAddrOf, nil)
 	}
 	m.rep = NewReplicator(raftNode, forward)
+	if m.identity != nil {
+		m.management = http.NotFoundHandler()
+	} else if len(cfg.SecretKey) > 0 {
+		m.management = ApplyHandler(cfg.SecretKey, m.rep)
+	}
 	return m, nil
 }
 
@@ -102,6 +150,16 @@ func (m *Manager) Start(ctx context.Context) error {
 	if m.started {
 		m.mu.Unlock()
 		return nil
+	}
+	if m.closed {
+		m.mu.Unlock()
+		return errors.New("cluster: manager closed")
+	}
+	if m.identity != nil {
+		if err := m.listenSecure(); err != nil {
+			m.mu.Unlock()
+			return err
+		}
 	}
 	m.started = true
 	m.mu.Unlock()
@@ -194,20 +252,77 @@ func (m *Manager) FreshCluster() bool { return m.raft.Fresh() }
 // Replicator proposes writes to the replicated stores.
 func (m *Manager) Replicator() *Replicator { return m.rep }
 
-// ApplyHandler serves writes forwarded by followers (nil without a secret,
-// in which case followers can't forward and only the leader can write).
-func (m *Manager) ApplyHandler() http.Handler {
-	if len(m.cfg.SecretKey) == 0 {
-		return nil
+// ApplyHandler exposes forwarding on the management API only in HTTP mode.
+func (m *Manager) ApplyHandler() http.Handler { return m.management }
+
+func (m *Manager) liveMember(id string) bool {
+	for _, member := range m.gossip.Members() {
+		if member.NodeID == id {
+			return member.Status == StatusAlive
+		}
 	}
-	return ApplyHandler(m.cfg.SecretKey, m.rep)
+	return false
+}
+
+// Use the authenticated gossip address, never a URL supplied by the peer.
+func (m *Manager) forwardAddr(id string) string {
+	for _, mem := range m.gossip.Members() {
+		if mem.NodeID != id || mem.Status != StatusAlive {
+			continue
+		}
+		port, ok := strings.CutPrefix(string(mem.Meta), forwardMeta)
+		n, err := strconv.ParseUint(port, 10, 16)
+		host, _, splitErr := net.SplitHostPort(mem.Addr)
+		if !ok || err != nil || n == 0 || splitErr != nil {
+			return ""
+		}
+		return net.JoinHostPort(host, port)
+	}
+	return ""
+}
+
+func (m *Manager) forwardSecure(ctx context.Context, leader string, cmd []byte) ([]byte, error) {
+	if !validNode(leader) {
+		return nil, errPeer
+	}
+	// One handshake per proposal binds the current leader and membership.
+	// No proxy, connection reuse or fallback to the management API.
+	tr := &http.Transport{TLSClientConfig: m.identity.config(leader), DisableKeepAlives: true, TLSHandshakeTimeout: 5 * time.Second}
+	client := &http.Client{Transport: tr, Timeout: 15 * time.Second}
+	return sendForward(ctx, client, "https", m.forwardAddr(leader), m.cfg.SecretKey, cmd, m.identity.now())
+}
+
+// listenSecure binds synchronously so Start cannot report a partial startup.
+func (m *Manager) listenSecure() error {
+	addr := net.JoinHostPort(m.cfg.Node.BindAddr, strconv.Itoa(m.cfg.ForwardPort))
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return errors.New("cluster: cannot bind forwarding listener")
+	}
+	srv := &http.Server{
+		Handler:           applyHandler(m.cfg.SecretKey, m.rep, m.identity),
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second,
+		MaxHeaderBytes: 8192,
+		// TLS handshake errors can contain peer-controlled certificate details.
+		ErrorLog: log.New(io.Discard, "", 0),
+	}
+	srv.SetKeepAlivesEnabled(false)
+	m.server = srv
+	m.served = make(chan struct{})
+	go func() {
+		defer close(m.served)
+		if err := srv.Serve(tls.NewListener(ln, m.identity.config(""))); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			m.log.Error("cluster forwarding listener stopped")
+		}
+	}()
+	return nil
 }
 
 // apiAddrOf returns a member's management API address from its gossip
 // metadata.
 func (m *Manager) apiAddrOf(nodeID string) string {
 	for _, mem := range m.gossip.Members() {
-		if mem.NodeID == nodeID {
+		if mem.NodeID == nodeID && !strings.HasPrefix(string(mem.Meta), forwardMeta) {
 			return string(mem.Meta)
 		}
 	}
@@ -237,6 +352,12 @@ func (m *Manager) Shutdown() error {
 	m.mu.Unlock()
 
 	var errs []error
+	if m.server != nil {
+		if err := m.server.Close(); err != nil {
+			errs = append(errs, err)
+		}
+		<-m.served
+	}
 	if err := m.raft.Shutdown(); err != nil {
 		errs = append(errs, err)
 	}

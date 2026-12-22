@@ -12,8 +12,10 @@ import (
 	"crypto/x509/pkix"
 	"io"
 	"math/big"
+	mrand "math/rand/v2"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -73,26 +75,46 @@ func quicRouter(t *testing.T, body string) *proxyhttp.Router {
 // and retry.
 func reserveAddr(t *testing.T) string {
 	t.Helper()
-	// UDP first: the OS only assigns UDP ports it will let us bind, while
-	// consecutive TCP picks can all fall inside a Windows-reserved UDP range.
-	var lastErr error
-	for range 50 {
-		u, err := net.ListenPacket("udp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		addr := u.LocalAddr().String()
-		ln, err := net.Listen("tcp", addr)
-		_ = u.Close()
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		_ = ln.Close()
-		return addr
+	// UDP first: the OS only assigns UDP ports it will let us bind.
+	u, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Fatalf("no port free for both TCP and UDP after 50 tries: %v", lastErr)
+	port := u.LocalAddr().(*net.UDPAddr).Port
+	_ = u.Close()
+	if quicPortFree(port) == nil {
+		return net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	}
+	// Windows hands out ephemeral ports in sequence and reserves TCP and UDP
+	// ranges hundreds of ports wide that differ by protocol: once the UDP
+	// sequence is inside a reserved TCP block, every next ephemeral port is
+	// too (the same defect fixed in internal/cluster). Random candidates in
+	// the dynamic range escape any single block.
+	var lastErr error
+	for range 100 {
+		port := 49152 + mrand.IntN(65535-49152+1)
+		if lastErr = quicPortFree(port); lastErr == nil {
+			return net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+		}
+	}
+	t.Fatalf("no port free for both TCP and UDP after 100 random tries: %v", lastErr)
 	return ""
+}
+
+// quicPortFree reports whether port can be bound on loopback for both UDP
+// and TCP now; any bind error (WSAEACCES included) means not free.
+func quicPortFree(port int) error {
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	u, err := net.ListenPacket("udp", addr)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = u.Close() }()
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	return l.Close()
 }
 
 func TestQUIC_HTTP3Request(t *testing.T) {

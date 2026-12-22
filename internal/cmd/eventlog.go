@@ -11,6 +11,7 @@ import (
 
 	"github.com/sandeepbollavaram/vortex/internal/agents"
 	"github.com/sandeepbollavaram/vortex/internal/eventlog"
+	"github.com/sandeepbollavaram/vortex/internal/llm"
 	"github.com/sandeepbollavaram/vortex/internal/runs"
 )
 
@@ -50,7 +51,7 @@ type runCheckpoints struct {
 }
 
 func (c runCheckpoints) SaveCheckpoint(runID string, cp agents.RunCheckpoint) error {
-	b, err := json.Marshal(cp)
+	b, err := json.Marshal(redactCheckpoint(cp))
 	if err != nil {
 		return err
 	}
@@ -77,4 +78,58 @@ func (c runCheckpoints) LoadCheckpoint(runID string) (agents.RunCheckpoint, erro
 	}
 	var cp agents.RunCheckpoint
 	return cp, json.Unmarshal(b, &cp)
+}
+
+// redactCheckpoint returns cp with secrets removed from everything that holds
+// free text (the task, every message, every tool call's arguments), so a
+// checkpoint on disk or replicated to other nodes never holds a credential
+// the model or a tool printed: redaction at the storage seam, like the
+// events beside it. The live run is untouched (its messages are copied). A
+// resumed run sees [REDACTED] where the secret was, which is all a model
+// should ever see.
+func redactCheckpoint(cp agents.RunCheckpoint) agents.RunCheckpoint {
+	cp.Task = eventlog.Redact(cp.Task)
+	cp.Check = eventlog.Redact(cp.Check)
+	msgs := make([]llm.ChatMessage, len(cp.State.Messages))
+	for i, m := range cp.State.Messages {
+		m.Content = eventlog.Redact(m.Content)
+		if len(m.ToolCalls) > 0 {
+			calls := make([]llm.ToolCall, len(m.ToolCalls))
+			for j, tc := range m.ToolCalls {
+				tc.RawArgs = eventlog.Redact(tc.RawArgs)
+				if tc.Arguments != nil {
+					tc.Arguments, _ = redactValue(tc.Arguments).(map[string]any)
+				}
+				calls[j] = tc
+			}
+			m.ToolCalls = calls
+		}
+		msgs[i] = m
+	}
+	cp.State.Messages = msgs
+	// Then the observed-content rule (Option 3): tool results and
+	// browser/connector arguments keep their size only.
+	return agents.CheckpointForStorage(cp)
+}
+
+// redactValue copies v, redacting every string in it.
+func redactValue(v any) any {
+	switch t := v.(type) {
+	case string:
+		return eventlog.Redact(t)
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, x := range t {
+			out[k] = redactValue(x)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, x := range t {
+			out[i] = redactValue(x)
+		}
+		return out
+	default:
+		return v
+	}
 }

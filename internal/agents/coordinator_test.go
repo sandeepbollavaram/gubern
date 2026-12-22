@@ -520,6 +520,9 @@ func TestHandleLocalFile_GeneratesContentBeforeApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The legacy local-file route (agents.legacy_dispatch: true). On the one
+	// engine the model writes the file with write_file behind an approval.
+	c.SetLegacyDispatch(true)
 
 	out, err := c.HandleMessage(context.Background(),
 		"create a python calculator save it to "+filepath.Join(dir, "calc.py"), "s1")

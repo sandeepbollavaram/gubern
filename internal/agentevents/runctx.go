@@ -79,6 +79,11 @@ func ResumeFrom(ctx context.Context) string {
 // agent runtime's) but must keep the request's run identity.
 func CarryRun(dst, src context.Context) context.Context {
 	dst = WithSink(dst, SinkFrom(src))
+	// Who started the run: per-principal resources (browser sessions) are
+	// bound to it, so it must survive the hop to the runtime's context.
+	if p := PrincipalFrom(src); p != "" {
+		dst = WithPrincipal(dst, p)
+	}
 	if id := RunIDFrom(src); id != "" {
 		dst = WithRunID(dst, id)
 	}
@@ -91,5 +96,33 @@ func CarryRun(dst, src context.Context) context.Context {
 	if n := NetworkRequestFrom(src); n != "" {
 		dst = WithNetworkRequest(dst, n)
 	}
+	// The chat's mode (R3). Dropping it here once made an Assist chat run as
+	// Operate (found on the real binary): every hop must carry it.
+	if m := ModeFrom(src); m != "" {
+		dst = WithMode(dst, m)
+	}
+	// The autonomy level and envelope (Q-4) travel the same way.
+	if l := LevelFrom(src); l != "" {
+		dst = WithLevel(dst, l)
+	}
+	if g, chk := GrantFrom(src); g != nil {
+		dst = WithGrant(dst, g, chk)
+	}
+	if cr, ok := ChildRunFrom(src); ok {
+		dst = WithChildRun(dst, cr)
+	}
 	return dst
+}
+
+type principalKey struct{}
+
+// WithPrincipal records the principal that started the run.
+func WithPrincipal(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, principalKey{}, id)
+}
+
+// PrincipalFrom returns the principal that started the run ("" if unknown).
+func PrincipalFrom(ctx context.Context) string {
+	p, _ := ctx.Value(principalKey{}).(string)
+	return p
 }

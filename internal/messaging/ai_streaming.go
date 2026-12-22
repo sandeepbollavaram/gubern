@@ -12,6 +12,8 @@ import (
 	neturl "net/url"
 	"strings"
 	"time"
+
+	"github.com/sandeepbollavaram/vortex/internal/llm"
 )
 
 // This file adds true per-token streaming to the AI gateway (AGUI audit item
@@ -535,7 +537,7 @@ func (g *AIGateway) doStreamLines(ctx context.Context, url string, headers map[s
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return fmt.Errorf("status %d: %s", resp.StatusCode, data)
+		return &llm.ProviderError{Status: resp.StatusCode, Body: string(data)}
 	}
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)

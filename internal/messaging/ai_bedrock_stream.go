@@ -12,6 +12,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/sandeepbollavaram/vortex/internal/llm"
 )
 
 // This file adds native token streaming for AWS Bedrock (AGUI audit item C).
@@ -69,7 +71,7 @@ func (g *AIGateway) streamBedrock(ctx context.Context, p AIProvider, prompt, sys
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return "", 0, fmt.Errorf("bedrock: status %d: %s", resp.StatusCode, data)
+		return "", 0, fmt.Errorf("bedrock: %w", &llm.ProviderError{Status: resp.StatusCode, Body: string(data)})
 	}
 
 	var (

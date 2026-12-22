@@ -57,12 +57,38 @@ func newServerWithRunner(ctx context.Context, r runner) (*Server, error) {
 // SetApprover installs the human-approval callback for mutating operations.
 func (s *Server) SetApprover(fn func(action string) bool) { s.approver = fn }
 
-// approve returns true when the action is approved (or no approver is set).
-func (s *Server) approve(action string) bool {
+// approve returns true when the action is approved. A call made under a
+// decision-point approval (WithPreApproval, set only by the typed DevOps
+// tools after the person approved that exact call) is not asked twice;
+// anything else goes to the approver, and with none set it is denied.
+func (s *Server) approve(ctx context.Context, action string) bool {
+	if preApproved(ctx) {
+		return true
+	}
 	if s.approver == nil {
 		return false // fail-safe: no approver → deny mutating ops
 	}
 	return s.approver(action)
+}
+
+// preApprovalKey marks a context whose single operation the decision point
+// already approved (R3 G-1). Only internal/cmd can set it: this package is
+// imported nowhere else (internal/archtest pins that).
+type preApprovalKey struct{}
+
+// WithPreApproval returns ctx marked as carrying the person's approval for
+// the one typed operation about to run with it. Callers must use the
+// returned context for that call only.
+func WithPreApproval(ctx context.Context) context.Context {
+	return context.WithValue(ctx, preApprovalKey{}, true)
+}
+
+func preApproved(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(preApprovalKey{}).(bool)
+	return v
 }
 
 // SystemInfo gathers hostname/CPU/memory/disk/uptime/load via SSH.
@@ -95,7 +121,7 @@ func (s *Server) SystemInfo() (*SystemInfo, error) {
 
 // RunCommand runs an arbitrary command (approval-gated), streaming output.
 func (s *Server) RunCommand(ctx context.Context, cmd string, stream func(string)) (string, error) {
-	if !s.approve("run: " + cmd) {
+	if !s.approve(ctx, "run: "+cmd) {
 		return "", fmt.Errorf("devops: command not approved: %s", cmd)
 	}
 	var b strings.Builder
@@ -117,7 +143,7 @@ func (s *Server) InstallPackage(ctx context.Context, pkg string) error {
 		return err
 	}
 	cmd := s.installCommand(pkgs)
-	if !s.approve("install package(s) " + strings.Join(pkgs, " ") + ": " + cmd) {
+	if !s.approve(ctx, "install package(s) "+strings.Join(pkgs, " ")+": "+cmd) {
 		return fmt.Errorf("devops: install not approved: %s", pkg)
 	}
 	_, stderr, code, err := s.ssh.Run(ctx, cmd)
@@ -162,7 +188,7 @@ func (s *Server) ServiceStatus(ctx context.Context, service string) (string, err
 
 // ServiceRestart restarts a service (approval-gated).
 func (s *Server) ServiceRestart(ctx context.Context, service string) error {
-	if !s.approve("restart service: " + service) {
+	if !s.approve(ctx, "restart service: "+service) {
 		return fmt.Errorf("devops: restart not approved: %s", service)
 	}
 	_, stderr, code, err := s.ssh.Run(ctx, "systemctl restart "+shellQuote(service))

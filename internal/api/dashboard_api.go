@@ -25,6 +25,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	s.reloadMu.Lock()
 	info.LastReload = s.lastReload
 	s.reloadMu.Unlock()
+	info.Machine = s.Machine()
 	s.writeJSON(w, http.StatusOK, info)
 }
 

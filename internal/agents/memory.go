@@ -1,7 +1,10 @@
 package agents
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -69,12 +72,14 @@ func (m *Memory) Append(role, content string) {
 	m.UpdatedAt = time.Now()
 }
 
-// path returns the on-disk file for this memory's session. filepath.Base
-// strips any directory components from the session ID as defense-in-depth
-// against path traversal (production audit H1) — the API layer already
-// validates the ID, but the store must not trust it.
+// path returns the on-disk file for this memory's session: named by the
+// SHA-256 of the exact session id. A name built from the id itself was
+// both a traversal risk (production audit H1) and, on NTFS, shared between
+// ids that differ only in case, so "SLACK-T1-U1" read the history of
+// "slack-T1-U1" (ninth E3 review, R9-10).
 func (m *Memory) path() string {
-	return filepath.Join(m.storePath, filepath.Base(m.SessionID)+".json")
+	sum := sha256.Sum256([]byte(m.SessionID))
+	return filepath.Join(m.storePath, "m-"+hex.EncodeToString(sum[:])+".json")
 }
 
 // Save writes the conversation to storePath/<sessionID>.json.
@@ -100,12 +105,20 @@ func (m *Memory) Load(sessionID string) error {
 	defer m.mu.Unlock()
 	m.SessionID = sessionID
 	data, err := os.ReadFile(m.path())
+	if errors.Is(err, os.ErrNotExist) {
+		// A file saved before R9-10 under the id's own name: read only when
+		// the id stored inside is exactly this one (case included).
+		data, err = os.ReadFile(filepath.Join(m.storePath, filepath.Base(sessionID)+".json"))
+	}
 	if err != nil {
 		return err
 	}
 	var d memoryData
 	if err := json.Unmarshal(data, &d); err != nil {
 		return err
+	}
+	if d.SessionID != sessionID {
+		return os.ErrNotExist // another session's file: never loaded under this id
 	}
 	m.SessionID = d.SessionID
 	m.Messages = d.Messages

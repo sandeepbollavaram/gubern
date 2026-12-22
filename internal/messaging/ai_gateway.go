@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	neturl "net/url"
 	"sort"
 	"strings"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"github.com/sandeepbollavaram/vortex/internal/gateway"
+	"github.com/sandeepbollavaram/vortex/internal/llm"
+	"github.com/sandeepbollavaram/vortex/internal/models"
 )
 
 // Provider names.
@@ -97,6 +100,9 @@ func (g *AIGateway) maxTokensFor(ctx context.Context) int {
 type AIGateway struct {
 	cfg    AIGatewayConfig
 	client *http.Client
+	// localClient serves model servers on this machine or its private
+	// network: loading a model from disk can take minutes on the first call.
+	localClient *http.Client
 	// streamClient serves streaming calls: same transport as client but no
 	// client-level timeout, which would cut long generations mid-stream.
 	// doStreamLines bounds each call with a context deadline instead.
@@ -115,6 +121,10 @@ type AIGateway struct {
 	keyStore *gateway.KeyStore
 
 	breakers *providerBreakers // per-provider circuit breaker (provider_breaker.go)
+
+	// models is the registry state and the owner's model policy (roles,
+	// strict offline; ai_models.go).
+	models modelState
 }
 
 // SetKeyRotation enables autonomous key rotation: Complete selects from
@@ -191,9 +201,31 @@ func NewAIGateway(cfg AIGatewayConfig) (*AIGateway, error) {
 	if now == nil {
 		now = time.Now
 	}
-	streamClient := &http.Client{Transport: client.Transport}
-	return &AIGateway{cfg: cfg, client: client, streamClient: streamClient, now: now, ledger: newUsageLedger(),
-		breakers: newProviderBreakers(now)}, nil
+	g := &AIGateway{cfg: cfg, now: now, ledger: newUsageLedger(), breakers: newProviderBreakers(now)}
+	// Every provider call goes through this transport: under strict offline
+	// it connects only to local addresses (models.OfflineGuard, INV-9).
+	guard := models.NewOfflineGuard(client.Transport, g.offlineOn)
+	c := *client
+	c.Transport = guard
+	g.client = &c
+	lc := c
+	if lc.Timeout != 0 && lc.Timeout < localCallTimeout {
+		lc.Timeout = localCallTimeout
+	}
+	// The long timeout is for local models only, so a local endpoint may not
+	// redirect a call to another host and take that allowance with it (FG-5).
+	lc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if !models.LocalEndpoint(req.URL.Host) {
+			return errors.New("redirect from a local model endpoint to a non-local host refused")
+		}
+		if len(via) >= 5 {
+			return errors.New("too many redirects")
+		}
+		return nil
+	}
+	g.localClient = &lc
+	g.streamClient = &http.Client{Transport: guard}
+	return g, nil
 }
 
 // ErrBudgetExceeded is returned when the daily cost budget is reached.
@@ -211,7 +243,11 @@ func (g *AIGateway) Complete(ctx context.Context, prompt, systemPrompt string) (
 	}
 
 	var lastErr error
-	for _, p := range g.cfg.Providers {
+	for _, p := range g.textCandidates(ctx) {
+		if !g.allowedProvider(p) {
+			lastErr = fmt.Errorf("%w (%s)", models.ErrOffline, p.Name)
+			continue
+		}
 		text, tokens, err := g.callProvider(ctx, p, prompt, systemPrompt)
 		if err != nil {
 			lastErr = err
@@ -437,6 +473,43 @@ func (g *AIGateway) callGemini(ctx context.Context, p AIProvider, prompt, system
 // the HTTP call onto a fresh background context with at least this deadline.
 const minAICallTimeout = 60 * time.Second
 
+// localCallTimeout bounds a call to a local model server, which may first
+// have to load the model into memory (a real 8B model on a laptop CPU took
+// longer than a minute; 2026-12-14).
+const localCallTimeout = 5 * time.Minute
+
+// clientFor is the HTTP client and the call floor for url: longer for a
+// model server on this machine or its private network.
+func (g *AIGateway) clientFor(rawURL string) (*http.Client, time.Duration) {
+	if u, err := url.Parse(rawURL); err == nil && u.Host != "" && models.LocalEndpoint(u.Host) {
+		return g.localClient, localCallTimeout
+	}
+	return g.client, minAICallTimeout
+}
+
+// callContext is the context a provider call runs under: detached from the
+// caller with at least floor to answer (a client navigating away mustn't
+// abort a slow provider), or the caller's longer deadline. A caller marked
+// with llm.WithCallFollowsCaller (agent runs, evaluations) also ends the call
+// when it is cancelled or its own deadline passes (FG-5).
+func (g *AIGateway) callContext(ctx context.Context, floor time.Duration) (context.Context, context.CancelFunc) {
+	if llm.CallFollowsCaller(ctx) {
+		return context.WithTimeout(ctx, max(floor, time.Until(deadlineOr(ctx, time.Now()))))
+	}
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) > floor {
+		return context.WithDeadline(context.Background(), dl)
+	}
+	return context.WithTimeout(context.Background(), floor)
+}
+
+// deadlineOr is ctx's deadline, or def when it has none.
+func deadlineOr(ctx context.Context, def time.Time) time.Time {
+	if dl, ok := ctx.Deadline(); ok {
+		return dl
+	}
+	return def
+}
+
 // doJSON posts a JSON body to url with the given headers and decodes the
 // response into out, returning the raw response bytes for token estimation.
 func (g *AIGateway) doJSON(ctx context.Context, url string, headers map[string]string, payload, out any) ([]byte, error) {
@@ -447,12 +520,9 @@ func (g *AIGateway) doJSON(ctx context.Context, url string, headers map[string]s
 	// Use a fresh background context with a 60s floor so a short-lived caller
 	// context (cancelled by the TUI on navigation) cannot abort a slow provider
 	// mid-request. If the caller's deadline is already longer, honour it.
-	callCtx, cancel := context.WithTimeout(context.Background(), minAICallTimeout)
+	client, floor := g.clientFor(url)
+	callCtx, cancel := g.callContext(ctx, floor)
 	defer cancel()
-	if dl, ok := ctx.Deadline(); ok && time.Until(dl) > minAICallTimeout {
-		callCtx, cancel = context.WithDeadline(context.Background(), dl)
-		defer cancel()
-	}
 	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -461,14 +531,14 @@ func (g *AIGateway) doJSON(ctx context.Context, url string, headers map[string]s
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := g.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, data)
+		return nil, &llm.ProviderError{Status: resp.StatusCode, Body: string(data)}
 	}
 	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {
@@ -489,12 +559,9 @@ func (g *AIGateway) doSignedJSON(ctx context.Context, url string, sign func(head
 	headers := map[string]string{"Content-Type": "application/json"}
 	sign(headers, body)
 
-	callCtx, cancel := context.WithTimeout(context.Background(), minAICallTimeout)
+	client, floor := g.clientFor(url)
+	callCtx, cancel := g.callContext(ctx, floor)
 	defer cancel()
-	if dl, ok := ctx.Deadline(); ok && time.Until(dl) > minAICallTimeout {
-		callCtx, cancel = context.WithDeadline(context.Background(), dl)
-		defer cancel()
-	}
 	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -502,14 +569,14 @@ func (g *AIGateway) doSignedJSON(ctx context.Context, url string, sign func(head
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := g.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, data)
+		return nil, &llm.ProviderError{Status: resp.StatusCode, Body: string(data)}
 	}
 	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {

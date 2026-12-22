@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/sandeepbollavaram/vortex/internal/llm"
 )
 
 // Per-provider circuit breaker (plan §9). A provider that keeps failing is
@@ -182,7 +184,7 @@ func countsAsOutage(ctx context.Context, err error) bool {
 // shortErr keeps the start of an error for display. Provider error bodies can
 // be long; they never contain the key, which travels only in headers.
 func shortErr(err error) string {
-	s := err.Error()
+	s := llm.RecordableError(err).Error() // no provider message (R11-8)
 	if len(s) > 160 {
 		s = s[:160] + "…"
 	}

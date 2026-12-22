@@ -66,3 +66,43 @@ func TestLoop_ReadOnlyStillReads(t *testing.T) {
 		t.Errorf("step = %+v", res.Steps[0])
 	}
 }
+
+// TestLoop_ReadOnlyTellsTheModel: a read-only run's instructions say so, so a
+// model asked for a change says it can't instead of claiming it did.
+func TestLoop_ReadOnlyTellsTheModel(t *testing.T) {
+	reg, _ := policyRegistry(t, LocalFSConfig{}, ToolPolicy{})
+	m := &scriptedModel{replies: []llm.ToolChatResult{{Text: "ok"}}}
+	RunLoop(context.Background(), LoopConfig{Model: m, Tools: reg, ReadOnly: true, System: "base"}, "make hello.txt")
+	if !strings.HasPrefix(m.system, "base") || !strings.Contains(m.system, "READ ONLY") {
+		t.Errorf("system = %q", m.system)
+	}
+	m2 := &scriptedModel{replies: []llm.ToolChatResult{{Text: "ok"}}}
+	RunLoop(context.Background(), LoopConfig{Model: m2, Tools: reg, System: "base"}, "make hello.txt")
+	if strings.Contains(m2.system, "READ ONLY") {
+		t.Error("a normal run was told it is read only")
+	}
+}
+
+// TestReadOnlyNoticeDue: the notice follows a request or answer about a
+// change, or a refused tool; a plain question gets none.
+func TestReadOnlyNoticeDue(t *testing.T) {
+	cases := []struct {
+		req, answer  string
+		denied, want bool
+	}{
+		{"create hello.txt with hi", "Done.", false, true},
+		{"say hi", "I have created the file hello.txt.", false, true},
+		{"say hi", "hi", true, true},
+		{"what is in this folder?", "Three Go files.", false, false},
+		{"explain main.go", "It starts the server.", false, false},
+	}
+	for _, c := range cases {
+		res := LoopResult{Answer: c.answer}
+		if c.denied {
+			res.Steps = []LoopStep{{Outcome: "denied"}}
+		}
+		if got := ReadOnlyNoticeDue(c.req, res); got != c.want {
+			t.Errorf("%q / %q: got %v", c.req, c.answer, got)
+		}
+	}
+}

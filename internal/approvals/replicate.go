@@ -103,7 +103,15 @@ func (s *Service) consume(ctx context.Context, c consumeArgs) (Approval, error) 
 		return Approval{}, err
 	}
 	var a Approval
-	return a, json.Unmarshal(out, &a)
+	if err := json.Unmarshal(out, &a); err != nil {
+		return Approval{}, err
+	}
+	// The full human-only rule (connector browser tools included), which
+	// the SQL filter above can't express: refused after the fact.
+	if a.DecidedVia == AutomaticChannel && needsPerson(a) {
+		return Approval{}, &codedErr{"approval_not_consumable", ErrNotConsumable}
+	}
+	return a, nil
 }
 
 // Replicate switches the Service to cluster mode: from now on every write
@@ -133,6 +141,13 @@ func (s *Service) CancelOrphans(ctx context.Context) (int, error) {
 		total += n
 	}
 	return total, nil
+}
+
+// Mine reports whether this node created a: always on a single node; in a
+// cluster, only on the node whose run (or parked action) is waiting for it.
+func (s *Service) Mine(a Approval) bool {
+	_, self := s.replicated()
+	return self == "" || a.Node == "" || a.Node == self
 }
 
 func (s *Service) replicated() (Proposer, string) {
@@ -177,11 +192,24 @@ func (s *Service) Apply(op string, args []byte, at time.Time, node string) ([]by
 			return nil, err
 		}
 		a := c.A
+		// The card rule holds for a replicated create too, not only for
+		// Create on the proposing node (doc 38 §13.21 R14-8). Escaping is
+		// idempotent, so the action hash still matches; every node runs
+		// the same check, so the outcome is the same everywhere.
+		vis, err := visibleAction(Action{Description: a.Description, Command: a.Command, Preview: a.Preview})
+		if err != nil {
+			return nil, err
+		}
+		a.Description, a.Command, a.Preview = vis.Description, vis.Command, vis.Preview
+		if HumanOnlyTool(a.Tool) || AskAlwaysTool(a.Tool) {
+			a.HumanRequired = true
+		}
 		a.Status, a.CreatedAt, a.ExpiresAt, a.Node = Pending, at, at.Add(time.Duration(c.TTLms)*time.Millisecond), node
 		a.DecidedAt, a.DecidedBy, a.DecidedVia, a.Reason = nil, "", "", ""
-		if _, err := s.db.Exec(`INSERT INTO approvals (`+cols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL,'','','',?,'')`,
+		if _, err := s.db.Exec(`INSERT INTO approvals (`+cols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL,'','','',?,'',?,?,?)`,
 			a.ID, a.SessionID, a.Tool, a.Risk, a.Description, a.Command, a.Preview, a.Workspace, a.ActionHash,
-			string(a.Status), a.CreatedAt.UnixMilli(), a.ExpiresAt.UnixMilli(), a.Node); err != nil {
+			string(a.Status), a.CreatedAt.UnixMilli(), a.ExpiresAt.UnixMilli(), a.Node, a.HumanRequired, a.RecordDescription,
+			encodeConsequences(a.Consequences, a.ReviewRequired, a.OnNode)); err != nil {
 			return nil, fmt.Errorf("approvals: create: %w", err)
 		}
 		a.CreatedAt, a.ExpiresAt = time.UnixMilli(a.CreatedAt.UnixMilli()), time.UnixMilli(a.ExpiresAt.UnixMilli())
@@ -207,10 +235,14 @@ func (s *Service) Apply(op string, args []byte, at time.Time, node string) ([]by
 		if err := json.Unmarshal(args, &c); err != nil {
 			return nil, err
 		}
-		q := `UPDATE approvals SET consumed_by = ? WHERE id = ? AND status = 'approved' AND consumed_by = ''`
+		// humanOnlyOK: an approval of a human-only tool (HumanOnlyTool) that
+		// the automatic channel decided is never consumable, even one stored
+		// before Decide refused that (doc 38 BR-H3, defence in depth).
+		const humanOnlyOK = ` AND NOT (decided_via = '` + AutomaticChannel + `' AND (human_required = 1 OR tool = 'browse' OR substr(tool, 1, 8) = 'browser_' OR substr(tool, 1, 4) = 'mcp_' OR substr(tool, 1, 6) = 'devops' OR tool IN ('git_push', 'skill_install', 'ollama_pull', 'ollama_remove', 'config_change', 'restore_checkpoint', 'delete_file', 'network_access', 'node_run', 'run_terminal', 'run_command', 'shell', 'exec', 'terminal', 'build_app') OR trim(command) != ''))`
+		q := `UPDATE approvals SET consumed_by = ? WHERE id = ? AND status = 'approved' AND consumed_by = ''` + humanOnlyOK
 		qargs := []any{c.Run, c.ID}
 		if c.ID == "" { // reuse: the oldest approved, unused approval for this exact action
-			q = `UPDATE approvals SET consumed_by = ? WHERE id = (SELECT id FROM approvals WHERE session_id = ? AND action_hash = ? AND status = 'approved' AND consumed_by = '' ORDER BY created_at LIMIT 1)`
+			q = `UPDATE approvals SET consumed_by = ? WHERE id = (SELECT id FROM approvals WHERE session_id = ? AND action_hash = ? AND status = 'approved' AND consumed_by = ''` + humanOnlyOK + ` ORDER BY created_at LIMIT 1)`
 			qargs = []any{c.Run, c.Session, c.Hash}
 		}
 		res, err := s.db.Exec(q, qargs...)
@@ -267,6 +299,16 @@ func (s *Service) finishAt(f finishArgs, at time.Time) (Approval, error) {
 	if err != nil {
 		return Approval{}, err
 	}
+	// Settled: card text with typed values or page content isn't kept.
+	if n, _ := res.RowsAffected(); n == 1 {
+		w, err := s.db.Exec(withholdSettled+` AND id = ?`, f.ID)
+		if err != nil {
+			return Approval{}, err
+		}
+		if k, _ := w.RowsAffected(); k > 0 {
+			s.dropOldPages()
+		}
+	}
 	cur, gerr := s.Get(f.ID)
 	if gerr != nil {
 		return Approval{}, &codedErr{"approval_not_found", ErrNotFound}
@@ -320,17 +362,34 @@ func (s *Service) Restore(r io.Reader) error {
 		if err := json.Unmarshal(sc.Bytes(), &a); err != nil {
 			return fmt.Errorf("approvals: restore: %w", err)
 		}
+		// A restored card follows the card rule (doc 38 §13.21 R14-8):
+		// escaped, and a pending one too large to show whole is closed
+		// rather than left for a person to approve unseen.
+		vis, verr := visibleAction(Action{Description: a.Description, Command: a.Command, Preview: a.Preview})
+		a.Description, a.Command, a.Preview = vis.Description, vis.Command, vis.Preview
+		if verr != nil && a.Status == Pending {
+			now := time.Now()
+			a.Status, a.DecidedAt, a.Reason = Cancelled, &now, "card too large to show whole"
+		}
+		if HumanOnlyTool(a.Tool) || AskAlwaysTool(a.Tool) {
+			a.HumanRequired = true
+		}
 		var decided sql.NullInt64
 		if a.DecidedAt != nil {
 			decided = sql.NullInt64{Int64: a.DecidedAt.UnixMilli(), Valid: true}
 		}
-		if _, err := tx.Exec(`INSERT INTO approvals (`+cols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		if _, err := tx.Exec(`INSERT INTO approvals (`+cols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			a.ID, a.SessionID, a.Tool, a.Risk, a.Description, a.Command, a.Preview, a.Workspace, a.ActionHash,
-			string(a.Status), a.CreatedAt.UnixMilli(), a.ExpiresAt.UnixMilli(), decided, a.DecidedBy, a.DecidedVia, a.Reason, a.Node, a.ConsumedBy); err != nil {
+			string(a.Status), a.CreatedAt.UnixMilli(), a.ExpiresAt.UnixMilli(), decided, a.DecidedBy, a.DecidedVia, a.Reason, a.Node, a.ConsumedBy, a.HumanRequired, a.RecordDescription,
+			encodeConsequences(a.Consequences, a.ReviewRequired, a.OnNode)); err != nil {
 			return err
 		}
 	}
 	if err := sc.Err(); err != nil {
+		return err
+	}
+	// A snapshot from an earlier version can hold settled card text.
+	if _, err := tx.Exec(withholdSettled); err != nil {
 		return err
 	}
 	return tx.Commit()

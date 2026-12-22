@@ -76,6 +76,17 @@ func NewFriendly(err error) *FriendlyError {
 			Code:    "AI_AUTH",
 		}
 
+	case strings.Contains(low, "master key is missing"):
+		// Before the generic secret case: its words ("secrets", "missing")
+		// would otherwise turn this into advice to set a secret.
+		return &FriendlyError{
+			Title:  "Master key missing",
+			Detail: msg,
+			Why:    "This install already used a master key, and master.key is gone. A new key would make every stored secret unreadable and break the audit chain, so Gubern won't create one by itself",
+			Fix:    "Restore master.key from your backup to the path shown. Only if it is truly lost, start with GUBERN_ACCEPT_NEW_MASTER_KEY=1",
+			Code:   "MASTER_KEY_MISSING",
+		}
+
 	case strings.Contains(low, "secret") &&
 		(strings.Contains(low, "not found") || strings.Contains(low, "missing") || strings.Contains(low, "not set")):
 		name := "<name>"

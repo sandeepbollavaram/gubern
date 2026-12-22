@@ -28,10 +28,16 @@ func (s *Server) handleCreateNamespace(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 		return
 	}
+	// A namespace sets tenant boundaries and quotas: its change is recorded
+	// before it is made (D19; eighth E3 review, Info).
+	if !s.requireAudit(w, r, "namespace.create.intent", "namespace:"+ni.ID, map[string]any{"name": ni.Name, "org": ni.OrgID}) {
+		return
+	}
 	if err := s.nsCreator(ni); err != nil {
 		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	s.audit(principalID(r), "namespace.created", "namespace:"+ni.ID, nil)
 	s.writeJSON(w, http.StatusCreated, ni)
 }
 
@@ -42,10 +48,14 @@ func (s *Server) handleDeleteNamespace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	if !s.requireAudit(w, r, "namespace.delete.intent", "namespace:"+id, nil) {
+		return
+	}
 	if err := s.nsDeleter(id); err != nil {
 		s.writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
 	}
+	s.audit(principalID(r), "namespace.deleted", "namespace:"+id, nil)
 	s.writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
 }
 
