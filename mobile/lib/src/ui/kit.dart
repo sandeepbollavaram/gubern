@@ -200,7 +200,12 @@ class _GlassTabBarState extends State<GlassTabBar> with TickerProviderStateMixin
                       );
                     },
                   ),
-                  Row(
+                  // Each tab fills the bar's height, so the icon centres in the
+                  // pill (with labels gone it sat at the top; owner's finding
+                  // on the device, 2026-11-14) and the whole tab is tappable.
+                  Positioned.fill(
+                    child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       for (final (i, t) in tabs.indexed)
                         Expanded(
@@ -229,19 +234,16 @@ class _GlassTabBarState extends State<GlassTabBar> with TickerProviderStateMixin
                                         child: TweenAnimationBuilder<Color?>(
                                           tween: ColorTween(end: i == widget.index ? g.brandText : g.muted),
                                           duration: Motion.quick,
-                                          builder: (_, color, _) => Icon(t.icon, size: 22, color: color),
+                                          // Icons only (owner's call, 2026-11-14); the label stays
+                                          // in Semantics above for screen readers.
+                                          builder: (_, color, _) => Icon(t.icon, size: 26, color: color),
                                         ),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      AnimatedDefaultTextStyle(
-                                        duration: Motion.quick,
-                                        style: Type.captionStrong.copyWith(color: i == widget.index ? g.brandText : g.muted),
-                                        child: Text(t.label),
                                       ),
                                     ],
                                   ),
                                   Positioned(
-                                    top: -1,
+                                    // The icon's top-right corner (icon 26, centred in 52).
+                                    top: 5,
                                     child: Transform.translate(
                                       offset: const Offset(14, 0),
                                       child: AnimatedSwitcher(
@@ -270,6 +272,7 @@ class _GlassTabBarState extends State<GlassTabBar> with TickerProviderStateMixin
                           ),
                         ),
                     ],
+                  ),
                   ),
                 ],
               );

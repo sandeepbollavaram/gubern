@@ -6,9 +6,36 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 /// acts as the person within the pairing's scope ceiling, and approving also
 /// needs the hardware key, so the secret alone can't approve anything.
 class Credentials {
-  Credentials({required this.server, required this.deviceId, required this.secret, this.fingerprint, this.principalId});
+  Credentials({required this.server, required this.deviceId, required this.secret, this.fingerprint, this.principalId, this.alternates = const []});
 
   final Uri server;
+
+  /// Other addresses of the same server (R10: VPN, public), tried in order
+  /// when [server] can't be reached. The pinned [fingerprint] covers them
+  /// all, so a different route is never a different trust.
+  final List<Uri> alternates;
+
+  /// The same credential reached at [to]; the old address joins the
+  /// alternates.
+  Credentials movedTo(Uri to) => Credentials(
+    server: to,
+    deviceId: deviceId,
+    secret: secret,
+    fingerprint: fingerprint,
+    principalId: principalId,
+    alternates: [server, ...alternates.where((a) => a != to && a != server)],
+  );
+
+  /// The same credential with [urls] as its alternates (the current server
+  /// left out).
+  Credentials withAlternates(List<Uri> urls) => Credentials(
+    server: server,
+    deviceId: deviceId,
+    secret: secret,
+    fingerprint: fingerprint,
+    principalId: principalId,
+    alternates: [for (final u in urls) if (u != server) u],
+  );
   final String deviceId;
   final String secret;
   final String? fingerprint;
@@ -20,6 +47,7 @@ class Credentials {
     'secret': secret,
     'fingerprint': fingerprint,
     'principal_id': principalId,
+    if (alternates.isNotEmpty) 'alternates': [for (final a in alternates) a.toString()],
   };
 
   static Credentials fromJson(Map<String, dynamic> j) => Credentials(
@@ -28,6 +56,7 @@ class Credentials {
     secret: j['secret'] as String,
     fingerprint: j['fingerprint'] as String?,
     principalId: j['principal_id'] as String?,
+    alternates: [for (final a in (j['alternates'] as List? ?? const [])) Uri.parse('$a')],
   );
 }
 

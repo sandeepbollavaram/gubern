@@ -2,10 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../lock.dart';
 import '../ui/brand.dart';
 import '../ui/kit.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
+
+/// How far above the screen's centre the intro's mark comes to rest: half
+/// the height of what sits under it (the gap, the name and the promise).
+const double kIntroMarkLift = 40;
 
 /// The intro, first launch only (Figma "Launch"; brief 4.1): 2.4 seconds,
 /// skippable by a tap. The light comes up, the mark draws itself and its
@@ -170,15 +175,19 @@ class _LaunchScreenState extends State<LaunchScreen> with SingleTickerProviderSt
 /// The header shared by onboarding and pairing: the mark and the name, with
 /// an optional action on the right.
 class BrandHeader extends StatelessWidget {
-  const BrandHeader({super.key, this.trailing});
+  const BrandHeader({super.key, this.trailing, this.markKey, this.showMark = true});
   final Widget? trailing;
+
+  /// Where the mark sits, and whether it is drawn yet (the intro handoff).
+  final Key? markKey;
+  final bool showMark;
 
   @override
   Widget build(BuildContext context) => SizedBox(
     height: 52,
     child: Row(
       children: [
-        const GubernMark(size: 28),
+        Opacity(key: markKey, opacity: showMark ? 1 : 0, child: const GubernMark(size: 28)),
         const SizedBox(width: 8),
         Text('Gubern', style: Type.title2.copyWith(color: context.g.text)),
         const Spacer(),
@@ -191,19 +200,57 @@ class BrandHeader extends StatelessWidget {
 /// Three onboarding pages (Figma "Onboarding 1–3"): what Gubern does, what
 /// a request shows, and a practice approval where nothing runs.
 class OnboardingScreen extends StatefulWidget {
-  const OnboardingScreen({super.key, required this.onDone});
+  const OnboardingScreen({super.key, required this.onDone, this.fromIntro = false});
   final VoidCallback onDone;
+
+  /// The intro just ended: its mark flies into the header (R15).
+  final bool fromIntro;
 
   @override
   State<OnboardingScreen> createState() => _OnboardingScreenState();
 }
 
-class _OnboardingScreenState extends State<OnboardingScreen> {
+class _OnboardingScreenState extends State<OnboardingScreen> with SingleTickerProviderStateMixin {
   final _pages = PageController();
   int _page = 0;
 
+  final _root = GlobalKey(), _headerMark = GlobalKey();
+  late final AnimationController _flight;
+  bool _started = false, _flying = false;
+  Rect? _from, _to;
+
+  @override
+  void initState() {
+    super.initState();
+    // Here, not lazily: dispose() must never be the first to create it.
+    _flight = AnimationController(vsync: this, duration: Motion.glide.duration);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    if (!widget.fromIntro || reducedMotion(context)) return;
+    _flying = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final root = _root.currentContext?.findRenderObject() as RenderBox?;
+      final mark = _headerMark.currentContext?.findRenderObject() as RenderBox?;
+      if (root == null || mark == null) return setState(() => _flying = false);
+      setState(() {
+        _from = Rect.fromCenter(center: root.size.center(Offset.zero) - const Offset(0, kIntroMarkLift), width: 96, height: 96);
+        _to = mark.localToGlobal(Offset.zero, ancestor: root) & mark.size;
+      });
+      _flight.forward().whenComplete(() {
+        if (mounted) setState(() => _flying = false);
+      });
+    });
+  }
+
   @override
   void dispose() {
+    _flight.dispose();
     _pages.dispose();
     super.dispose();
   }
@@ -218,7 +265,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   Widget build(BuildContext context) {
     final g = context.g;
     final bottom = MediaQuery.paddingOf(context).bottom;
-    return Scaffold(
+    final screen = Scaffold(
       body: Ambient(
         child: SafeArea(
           bottom: false,
@@ -227,6 +274,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             child: Column(
               children: [
                 BrandHeader(
+                  markKey: _headerMark,
+                  showMark: !_flying,
                   trailing: TextButton(
                     onPressed: widget.onDone,
                     style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(44, 44)),
@@ -264,6 +313,25 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           ),
         ),
       ),
+    );
+    return Stack(
+      key: _root,
+      textDirection: TextDirection.ltr,
+      children: [
+        screen,
+        if (_flying && _from != null)
+          AnimatedBuilder(
+            animation: _flight,
+            builder: (context, _) {
+              final r = Rect.lerp(_from, _to, Motion.glide.transform(_flight.value).clamp(0.0, 1.0))!;
+              return Positioned.fromRect(
+                key: const ValueKey('flying-mark'),
+                rect: r,
+                child: IgnorePointer(child: ExcludeSemantics(child: GubernMark(size: r.width))),
+              );
+            },
+          ),
+      ],
     );
   }
 }
@@ -467,7 +535,7 @@ class _ExactRequestsState extends State<_ExactRequests> {
                   ],
                 ),
                 const SizedBox(height: 8),
-                Text('Approving asks for Face ID or your PIN.', style: Type.captionStrong.copyWith(color: g.muted)),
+                Text('Approving asks for your $unlockOrPin.', style: Type.captionStrong.copyWith(color: g.muted)),
               ],
             ),
           ),
@@ -491,7 +559,7 @@ class _PracticeApprovalState extends State<_PracticeApproval> {
     final g = context.g;
     return _PageBody(
       title: 'Try it: slide to approve.',
-      body: 'High-risk actions need a slide and your Face ID. Try it here; nothing runs.',
+      body: 'High-risk actions need a slide and your $unlockName. Try it here; nothing runs.',
       demo: Column(
         children: [
           _Card(
@@ -522,7 +590,7 @@ class _PracticeApprovalState extends State<_PracticeApproval> {
                         children: [
                           AnimatedCheck(color: g.ok, size: 28),
                           const SizedBox(width: 12),
-                          Expanded(child: Text("That's it. For real requests, Face ID or your PIN confirms next.", style: Type.callout.copyWith(color: g.text))),
+                          Expanded(child: Text("That's it. For real requests, your $unlockOrPin confirms next.", style: Type.callout.copyWith(color: g.text))),
                         ],
                       ),
                     )
@@ -533,7 +601,7 @@ class _PracticeApprovalState extends State<_PracticeApproval> {
                         const SizedBox(height: 8),
                         OutlinedButton(onPressed: () {}, child: const Text('Reject')),
                         const SizedBox(height: 8),
-                        Text('High risk: slide, then confirm with Face ID or PIN.', style: Type.captionStrong.copyWith(color: g.muted)),
+                        Text('High risk: slide, then confirm with your $unlockName.', style: Type.captionStrong.copyWith(color: g.muted)),
                       ],
                     ),
             ),

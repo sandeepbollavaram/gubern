@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../api.dart';
+import '../commands.dart';
 import '../stepup.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -13,6 +14,8 @@ import '../ui/kit.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'approval.dart';
+import 'files.dart';
+import 'git.dart';
 
 // ---------------------------------------------------------------------------
 // Transcript model
@@ -40,6 +43,10 @@ class ToolStep {
   String status = 'running'; // running | ok | failed
   int durationMs = 0;
   String output = '';
+
+  /// What a running command has printed so far (tool_output), the last
+  /// 8 KB of it; the live terminal under the step.
+  String live = '';
 }
 
 class ToolsItem extends Item {
@@ -71,6 +78,13 @@ class BrowserItem extends Item {
 class ChangesItem extends Item {
   ChangesItem(super.key, this.runId);
   final String runId;
+}
+
+/// The server's statement after a read-only run asked for (or claimed) a
+/// change: nothing was changed, whatever the reply says.
+class ReadOnlyItem extends Item {
+  ReadOnlyItem(super.key, this.text);
+  final String text;
 }
 
 class StatusItem extends Item {
@@ -138,14 +152,19 @@ class ChatController extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<void> send(String text, ChatMode mode, {String? check, String? workspace, String? network}) async {
+  /// The chat's mode as the server last reported it (R3): ask, assist or
+  /// operate; "" until the first reply.
+  String access = '';
+
+  Future<void> send(String text, ChatMode mode, {String? check, String? workspace, String? network, String? accessChoice}) async {
     final sid = sessionId ??= newSessionId();
     items.add(UserItem(_k('u'), text));
     running = true;
     _changed();
     try {
-      final rs = await api.submit(sid, text, mode, check: check, workspace: workspace, network: network);
+      final rs = await api.submit(sid, text, mode, check: check, workspace: workspace, network: network, access: accessChoice);
       runId = rs.runId;
+      if (rs.access.isNotEmpty) access = rs.access;
       _lastSeq = 0;
       await _consume(rs);
       if (!rs.done && running && rs.runId.isNotEmpty) await _follow(rs.runId);
@@ -257,6 +276,14 @@ class ChatController extends ChangeNotifier {
         } else {
           items.add(ToolsItem(_k('t'))..steps.add(step));
         }
+      case 'tool_output':
+        for (final it in items.reversed.whereType<ToolsItem>()) {
+          final s = it.steps.where((s) => s.id == ev.stepId).firstOrNull;
+          if (s == null) continue;
+          s.live += ev.text;
+          if (s.live.length > 8192) s.live = s.live.substring(s.live.length - 8192);
+          break;
+        }
       case 'tool_end':
         for (final it in items.reversed.whereType<ToolsItem>()) {
           final s = it.steps.where((s) => s.id == ev.stepId).firstOrNull;
@@ -284,6 +311,14 @@ class ChatController extends ChangeNotifier {
       case 'checkpoint_created':
         if (ev.runId.isNotEmpty && ev.status != '0' && !items.any((i) => i is ChangesItem && i.runId == ev.runId)) {
           items.add(ChangesItem(_k('chg'), ev.runId));
+        }
+      case 'read_only_notice':
+        // 'info' is a plain question: said quietly. Otherwise a change was
+        // asked for or claimed: the card offering to allow changes (FG-4).
+        if (ev.status == 'info') {
+          items.add(StatusItem(_k('s'), 'Read only · nothing changed', 'info'));
+        } else {
+          items.add(ReadOnlyItem(_k('ro'), ev.text.isEmpty ? 'This chat is read only: nothing on this computer was changed.' : ev.text));
         }
       case 'skill_activated':
         if (ev.label.isNotEmpty) items.add(SkillItem(_k('sk'), ev.label, ev.skillHash));
@@ -373,6 +408,14 @@ class _ChatScreenState extends State<ChatScreen> {
   late final ChatController _c = ChatController(widget.api, widget.sessionId, onRevoked: widget.onRevoked);
   final _scroll = ScrollController();
   final _input = TextEditingController();
+
+  /// PC files attached with "@" to the next message.
+  final List<AttachedFile> _attached = [];
+
+  /// The chat's mode the person picked (R3), sent with the next message;
+  /// null keeps what the server has for the chat.
+  String? _accessPick;
+  String _lastText = '';
   final _focus = FocusNode();
   late ChatMode _mode = widget.initialMode;
   final _check = TextEditingController();
@@ -407,7 +450,17 @@ class _ChatScreenState extends State<ChatScreen> {
         if (mounted) setState(() => _sandbox = s);
       }).catchError((_) {}),
     );
-    _input.addListener(() => setState(() {}));
+    _input.addListener(() {
+      final t = _input.text;
+      // Typing "@" at the end attaches a PC file.
+      if (t.endsWith('@') && t.length == _lastText.length + 1) {
+        _input.text = t.substring(0, t.length - 1);
+        _input.selection = TextSelection.collapsed(offset: _input.text.length);
+        unawaited(_attach());
+      }
+      _lastText = _input.text;
+      setState(() {});
+    });
     if (widget.initialWorkspace != null) _workspace = widget.initialWorkspace!;
     if (widget.initialText != null && widget.initialText!.trim().isNotEmpty) {
       unawaited(
@@ -478,13 +531,74 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   void _send() {
-    final t = _input.text.trim();
+    var t = _input.text.trim();
     if (t.isEmpty || _c.running) return;
     HapticFeedback.selectionClick();
+    // "/fix …", "/test" and the rest become Agent-mode tasks.
+    var mode = _mode;
+    final cmd = expandCommand(t);
+    if (cmd != null) {
+      mode = cmd.mode;
+      t = cmd.text;
+      if (_mode != mode) setState(() => _mode = mode);
+    }
+    t = withAttachments(t, _attached);
     _input.clear();
-    final check = (_mode == ChatMode.agent || _mode == ChatMode.team) && _showCheck ? _check.text.trim() : '';
+    setState(_attached.clear);
+    final check = (mode == ChatMode.agent || mode == ChatMode.team) && _showCheck ? _check.text.trim() : '';
     final net = _netChoice ?? _netDefault;
-    unawaited(_c.send(t, _mode, check: check.isEmpty ? null : check, workspace: _workspace, network: net != _netDefault ? net : null));
+    final pick = _accessPick;
+    _accessPick = null;
+    unawaited(_c.send(t, mode, check: check.isEmpty ? null : check, workspace: _workspace, network: net != _netDefault ? net : null, accessChoice: pick));
+  }
+
+  /// Ask → Assist → Operate → Ask: what this chat may do (R3, enforced by
+  /// the server).
+  void _cycleAccess() {
+    HapticFeedback.selectionClick();
+    // Until the server reports this chat's mode, show its default: Assist
+    // (decision D17, autonomy level L1).
+    final cur = _accessPick ?? (_c.access.isEmpty ? 'assist' : _c.access);
+    setState(() => _accessPick = switch (cur) { 'ask' => 'assist', 'assist' => 'operate', _ => 'ask' });
+  }
+
+  Future<void> _openGit() async {
+    final name = _workspace.isEmpty ? (_workspaces.where((w) => w.isDefault).firstOrNull?.name ?? '') : _workspace;
+    if (name.isEmpty) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => GitScreen(
+          api: widget.api,
+          workspace: name,
+          onApproval: (id) async {
+            final a = await widget.api.approval(id);
+            if (!mounted) return;
+            await Navigator.push(context, MaterialPageRoute(builder: (_) => ApprovalDetailScreen(api: widget.api, deviceKey: widget.deviceKey, approval: a, back: 'Git')));
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _attach() async {
+    if (_attached.length >= 3) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Up to 3 files per message.')));
+      return;
+    }
+    final f = await pickPcFile(context, widget.api);
+    if (f != null && mounted) {
+      HapticFeedback.lightImpact();
+      setState(() => _attached.add(f));
+      _focus.requestFocus();
+    }
+  }
+
+  void _useCommand(SlashCommand c) {
+    HapticFeedback.selectionClick();
+    _input.text = '/${c.name} ';
+    _input.selection = TextSelection.collapsed(offset: _input.text.length);
+    _focus.requestFocus();
   }
 
   Future<void> _review(ApprovalItem it) async {
@@ -651,6 +765,15 @@ class _ChatScreenState extends State<ChatScreen> {
                           const SizedBox(width: 6),
                         ],
                         GestureDetector(onTap: _workspaces.length > 1 ? _pickWorkspace : null, child: Tag(ws == null ? _workspace : _shortPath(ws.path))),
+                        const SizedBox(width: 6),
+                        Semantics(
+                          button: true,
+                          label: 'Git for this workspace',
+                          child: GestureDetector(
+                            onTap: () => unawaited(_openGit()),
+                            child: Tag('git', icon: LucideIcons.gitBranch, mono: false),
+                          ),
+                        ),
                         if (_model.isNotEmpty) ...[const SizedBox(width: 6), Tag(_model)],
                         if (_mode != ChatMode.chat) ...[const SizedBox(width: 6), Tag(_mode.label, icon: _modeIcon(_mode), mono: false)],
                       ],
@@ -694,6 +817,11 @@ class _ChatScreenState extends State<ChatScreen> {
                                     BrowserItem() => _BrowserCard(it),
                                     ChangesItem() => _ChangesCard(api: widget.api, runId: it.runId),
                                     StatusItem() => _StatusLine(it),
+                                    ReadOnlyItem() => _ReadOnlyCard(
+                                        it,
+                                        allowed: (_accessPick ?? _c.access) == 'operate',
+                                        onAllow: () => setState(() => _accessPick = 'operate'),
+                                      ),
                                   },
                                 ),
                               );
@@ -711,6 +839,13 @@ class _ChatScreenState extends State<ChatScreen> {
                 controller: _input,
                 focus: _focus,
                 mode: _mode,
+                attachments: _attached,
+                onAttach: () => unawaited(_attach()),
+                onRemoveAttachment: (f) => setState(() => _attached.remove(f)),
+                commands: commandSuggestions(_input.text),
+                onCommand: _useCommand,
+                access: _accessPick ?? (_c.access.isEmpty ? 'assist' : _c.access),
+                onAccess: _cycleAccess,
                 running: _c.running,
                 hasHistory: items.isNotEmpty,
                 onMode: _more,
@@ -759,6 +894,59 @@ IconData _modeIcon(ChatMode m) => switch (m) {
 };
 
 /// Offers to continue a run the server stopped in the middle of.
+/// After a read-only run that asked for a change. Allowing changes applies to
+/// the next message only through the person's own tap; the run can't.
+class _ReadOnlyCard extends StatelessWidget {
+  const _ReadOnlyCard(this.it, {required this.allowed, required this.onAllow});
+  final ReadOnlyItem it;
+  final bool allowed;
+  final VoidCallback onAllow;
+
+  @override
+  Widget build(BuildContext context) {
+    final g = context.g;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: g.warn.withValues(alpha: .10),
+        borderRadius: BorderRadius.circular(Radii.md),
+        border: Border.all(color: g.warn.withValues(alpha: .35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(LucideIcons.eye, color: g.warnText, size: 20),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(it.text, style: Type.callout.copyWith(color: g.text, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 4),
+                    Text(
+                      allowed
+                          ? 'Changes are allowed for your next message. Gubern still asks before each change. Send the request again.'
+                          : 'Whatever the reply says, no file was created, edited or deleted and no command ran.',
+                      style: Type.callout.copyWith(color: g.muted),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (!allowed) ...[
+            const SizedBox(height: 12),
+            _SmallButton('Allow changes', filled: true, onTap: onAllow),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 class _ResumeBanner extends StatelessWidget {
   const _ResumeBanner({required this.onResume});
   final VoidCallback onResume;
@@ -847,7 +1035,26 @@ class _UserBubble extends StatelessWidget {
               bottomRight: Radius.circular(Radii.xs),
             ),
           ),
-          child: SelectableText(text, style: Type.body.copyWith(color: g.text)),
+          child: Builder(
+            builder: (context) {
+              final (body, files) = splitAttachments(text);
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SelectableText(body, style: Type.body.copyWith(color: g.text)),
+                  if (files.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [for (final f in files) Tag(f, icon: LucideIcons.paperclip, mono: false)],
+                    ),
+                  ],
+                ],
+              );
+            },
+          ),
         ),
       ),
     );
@@ -1101,7 +1308,11 @@ class _ToolsGroupState extends State<_ToolsGroup> {
                                     ],
                                   ),
                                 ),
-                                if (_expanded == s.id) ...[const SizedBox(height: 4), CodeBlock(s.output, maxLines: 16), const SizedBox(height: 8)],
+                                if (s.status == 'running' && s.live.isNotEmpty) ...[
+                                  const SizedBox(height: 4),
+                                  _LiveTerminal(s.live),
+                                  const SizedBox(height: 8),
+                                ] else if (_expanded == s.id) ...[const SizedBox(height: 4), CodeBlock(s.output, maxLines: 16), const SizedBox(height: 8)],
                               ],
                             ),
                           ),
@@ -1115,6 +1326,44 @@ class _ToolsGroupState extends State<_ToolsGroup> {
   }
 
   static String _dur(int ms) => ms < 1000 ? '$ms ms' : '${(ms / 1000).toStringAsFixed(1)} s';
+}
+
+/// A running command's output as it prints: the last lines, in a terminal
+/// panel with a live dot (owner's request: "live terminal").
+class _LiveTerminal extends StatelessWidget {
+  const _LiveTerminal(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final g = context.g;
+    final lines = text.trimRight().split('\n');
+    final tail = lines.length > 10 ? lines.sublist(lines.length - 10) : lines;
+    return Semantics(
+      liveRegion: true,
+      label: 'Command output',
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+        decoration: BoxDecoration(color: const Color(0xFF0B0F14), borderRadius: BorderRadius.circular(Radii.code), border: Border.all(color: g.border)),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(width: 6, height: 6, decoration: BoxDecoration(color: g.ok, shape: BoxShape.circle)),
+                const SizedBox(width: 6),
+                Text('live', style: Type.caption.copyWith(color: g.ok)),
+                if (lines.length > 10) ...[const Spacer(), Text('last 10 of ${lines.length} lines', style: Type.caption.copyWith(color: g.muted))],
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(tail.join('\n'), style: Type.codeSmall.copyWith(fontWeight: FontWeight.w400, color: const Color(0xFFD7E0EA), height: 1.45)),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// An approval inside the chat: risk and time left, what it does, the path
@@ -1211,6 +1460,10 @@ class _ChangesCardState extends State<_ChangesCard> {
   String _diff = '';
   bool _asked = false;
 
+  /// Per file (Claude Code-style review): kept, or undo asked.
+  final Set<String> _kept = {};
+  final Set<String> _undoAsked = {};
+
   @override
   void initState() {
     super.initState();
@@ -1234,6 +1487,18 @@ class _ChangesCardState extends State<_ChangesCard> {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Undo requested. Approve it in the Inbox to restore the files.')));
     } catch (_) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Couldn't request the undo.")));
+    }
+  }
+
+  Future<void> _undoFile(String path) async {
+    try {
+      await widget.api.restoreRun(widget.runId, 0, files: [path]);
+      HapticFeedback.mediumImpact();
+      if (!mounted) return;
+      setState(() => _undoAsked.add(path));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Undo of $path requested. Approve it in the Inbox.')));
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Couldn't request the undo: $e")));
     }
   }
 
@@ -1273,7 +1538,26 @@ class _ChangesCardState extends State<_ChangesCard> {
                         style: Type.codeSmall.copyWith(fontWeight: FontWeight.w400, color: f.startsWith('A') ? g.ok : (f.startsWith('D') ? g.critical : g.warnText)),
                       ),
                       const SizedBox(width: 8),
-                      Expanded(child: Text(f.substring(2), maxLines: 1, overflow: TextOverflow.ellipsis, style: Type.codeSmall.copyWith(fontWeight: FontWeight.w400, color: g.text))),
+                      Expanded(
+                        child: Text(
+                          f.substring(2),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Type.codeSmall.copyWith(
+                            fontWeight: FontWeight.w400,
+                            color: _kept.contains(f.substring(2)) || _undoAsked.contains(f.substring(2)) ? g.muted : g.text,
+                            decoration: _undoAsked.contains(f.substring(2)) ? TextDecoration.lineThrough : null,
+                          ),
+                        ),
+                      ),
+                      if (_undoAsked.contains(f.substring(2)))
+                        Text('undo asked', style: Type.caption.copyWith(color: g.warnText))
+                      else if (_kept.contains(f.substring(2)))
+                        Text('kept', style: Type.caption.copyWith(color: g.ok))
+                      else ...[
+                        _FileAction(icon: LucideIcons.check, label: 'Keep ${f.substring(2)}', color: g.ok, onTap: () => setState(() => _kept.add(f.substring(2)))),
+                        _FileAction(icon: LucideIcons.undo2, label: 'Undo ${f.substring(2)}', color: g.critical, onTap: () => unawaited(_undoFile(f.substring(2)))),
+                      ],
                       AnimatedRotation(turns: _open == c.step ? .25 : 0, duration: Motion.base, child: Icon(LucideIcons.chevronRight, size: 16, color: g.muted)),
                     ],
                   ),
@@ -1287,6 +1571,30 @@ class _ChangesCardState extends State<_ChangesCard> {
       ),
     );
   }
+}
+
+/// A 36-square icon action on a changed file (Keep, Undo).
+class _FileAction extends StatelessWidget {
+  const _FileAction({required this.icon, required this.label, required this.color, required this.onTap});
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    label: label,
+    excludeSemantics: true,
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
+      child: SizedBox.square(dimension: 36, child: Icon(icon, size: 16, color: color)),
+    ),
+  );
 }
 
 class _BrowserCard extends StatelessWidget {
@@ -1447,6 +1755,13 @@ class _Composer extends StatelessWidget {
     required this.controller,
     required this.focus,
     required this.mode,
+    required this.attachments,
+    required this.onAttach,
+    required this.onRemoveAttachment,
+    required this.commands,
+    required this.onCommand,
+    required this.access,
+    required this.onAccess,
     required this.running,
     required this.hasHistory,
     required this.onMode,
@@ -1460,6 +1775,19 @@ class _Composer extends StatelessWidget {
     required this.onStop,
   });
   final TextEditingController controller;
+
+  /// PC files attached with "@" ([onAttach] opens the picker).
+  final List<AttachedFile> attachments;
+  final VoidCallback onAttach;
+  final ValueChanged<AttachedFile> onRemoveAttachment;
+
+  /// Slash commands matching what's typed ("/" shows them all).
+  final List<SlashCommand> commands;
+  final ValueChanged<SlashCommand> onCommand;
+
+  /// The chat's mode (R3) and the tap that changes it.
+  final String access;
+  final VoidCallback onAccess;
 
   /// Agent mode's optional completion check ("done when this passes").
   final TextEditingController check;
@@ -1515,6 +1843,70 @@ class _Composer extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          AnimatedSize(
+            duration: Motion.base,
+            curve: Motion.curve,
+            child: commands.isEmpty
+                ? const SizedBox(width: double.infinity)
+                : Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final c in commands)
+                          InkWell(
+                            borderRadius: BorderRadius.circular(Radii.sm),
+                            onTap: () => onCommand(c),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                    decoration: BoxDecoration(color: g.selected, borderRadius: BorderRadius.circular(Radii.xs)),
+                                    child: Text('/${c.name}', style: Type.codeSmall.copyWith(color: g.brandText)),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(child: Text(c.summary, style: Type.callout.copyWith(color: g.secondary))),
+                                  Icon(LucideIcons.workflow, size: 14, color: g.muted),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+          ),
+          if (attachments.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final f in attachments)
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(8, 4, 4, 4),
+                      decoration: BoxDecoration(color: g.surfaceHigh, borderRadius: BorderRadius.circular(Radii.pill), border: Border.all(color: g.border)),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(LucideIcons.fileText, size: 14, color: g.ok),
+                          const SizedBox(width: 6),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 160),
+                            child: Text(f.name, overflow: TextOverflow.ellipsis, style: Type.captionStrong.copyWith(color: g.text)),
+                          ),
+                          GestureDetector(
+                            onTap: () => onRemoveAttachment(f),
+                            child: Padding(padding: const EdgeInsets.all(4), child: Icon(LucideIcons.x, size: 14, color: g.muted, semanticLabel: 'Remove ${f.name}')),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
           Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
@@ -1538,7 +1930,7 @@ class _Composer extends StatelessWidget {
                   textInputAction: TextInputAction.newline,
                   style: Type.body.copyWith(color: g.text),
                   decoration: InputDecoration(
-                    hintText: hasHistory ? 'Reply' : mode.hint,
+                    hintText: hasHistory ? 'Reply  ·  / for commands, @ for files' : '${mode.hint}  ·  /  @',
                     hintStyle: Type.body.copyWith(color: g.muted),
                     filled: false,
                     isDense: true,
@@ -1613,6 +2005,22 @@ class _Composer extends StatelessWidget {
           const SizedBox(height: 8),
           Row(
             children: [
+              chip(
+                switch (access) { 'ask' => LucideIcons.messageCircle, 'assist' => LucideIcons.eye, _ => LucideIcons.shieldCheck },
+                // Plain words for what the chat may do (redesign 2026-12-14).
+                switch (access) { 'ask' => 'Answer only', 'assist' => 'Read only', _ => 'Ask before changes' },
+                onTap: onAccess,
+                on: access == 'operate',
+                color: access == 'operate' ? g.warnText : null,
+                semantics: switch (access) {
+                  'ask' => 'Answer only: no tools. Tap to change.',
+                  'assist' => 'Read only: reads and searches, changes nothing. Tap to change.',
+                  _ => 'Ask before changes: may change files and run commands, each after your approval. Tap to change.',
+                },
+              ),
+              const SizedBox(width: 8),
+              chip(LucideIcons.atSign, 'File', onTap: onAttach, semantics: 'Attach a file from your computer'),
+              const SizedBox(width: 8),
               if (network != null)
                 chip(
                   network == 'on' ? LucideIcons.globe : LucideIcons.globeLock,

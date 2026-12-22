@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -8,6 +9,15 @@ import 'stepup.dart';
 import 'ui/brand.dart';
 import 'ui/kit.dart';
 import 'ui/theme.dart';
+
+/// What this phone's own unlock is called, for the words on screen: an
+/// iPhone has Face ID, an Android phone a fingerprint (owner's real-device
+/// finding, OnePlus Nord CE4: "Face ID" read wrong there).
+String get unlockName => defaultTargetPlatform == TargetPlatform.iOS ? 'Face ID' : 'fingerprint';
+
+/// [unlockName] with its fallback: "Face ID or passcode" / "fingerprint or
+/// screen lock".
+String get unlockOrPin => defaultTargetPlatform == TargetPlatform.iOS ? 'Face ID or passcode' : 'fingerprint or screen lock';
 
 /// When Gubern locks itself after leaving the foreground (Settings → Lock
 /// Gubern). Unlocking asks for Face ID, a fingerprint or the device PIN

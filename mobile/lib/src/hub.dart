@@ -19,6 +19,27 @@ class Hub extends ChangeNotifier {
   List<AttentionItem> attention = const [];
   bool loaded = false;
   bool online = true;
+
+  /// The owner's auto-approve switch (null: unknown or not on this server).
+  AutoApproveInfo? autoApprove;
+
+  /// Turns auto-approve off from this phone, then refreshes.
+  Future<void> turnOffAutoApprove() async {
+    autoApprove = await api.turnOffAutoApprove();
+    if (!_disposed) notifyListeners();
+    unawaited(refresh());
+  }
+
+  /// The emergency stop (null: unknown, or no agent runtime on this server).
+  EmergencyInfo? emergency;
+
+  /// Stops all agent work from this phone, then refreshes.
+  Future<void> stopAllAgents({String reason = ''}) async {
+    emergency = await api.stopAllAgents(reason: reason);
+    if (!_disposed) notifyListeners();
+    unawaited(refresh());
+  }
+
   DateTime? updated;
   Timer? _t;
   bool _disposed = false;
@@ -51,12 +72,15 @@ class Hub extends ChangeNotifier {
       final results = await Future.wait([
         api.pendingApprovals(),
         api.attention().catchError((_) => <AttentionItem>[]),
+        api.emergencyState().catchError((_) => emergency),
         if (me == null) api.me().then<Object?>((m) => m).catchError((_) => null),
       ]);
       final p = results[0] as List<ApprovalView>..sort((a, b) => a.expiresAt.compareTo(b.expiresAt));
       pending = p;
+      autoApprove = api.autoApprove;
       attention = results[1] as List<AttentionItem>;
-      if (results.length > 2 && results[2] is Me) me = results[2] as Me;
+      emergency = results[2] as EmergencyInfo?;
+      if (results.length > 3 && results[3] is Me) me = results[3] as Me;
       online = true;
       updated = DateTime.now();
     } on RevokedException {

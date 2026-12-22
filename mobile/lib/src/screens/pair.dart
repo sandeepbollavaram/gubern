@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -7,6 +8,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../api.dart';
 import '../credential_store.dart';
+import '../lock.dart';
 import '../pairing_link.dart';
 import '../stepup.dart';
 import '../ui/brand.dart';
@@ -567,14 +569,14 @@ class ApprovalSecurityScreen extends StatelessWidget {
                 children: [
                   const BrandHeader(),
                   const SizedBox(height: 64),
-                  FadeSlideIn(child: Icon(LucideIcons.scanFace, size: 48, color: g.brandText)),
+                  FadeSlideIn(child: Icon(defaultTargetPlatform == TargetPlatform.iOS ? LucideIcons.scanFace : LucideIcons.fingerprintPattern, size: 48, color: g.brandText)),
                   const SizedBox(height: 24),
-                  FadeSlideIn(delay: const Duration(milliseconds: 60), child: Text('Protect approvals with Face ID', style: Type.title2.copyWith(color: g.text))),
+                  FadeSlideIn(delay: const Duration(milliseconds: 60), child: Text('Protect approvals with your $unlockName', style: Type.title2.copyWith(color: g.text))),
                   const SizedBox(height: 12),
                   FadeSlideIn(
                     delay: const Duration(milliseconds: 100),
                     child: Text(
-                      'Approving asks for Face ID, your fingerprint or your device PIN, so nobody else can approve from your phone.',
+                      'Approving asks for your $unlockOrPin, so nobody else can approve from your phone.',
                       style: Type.body.copyWith(color: g.secondary),
                     ),
                   ),
@@ -593,7 +595,7 @@ class ApprovalSecurityScreen extends StatelessWidget {
   }
 }
 
-/// "Require Face ID to approve", always on: every approval is signed by the
+/// "Require fingerprint (Face ID on iPhone) to approve", always on: every approval is signed by the
 /// hardware key, which asks for biometrics or the PIN.
 class RequireBiometricsRow extends StatelessWidget {
   const RequireBiometricsRow({super.key, this.card = true});
@@ -609,10 +611,10 @@ class RequireBiometricsRow extends StatelessWidget {
           height: 44,
           child: Row(
             children: [
-              Expanded(child: Text('Require Face ID to approve', style: (card ? Type.bodyStrong : Type.body).copyWith(color: g.text))),
+              Expanded(child: Text('Require $unlockName to approve', style: (card ? Type.bodyStrong : Type.body).copyWith(color: g.text))),
               Tooltip(
                 message: 'Always on: the signing key asks for it',
-                child: Semantics(label: 'Require Face ID to approve, always on', child: const ExcludeSemantics(child: Switch(value: true, onChanged: null))),
+                child: Semantics(label: 'Require $unlockName to approve, always on', child: const ExcludeSemantics(child: Switch(value: true, onChanged: null))),
               ),
             ],
           ),

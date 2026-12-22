@@ -36,6 +36,9 @@ class _GubernAppState extends State<GubernApp> {
 
   /// The intro plays once, on the very first launch.
   bool _intro = false;
+
+  /// The intro ended a moment ago: its mark flies into onboarding.
+  bool _fromIntro = false;
   final _themeMode = ValueNotifier(ThemeMode.dark);
   late final LockController _lock = LockController(widget.store);
 
@@ -123,9 +126,12 @@ class _GubernAppState extends State<GubernApp> {
           child: _loading
               ? const Scaffold(key: ValueKey('blank'), body: Ambient(child: SizedBox.expand()))
               : _intro
-              ? LaunchScreen(key: const ValueKey('intro'), onDone: () => setState(() => _intro = false))
+              ? LaunchScreen(key: const ValueKey('intro'), onDone: () => setState(() {
+                  _intro = false;
+                  _fromIntro = true;
+                }))
               : _api == null && !_onboarded
-              ? OnboardingScreen(key: const ValueKey('onboarding'), onDone: _finishOnboarding)
+              ? OnboardingScreen(key: const ValueKey('onboarding'), onDone: _finishOnboarding, fromIntro: _fromIntro)
               : _api == null
               ? PairScreen(key: const ValueKey('pair'), store: widget.store, deviceKey: widget.deviceKey, onPaired: _paired)
               : AppShell(key: ValueKey(_api), api: _api!, deviceKey: widget.deviceKey, onUnpaired: _unpaired, themeMode: _themeMode, lock: _lock),

@@ -9,11 +9,16 @@ import '../hub.dart';
 import '../lock.dart';
 import '../stepup.dart';
 import '../ui/kit.dart';
+import '../ui/scroll_motion.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'approval.dart';
+import 'auto_approve.dart';
 import 'chat.dart';
 import 'chats.dart';
+import 'emergency_stop.dart';
+import 'files.dart';
+import 'search.dart';
 import 'operate.dart';
 import 'settings.dart';
 
@@ -28,6 +33,20 @@ class AppScope {
   final Hub hub;
   final ValueNotifier<ThemeMode> themeMode;
   final VoidCallback onUnpaired;
+
+  /// A folder the Files tab should show next (set from Search).
+  final ValueNotifier<String?> filesFolder = ValueNotifier(null);
+
+  /// Switches tabs (set by the shell).
+  void Function(int tab)? goTab;
+
+  /// Shows [path] in the Files tab.
+  void showFolder(String path) {
+    filesFolder.value = path;
+    goTab?.call(2);
+  }
+
+  Future<void> openSearch(BuildContext context) => Navigator.push(context, MaterialPageRoute(builder: (_) => SearchScreen(scope: this)));
 
   Future<void> openChat(BuildContext context, {String? sessionId, String? title, ChatMode mode = ChatMode.chat}) => Navigator.push(
     context,
@@ -55,6 +74,9 @@ class AppScope {
     unawaited(hub.refresh());
   }
 
+  /// Every chat, as its own screen (the tab bar's Chat tab is home).
+  Future<void> openChatHistory(BuildContext context) => Navigator.push(context, MaterialPageRoute(builder: (_) => ChatHistoryScreen(scope: this)));
+
   Future<void> openSettings(BuildContext context) => Navigator.push(context, MaterialPageRoute(builder: (_) => SettingsScreen(scope: this)));
 }
 
@@ -73,7 +95,8 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin {
   late final Hub _hub = Hub(widget.api, onRevoked: widget.onUnpaired)..start();
-  late final AppScope _scope = AppScope(api: widget.api, deviceKey: widget.deviceKey, hub: _hub, themeMode: widget.themeMode, onUnpaired: widget.onUnpaired, lock: widget.lock);
+  late final AppScope _scope = AppScope(api: widget.api, deviceKey: widget.deviceKey, hub: _hub, themeMode: widget.themeMode, onUnpaired: widget.onUnpaired, lock: widget.lock)
+    ..goTab = _go;
   late final AnimationController _fade = AnimationController(vsync: this, duration: Motion.base, value: 1);
   int _tab = 0;
 
@@ -109,8 +132,8 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
               children: [
                 // Only the tab on screen takes part in shared-element flights.
                 HeroMode(enabled: _tab == 0, child: HomeTab(scope: _scope, onGo: _go)),
-                HeroMode(enabled: _tab == 1, child: ChatsTab(scope: _scope)),
-                HeroMode(enabled: _tab == 2, child: InboxTab(scope: _scope)),
+                HeroMode(enabled: _tab == 1, child: InboxTab(scope: _scope)),
+                HeroMode(enabled: _tab == 2, child: FilesTab(scope: _scope)),
                 HeroMode(enabled: _tab == 3, child: OperateTab(scope: _scope)),
               ],
             ),
@@ -120,9 +143,11 @@ class _AppShellState extends State<AppShell> with SingleTickerProviderStateMixin
           index: _tab,
           onTap: _go,
           tabs: [
-            const GlassTab(LucideIcons.house, 'Home'),
-            const GlassTab(LucideIcons.messageSquare, 'Chats'),
+            // Four destinations, chat first (the 2026 redesign; mockup
+            // approved 2026-12-14). All chats open from Chat.
+            const GlassTab(LucideIcons.messageSquare, 'Chat'),
             GlassTab(LucideIcons.inbox, 'Inbox', badge: _hub.needsYou),
+            const GlassTab(LucideIcons.hardDrive, 'Files'),
             const GlassTab(LucideIcons.activity, 'Operate'),
           ],
         ),
@@ -270,17 +295,19 @@ class _HomeTabState extends State<HomeTab> {
     final first = name.split(' ').first;
     return SafeArea(
       bottom: false,
-      child: RefreshIndicator(
-        color: g.brand,
+      child: GubernRefresh(
         onRefresh: () => Future.wait([hub.refresh(), _load()]),
         child: ListView(
           padding: EdgeInsets.fromLTRB(16, 0, 16, GlassTabBar.reserve(context)),
           children: [
             SizedBox(
               height: 40,
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: Semantics(
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                HeaderIcon(LucideIcons.search, tooltip: 'Search', onTap: () => unawaited(s.openSearch(context))),
+                const SizedBox(width: 4),
+                Semantics(
                   button: true,
                   label: 'Settings and account',
                   excludeSemantics: true,
@@ -295,6 +322,7 @@ class _HomeTabState extends State<HomeTab> {
                     ),
                   ),
                 ),
+                ],
               ),
             ),
             const SizedBox(height: 6),
@@ -302,7 +330,7 @@ class _HomeTabState extends State<HomeTab> {
             const SizedBox(height: 6),
             FadeSlideIn(delay: const Duration(milliseconds: 40), child: _SystemLine(hub: hub, health: _health, status: _status, cost: _cost)),
             const SizedBox(height: 24),
-            FadeSlideIn(delay: const Duration(milliseconds: 80), child: _NeedsYou(scope: s, onOpenInbox: () => widget.onGo(2))),
+            FadeSlideIn(delay: const Duration(milliseconds: 80), child: _NeedsYou(scope: s, onOpenInbox: () => widget.onGo(1))),
             if (_running.isNotEmpty) ...[
               const SizedBox(height: 24),
               const SectionLabel('Running now'),
@@ -328,7 +356,7 @@ class _HomeTabState extends State<HomeTab> {
                 ),
             ],
             const SizedBox(height: 24),
-            SectionLabel('Recent', trailing: _recent != null && _recent!.isNotEmpty ? _TextLink('All', onTap: () => widget.onGo(1)) : null),
+            SectionLabel('Recent', trailing: _recent != null && _recent!.isNotEmpty ? _TextLink('All', onTap: () => unawaited(s.openChatHistory(context))) : null),
             if (_recent == null)
               const SkeletonList(count: 1)
             else if (_recent!.isEmpty)
@@ -431,9 +459,30 @@ class _NeedsYou extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        EmergencyStopBanner(hub: hub),
+        AutoApproveBanner(hub: hub),
         SectionLabel('Needs you', count: hub.loaded && n > 0 ? n : null),
         if (!hub.loaded)
           const Panel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Skeleton(width: 120), SizedBox(height: 12), Skeleton(width: 220)]))
+        else if (n == 0 && !hub.online)
+          // Offline: "nothing waiting" can't be known, so don't say it.
+          Panel(
+            child: Row(
+              children: [
+                IconTile(LucideIcons.wifiOff, color: g.warnText),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text("Can't check right now", style: Type.bodyStrong.copyWith(color: g.text)),
+                      Text(offlineNote(hub), style: Type.callout.copyWith(color: g.muted)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          )
         else if (n == 0)
           Panel(
             child: Row(
@@ -844,8 +893,7 @@ class _InboxTabState extends State<InboxTab> {
     final g = context.g;
     return SafeArea(
       bottom: false,
-      child: RefreshIndicator(
-        color: g.brand,
+      child: CollapsingTitle(title: 'Inbox', child: GubernRefresh(
         onRefresh: () => _seg == 2 ? _loadActivity() : hub.refresh(),
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
@@ -853,16 +901,23 @@ class _InboxTabState extends State<InboxTab> {
           children: [
             LargeTitle(
               'Inbox',
-              trailing: _seg == 0
-                  ? Stack(
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  HeaderIcon(LucideIcons.search, tooltip: 'Search', onTap: () => unawaited(s.openSearch(context))),
+                  if (_seg == 0)
+                    Stack(
                       children: [
                         HeaderIcon(LucideIcons.slidersHorizontal, tooltip: 'Filter approvals', onTap: _filter),
                         if (_risk != 'all') Positioned(right: 10, top: 10, child: Container(width: 7, height: 7, decoration: BoxDecoration(color: g.brand, shape: BoxShape.circle))),
                       ],
-                    )
-                  : null,
+                    ),
+                ],
+              ),
             ),
             const SizedBox(height: 16),
+            EmergencyStopBanner(hub: widget.scope.hub),
+            AutoApproveBanner(hub: widget.scope.hub),
             Segments(
               labels: [
                 'Approvals${hub.pending.isEmpty ? '' : ' ${hub.pending.length}'}',
@@ -879,7 +934,7 @@ class _InboxTabState extends State<InboxTab> {
             AnimatedSwitcher(duration: Motion.base, child: KeyedSubtree(key: ValueKey(_seg), child: _body(context))),
           ],
         ),
-      ),
+      )),
     );
   }
 
@@ -891,6 +946,14 @@ class _InboxTabState extends State<InboxTab> {
       case 0:
         if (!hub.loaded) return const SkeletonList(count: 3);
         final list = hub.pending.where(_keep).toList();
+        if (hub.pending.isEmpty && !hub.online) {
+          return EmptyState(
+            icon: LucideIcons.wifiOff,
+            color: g.warnText,
+            title: "Can't check right now",
+            body: offlineNote(hub),
+          );
+        }
         if (hub.pending.isEmpty) {
           return EmptyState(
             icon: LucideIcons.shieldCheck,
@@ -902,13 +965,21 @@ class _InboxTabState extends State<InboxTab> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (!hub.online)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Text(offlineNote(hub), style: Type.callout.copyWith(color: g.warnText)),
+              ),
             SectionLabel('Waiting', count: list.length, gap: 12),
             if (list.isEmpty) Text('Nothing at this risk level. Change the filter to see the rest.', style: Type.callout.copyWith(color: g.muted)),
             for (final (i, a) in list.indexed)
               FadeSlideIn.indexed(
                 i,
                 key: ValueKey(a.id),
-                child: Padding(padding: const EdgeInsets.only(bottom: 12), child: ApprovalCard(a: a, onTap: () => s.openApproval(context, a))),
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: InboxSwipe(a: a, scope: s, child: ApprovalCard(a: a, onTap: () => s.openApproval(context, a))),
+                ),
               ),
           ],
         );
@@ -1048,4 +1119,110 @@ class ActivityRow extends StatelessWidget {
       ),
     );
   }
+}
+
+/// What the phone can honestly say while the server can't be reached: that it
+/// is reconnecting, and how old its last answer is. Pending approvals may be
+/// waiting that it can't see.
+String offlineNote(Hub hub) {
+  final t = hub.updated;
+  final when = t == null ? "It hasn't reached the server yet" : 'Last checked ${_hhmm(t)}';
+  return 'Reconnecting to ${hub.host}. $when; approvals may be waiting.';
+}
+
+String _hhmm(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+/// Swiping an Inbox row opens its actions (R15, UX spec §4.3): Review,
+/// Reject (after a confirmation) and Copy hash. No gesture approves: the row
+/// never dismisses, and approving is only possible on the approval screen
+/// with its slider or button.
+class InboxSwipe extends StatelessWidget {
+  const InboxSwipe({super.key, required this.a, required this.scope, required this.child});
+  final ApprovalView a;
+  final AppScope scope;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Dismissible(
+      key: ValueKey('swipe-${a.id}'),
+      direction: DismissDirection.horizontal,
+      // Never dismissed: the swipe only opens the actions.
+      confirmDismiss: (_) async {
+        await _actions(context);
+        return false;
+      },
+      // Long-press opens the same menu, with a light haptic (R15).
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onLongPress: () {
+          HapticFeedback.lightImpact();
+          unawaited(_actions(context));
+        },
+        child: child,
+      ),
+    );
+  }
+
+  Future<void> _actions(BuildContext context) async {
+    final g = context.g;
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(leading: const Icon(LucideIcons.listChecks), title: const Text('Review'), onTap: () => Navigator.pop(context, 'review')),
+            ListTile(leading: Icon(LucideIcons.x, color: g.critical), title: const Text('Reject…'), onTap: () => Navigator.pop(context, 'reject')),
+            ListTile(leading: const Icon(LucideIcons.copy), title: const Text('Copy hash'), onTap: () => Navigator.pop(context, 'copy')),
+          ],
+        ),
+      ),
+    );
+    if (!context.mounted || choice == null) return;
+    switch (choice) {
+      case 'review':
+        await scope.openApproval(context, a);
+      case 'copy':
+        await Clipboard.setData(ClipboardData(text: a.actionHash));
+      case 'reject':
+        final sure = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Reject this request?'),
+            content: Text('The agent is told it was rejected and nothing is run: ${approvalTitle(a)}'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+              TextButton(key: const ValueKey('confirm-reject'), onPressed: () => Navigator.pop(context, true), child: const Text('Reject')),
+            ],
+          ),
+        );
+        if (sure == true && context.mounted) {
+          try {
+            await scope.api.reject(a);
+          } catch (_) {
+            // The approval screen shows the state on the next refresh.
+          }
+          unawaited(scope.hub.refresh());
+        }
+    }
+  }
+}
+
+/// Every chat, pushed from the Chat tab.
+class ChatHistoryScreen extends StatelessWidget {
+  const ChatHistoryScreen({super.key, required this.scope});
+  final AppScope scope;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: Ambient(
+      child: Column(
+        children: [
+          SafeArea(bottom: false, child: NavHeader(title: '', back: 'Chat')),
+          Expanded(child: MediaQuery.removePadding(context: context, removeTop: true, child: ChatsTab(scope: scope))),
+        ],
+      ),
+    ),
+  );
 }

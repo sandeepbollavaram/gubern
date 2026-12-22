@@ -1,7 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gubern_mobile/src/app_screens.dart';
+import 'package:gubern_mobile/src/screens/onboarding.dart';
+import 'package:gubern_mobile/src/ui/brand.dart';
+import 'package:gubern_mobile/src/ui/celebrate.dart';
 import 'package:gubern_mobile/src/ui/kit.dart';
+import 'package:gubern_mobile/src/ui/scroll_motion.dart';
 import 'package:gubern_mobile/src/ui/theme.dart';
 import 'package:gubern_mobile/src/ui/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -17,6 +23,128 @@ Widget host(Widget child, {bool reduced = false}) => MaterialApp(
 );
 
 void main() {
+  Widget tall(Widget child, {bool reduced = false}) => host(SizedBox(height: 500, child: child), reduced: reduced);
+  Widget list() => ListView(
+    physics: const AlwaysScrollableScrollPhysics(),
+    children: [const LargeTitle('Inbox'), for (var i = 0; i < 30; i++) SizedBox(height: 48, child: Text('row $i'))],
+  );
+
+  group('R15 collapsing title', () {
+    double? opacity(WidgetTester t) {
+      final f = find.byKey(const ValueKey('collapsed-title'));
+      return f.evaluate().isEmpty ? null : t.widget<Opacity>(f).opacity;
+    }
+
+    testWidgets('fades in over the first 52 points of scroll', (tester) async {
+      await tester.pumpWidget(tall(CollapsingTitle(title: 'Inbox', child: list())));
+      expect(opacity(tester), isNull);
+      final position = tester.state<ScrollableState>(find.byType(Scrollable)).position;
+      position.jumpTo(26);
+      await tester.pump();
+      expect(opacity(tester), closeTo(.5, .01));
+      position.jumpTo(200);
+      await tester.pump();
+      expect(opacity(tester), 1);
+      position.jumpTo(0);
+      await tester.pump();
+      expect(opacity(tester), isNull);
+    });
+
+    testWidgets('snaps under Reduce Motion', (tester) async {
+      await tester.pumpWidget(tall(CollapsingTitle(title: 'Inbox', child: list()), reduced: true));
+      final position = tester.state<ScrollableState>(find.byType(Scrollable)).position;
+      position.jumpTo(51);
+      await tester.pump();
+      expect(opacity(tester), isNull);
+      position.jumpTo(52);
+      await tester.pump();
+      expect(opacity(tester), 1);
+    });
+  });
+
+  group('R15 hexagon pull-to-refresh', () {
+    final hex = find.byKey(const ValueKey('hex-refresh'));
+    double drawn(WidgetTester t) => (t.widget<CustomPaint>(hex).painter! as HexagonPainter).progress;
+
+    for (final reduced in [false, true]) {
+      testWidgets('draws with the pull and lasts exactly as long as the request${reduced ? ' (Reduce Motion)' : ''}', (tester) async {
+        final done = Completer<void>();
+        var calls = 0;
+        await tester.pumpWidget(tall(GubernRefresh(onRefresh: () {
+          calls++;
+          return done.future;
+        }, child: list()), reduced: reduced));
+        expect(hex, findsNothing);
+        final drag = await tester.startGesture(tester.getCenter(find.text('row 2')));
+        for (var i = 0; i < 4; i++) {
+          await drag.moveBy(const Offset(0, 15));
+          await tester.pump();
+        }
+        expect(drawn(tester), inExclusiveRange(0, 1));
+        expect(calls, 0);
+        for (var i = 0; i < 10; i++) {
+          await drag.moveBy(const Offset(0, 40));
+          await tester.pump();
+        }
+        expect(drawn(tester), 1);
+        await drag.up();
+        for (var i = 0; i < 5; i++) {
+          await tester.pump(const Duration(milliseconds: 200));
+        }
+        expect(calls, 1);
+        // Seconds later it is still there: only the request ends it.
+        await tester.pump(const Duration(seconds: 5));
+        expect(hex, findsOneWidget);
+        expect(tester.hasRunningAnimations, !reduced);
+        done.complete();
+        for (var i = 0; i < 6; i++) {
+          await tester.pump(const Duration(milliseconds: 300));
+        }
+        expect(hex, findsNothing);
+        expect(tester.hasRunningAnimations, isFalse);
+      });
+    }
+  });
+
+  group('R15 intro handoff', () {
+    Widget screen(Widget home, {bool reduced = false}) => MaterialApp(
+      theme: buildTheme(Brightness.dark),
+      builder: (c, w) => MediaQuery(data: MediaQuery.of(c).copyWith(disableAnimations: reduced), child: w!),
+      home: home,
+    );
+    final flying = find.byKey(const ValueKey('flying-mark'));
+
+    testWidgets('starts where the intro left the mark and lands in the header', (tester) async {
+      await tester.pumpWidget(screen(const LaunchScreen()));
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+      final intro = tester.getCenter(find.byType(GubernMark));
+      await tester.pumpWidget(const SizedBox());
+
+      await tester.pumpWidget(screen(OnboardingScreen(onDone: () {}, fromIntro: true)));
+      await tester.pump();
+      expect(flying, findsOneWidget);
+      expect((tester.getCenter(flying) - intro).distance, lessThan(12), reason: 'the handoff jumps');
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 300));
+      }
+      expect(flying, findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('no flight under Reduce Motion or on a later visit', (tester) async {
+      await tester.pumpWidget(screen(OnboardingScreen(onDone: () {}, fromIntro: true), reduced: true));
+      await tester.pump();
+      expect(flying, findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(screen(OnboardingScreen(onDone: () {})));
+      await tester.pump();
+      expect(flying, findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    });
+  });
+
   test('spring curves start at 0, end at 1 and settle within a second', () {
     for (final s in [Motion.snap, Motion.glide, Motion.sheet, Motion.settle, Motion.gentle]) {
       expect(s.transform(0), 0);
@@ -134,12 +262,20 @@ void main() {
         ),
       ),
     ));
-    await tester.tap(find.text('Operate'));
+    // Icons only (owner's call, 2026-11-14): tap the Operate icon.
+    final operate = find.byIcon(LucideIcons.activity);
+    expect(find.text('Operate'), findsNothing);
+    await tester.tap(operate);
     await tester.pumpAndSettle();
     expect(index, 3);
     final pill = find.byWidgetPredicate((w) => w is Container && w.constraints?.maxWidth == 64 && w.constraints?.maxHeight == 52);
-    expect(tester.getCenter(pill).dx, closeTo(tester.getCenter(find.text('Operate')).dx, 1));
+    expect(tester.getCenter(pill).dx, closeTo(tester.getCenter(operate).dx, 1));
     expect(find.text('2'), findsOneWidget);
+    // Icons only: each icon is centred in the bar, not at its top (owner's
+    // finding on the OnePlus, 2026-11-14), and so is the pill under it.
+    for (final icon in [LucideIcons.house, LucideIcons.messageSquare, LucideIcons.inbox, LucideIcons.activity]) {
+      expect(tester.getCenter(find.byIcon(icon)).dy, closeTo(tester.getCenter(pill).dy, 1), reason: '$icon');
+    }
   });
 
   testWidgets('segments report the tapped segment', (tester) async {
@@ -211,5 +347,27 @@ void main() {
       expect(o.opacity, 1);
     }
     expect(tester.hasRunningAnimations, isFalse);
+  });
+
+  // The approval burst: plays once, lets taps through, and removes itself.
+  testWidgets('approval burst: plays, never blocks a tap, then reports done', (tester) async {
+    var done = 0, taps = 0;
+    await tester.pumpWidget(host(Stack(children: [
+      Center(child: TextButton(onPressed: () => taps++, child: const Text('Done'))),
+      Positioned.fill(child: ApprovalBurst(color: Colors.green, accents: const [Colors.blue], onDone: () => done++)),
+    ])));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.tap(find.text('Done'));
+    expect(taps, 1, reason: 'the burst must not take taps');
+    expect(done, 0);
+    await tester.pumpAndSettle();
+    expect(done, 1);
+  });
+
+  testWidgets('approval burst: under Reduce Motion it is short', (tester) async {
+    var done = 0;
+    await tester.pumpWidget(host(ApprovalBurst(color: Colors.green, accents: const [], onDone: () => done++), reduced: true));
+    await tester.pump(const Duration(milliseconds: 750));
+    expect(done, 1);
   });
 }

@@ -6,6 +6,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../api.dart';
 import '../ui/kit.dart';
+import '../ui/scroll_motion.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'shell.dart';
@@ -94,18 +95,25 @@ class _OperateTabState extends State<OperateTab> {
 
   @override
   Widget build(BuildContext context) {
-    final g = context.g;
     var i = 0;
     Widget stag(Widget w) => FadeSlideIn.indexed(i++, child: Padding(padding: const EdgeInsets.only(bottom: 28), child: w));
     return SafeArea(
       bottom: false,
-      child: RefreshIndicator(
-        color: g.brand,
+      child: CollapsingTitle(title: 'Operate', child: GubernRefresh(
         onRefresh: _load,
         child: ListView(
           padding: EdgeInsets.fromLTRB(16, 0, 16, GlassTabBar.reserve(context)),
           children: [
-            LargeTitle('Operate', trailing: HeaderIcon(LucideIcons.refreshCw, tooltip: 'Refresh', onTap: _load)),
+            LargeTitle(
+              'Operate',
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  HeaderIcon(LucideIcons.search, tooltip: 'Search', onTap: () => unawaited(widget.scope.openSearch(context))),
+                  HeaderIcon(LucideIcons.refreshCw, tooltip: 'Refresh', onTap: _load),
+                ],
+              ),
+            ),
             const SizedBox(height: 28),
             if (!_loaded)
               const SkeletonList(count: 4)
@@ -126,7 +134,7 @@ class _OperateTabState extends State<OperateTab> {
             ],
           ],
         ),
-      ),
+      )),
     );
   }
 }

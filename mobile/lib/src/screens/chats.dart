@@ -6,6 +6,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../api.dart';
 import '../ui/kit.dart';
+import '../ui/scroll_motion.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'shell.dart';
@@ -81,14 +82,13 @@ class _ChatsTabState extends State<ChatsTab> {
       children: [
         SafeArea(
           bottom: false,
-          child: RefreshIndicator(
-            color: g.brand,
+          child: CollapsingTitle(title: 'Chats', child: GubernRefresh(
             onRefresh: _load,
             child: ListView(
               physics: const AlwaysScrollableScrollPhysics(),
               padding: EdgeInsets.fromLTRB(16, 0, 16, GlassTabBar.reserve(context) + 48),
               children: [
-                const LargeTitle('Chats'),
+                LargeTitle('Chats', trailing: HeaderIcon(LucideIcons.search, tooltip: 'Search every message', onTap: () => unawaited(widget.scope.openSearch(context)))),
                 const SizedBox(height: 16),
                 _SearchField(onChanged: (v) => setState(() => _q = v)),
                 const SizedBox(height: 28),
@@ -120,7 +120,7 @@ class _ChatsTabState extends State<ChatsTab> {
                   ],
               ],
             ),
-          ),
+          )),
         ),
         Positioned(
           right: 16,

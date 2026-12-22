@@ -6,7 +6,9 @@ import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../api.dart';
+import '../lock.dart';
 import '../stepup.dart';
+import '../ui/celebrate.dart';
 import '../ui/kit.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
@@ -20,11 +22,19 @@ enum _Outcome { pending, approved, rejected, expired, offline, elsewhere, failed
 /// PIN). High and critical risk need a slide, so a stray tap can never
 /// approve.
 class ApprovalDetailScreen extends StatefulWidget {
-  const ApprovalDetailScreen({super.key, required this.api, required this.deviceKey, required this.approval, this.back = 'Inbox'});
+  const ApprovalDetailScreen({super.key, required this.api, required this.deviceKey, required this.approval, this.back = 'Inbox', this.review = false, this.onDecided});
   final GubernApi api;
   final DeviceKey deviceKey;
   final ApprovalView approval;
   final String back;
+
+  /// This is the Review screen (R15), pushed from the summary: every detail,
+  /// with the same decision bar and rules.
+  final bool review;
+
+  /// Called when the approval is decided on this screen, so the summary
+  /// behind a Review screen shows the same result.
+  final void Function(ApprovalView done, String reason)? onDecided;
 
   @override
   State<ApprovalDetailScreen> createState() => _ApprovalDetailScreenState();
@@ -33,12 +43,24 @@ class ApprovalDetailScreen extends StatefulWidget {
 class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
   late ApprovalView _a = widget.approval;
   bool _busy = false;
-  bool _why = false;
+  bool _why = true; // shown by default: a person approves only what they can see (doc 38 §13.20 I3)
+
+  /// Review has been opened (R15): for an approval that needs it, the
+  /// details stay folded and nothing can approve until then.
+  bool _reviewOpened = false;
+  bool get _reviewGated => _a.needsReview && !_reviewOpened && !widget.review;
+
+  /// An approval that needs Review keeps its details there; the others show
+  /// them under the summary.
+  bool get _detailsInReview => _a.needsReview && !widget.review;
 
   /// Confirmations that were cancelled or failed: the slider shakes back.
   int _fails = 0;
   _Outcome _outcome = _Outcome.pending;
   String _message = '';
+
+  /// The approval just went through on this phone: the burst plays once.
+  bool _celebrate = false;
   Timer? _expiry;
 
   @override
@@ -79,10 +101,15 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
     setState(() => _busy = true);
     try {
       final done = approve ? await widget.api.approve(_a, widget.deviceKey) : await widget.api.reject(_a, reason: reason);
-      HapticFeedback.mediumImpact();
+      // An approval gets the burst (it plays its own haptics); a rejection
+      // a single tap.
+      if (done.status != 'approved') HapticFeedback.mediumImpact();
+      widget.onDecided?.call(done, reason);
+      if (!mounted) return;
       setState(() {
         _a = done;
         _outcome = done.status == 'approved' ? _Outcome.approved : _Outcome.rejected;
+        _celebrate = done.status == 'approved';
         _message = reason;
       });
     } on SocketException {
@@ -124,6 +151,35 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
       builder: (_) => const _RejectSheet(),
     );
     if (reason != null) await _decide(false, reason: reason);
+  }
+
+  /// Pushes the Review screen. Opening it is what lifts the gate; a decision
+  /// made there is shown here too, and anything else is re-read.
+  Future<void> _openReview() async {
+    setState(() => _reviewOpened = true);
+    await Navigator.push<void>(
+      context,
+      _reviewRoute(
+        ApprovalDetailScreen(
+          api: widget.api,
+          deviceKey: widget.deviceKey,
+          approval: _a,
+          back: 'Summary',
+          review: true,
+          onDecided: (done, reason) {
+            widget.onDecided?.call(done, reason);
+            if (!mounted) return;
+            setState(() {
+              _a = done;
+              _outcome = done.status == 'approved' ? _Outcome.approved : _Outcome.rejected;
+              _message = reason;
+            });
+          },
+        ),
+        reducedMotion(context),
+      ),
+    );
+    if (mounted && _outcome == _Outcome.pending) await _refresh();
   }
 
   void _more() {
@@ -181,7 +237,7 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
               child: Column(
                 children: [
                   NavHeader(
-                    title: 'Review action',
+                    title: widget.review ? 'Review' : 'Review action',
                     back: widget.back,
                     trailing: SizedBox.square(
                       dimension: 44,
@@ -192,7 +248,10 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
                     child: ListView(
                       padding: EdgeInsets.fromLTRB(16, 12, 16, 220 + bottom),
                       children: [
-                        _Summary(a: a, outcome: _outcome, decidedAt: a.decidedAt == null ? null : _clock(a.decidedAt!), total: total),
+                        if (widget.review)
+                          Row(children: [RiskBadge(a.risk), const Spacer(), if (_outcome == _Outcome.pending) Countdown(a.expiresAt, ring: rc, total: total)])
+                        else
+                          _Summary(a: a, outcome: _outcome, decidedAt: a.decidedAt == null ? null : _clock(a.decidedAt!), total: total),
                         const SizedBox(height: 24),
                         FadeSlideIn(
                           delay: const Duration(milliseconds: 60),
@@ -200,6 +259,34 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
+                        if (_detailsInReview) ...[
+                          if (_reviewGated) ...[
+                            Notice(
+                              text: 'Open Review before deciding: ${[
+                                if (a.reviewRequired.contains('changes-several-files')) 'it changes more than one file',
+                                if (a.reviewRequired.contains('asks-for-grant')) 'it asks for a grant',
+                                if ((a.command?.length ?? 0) > ApprovalView.summaryTargetChars) 'the command is longer than the summary shows',
+                              ].join(', ')}.',
+                              color: g.warn,
+                              icon: LucideIcons.shieldAlert,
+                            ),
+                            const SizedBox(height: 12),
+                          ],
+                          OutlinedButton(
+                            key: const ValueKey('open-review'),
+                            onPressed: () => unawaited(_openReview()),
+                            child: const Text('Review details ›'),
+                          ),
+                        ] else ...[
+                        if (a.consequences.isNotEmpty) ...[
+                          const SectionLabel('What it will do'),
+                          for (final c in a.consequences)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Text('• ${c.sentence}', style: Type.callout.copyWith(color: c.severe ? g.critical : g.secondary)),
+                            ),
+                          const SizedBox(height: 18),
+                        ],
                         const SectionLabel('What will run'),
                         if (a.command == null && a.preview == null)
                           Notice(text: 'This request came with no details. Reject it unless you expected it.', color: g.warn, icon: LucideIcons.circleHelp)
@@ -207,6 +294,14 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
                           if (a.command != null) CodeBlock(a.command!, prompt: true),
                           if (a.command != null && a.preview != null) const SizedBox(height: 10),
                           if (a.preview != null) CodeBlock(a.preview!, maxLines: 14),
+                        ],
+                        if (a.humanRequired) ...[
+                          const SizedBox(height: 10),
+                          Notice(
+                            text: "Asked because the run read content from outside (a web page or a connector), which may try to steer the agent. Only a person can decide this; auto-approve doesn't apply.",
+                            color: g.warn,
+                            icon: LucideIcons.shieldAlert,
+                          ),
                         ],
                         const SizedBox(height: 24),
                         const SectionLabel('Where'),
@@ -275,6 +370,7 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
                           'If you approve, the agent runs this once and continues. If you reject, it stops and tells the chat why.',
                           style: Type.caption.copyWith(color: g.muted),
                         ),
+                        ],
                             ],
                           ),
                         ),
@@ -303,6 +399,16 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
                 ),
               ),
             ),
+            if (_celebrate)
+              Positioned.fill(
+                child: ApprovalBurst(
+                  color: g.ok,
+                  accents: [g.brand, g.ai],
+                  onDone: () {
+                    if (mounted) setState(() => _celebrate = false);
+                  },
+                ),
+              ),
           ],
         ),
       ),
@@ -411,7 +517,7 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
                 children: [
                   DotsPulse(color: g.brandText),
                   const SizedBox(width: 12),
-                  Text('Waiting for Face ID or PIN…', style: Type.callout.copyWith(color: g.secondary)),
+                  Text('Waiting for your $unlockOrPin…', style: Type.callout.copyWith(color: g.secondary)),
                 ],
               ),
             ),
@@ -429,7 +535,16 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (a.highRisk) ...[
+                    if (_reviewGated) ...[
+                      FilledButton(
+                        key: const ValueKey('approve-gated'),
+                        onPressed: null,
+                        style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                        child: const Text('Open Review to approve'),
+                      ),
+                      const SizedBox(height: 8),
+                      OutlinedButton(onPressed: _busy ? null : _rejectWithReason, child: const Text('Reject')),
+                    ] else if (a.highRisk) ...[
                       SlideToConfirm(label: 'Slide to approve', color: rc, enabled: !offline, locked: _busy, failures: _fails, onConfirmed: () => unawaited(_decide(true))),
                       const SizedBox(height: 8),
                       OutlinedButton(onPressed: _busy ? null : _rejectWithReason, child: const Text('Reject')),
@@ -457,8 +572,8 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
               offline
                   ? "You're offline. Decisions need your server."
                   : _busy
-                  ? 'Waiting for Face ID or PIN…'
-                  : (a.highRisk ? 'High risk: slide, then confirm with Face ID or PIN.' : 'Approving asks for Face ID, fingerprint or PIN.'),
+                  ? 'Waiting for your $unlockOrPin…'
+                  : (a.highRisk ? 'High risk: slide, then confirm with your $unlockName.' : 'Approving asks for your $unlockOrPin.'),
               textAlign: TextAlign.center,
               style: Type.captionStrong.copyWith(color: g.muted),
             ),
@@ -476,6 +591,17 @@ class _ApprovalDetailScreenState extends State<ApprovalDetailScreen> {
   }
 }
 
+/// The push into Review: the glide spring, or a cross-fade under Reduce
+/// Motion.
+Route<void> _reviewRoute(Widget screen, bool reduced) => PageRouteBuilder<void>(
+  transitionDuration: reduced ? Motion.base : Motion.glide.duration,
+  reverseTransitionDuration: reduced ? Motion.base : Motion.glide.duration,
+  pageBuilder: (_, _, _) => screen,
+  transitionsBuilder: (_, animation, _, child) => reduced
+      ? FadeTransition(opacity: animation, child: child)
+      : SlideTransition(position: Tween(begin: const Offset(1, 0), end: Offset.zero).animate(CurvedAnimation(parent: animation, curve: Motion.glide)), child: child),
+);
+
 /// The summary card at the top: tinted by risk, the risk chip and time left
 /// (or when it was decided), what it does, and the tool.
 class _Summary extends StatelessWidget {
@@ -489,7 +615,9 @@ class _Summary extends StatelessWidget {
   Widget build(BuildContext context) {
     final g = context.g;
     final rc = g.risk(a.risk);
-    final title = a.command != null && a.command!.isNotEmpty ? 'run: `${a.command}`' : (a.description.isEmpty ? '`${a.tool}`' : a.description);
+    final cmd = a.command;
+    final shown = cmd != null && cmd.length > ApprovalView.summaryTargetChars ? '${cmd.substring(0, ApprovalView.summaryTargetChars)}…' : cmd;
+    final title = shown != null && shown.isNotEmpty ? 'run: `$shown`' : (a.description.isEmpty ? '`${a.tool}`' : a.description);
     final right = switch (outcome) {
       _Outcome.approved => Text('Approved ${decidedAt ?? ''}'.trim(), style: Type.codeSmall.copyWith(color: g.secondary)),
       _Outcome.rejected => Text('Rejected ${decidedAt ?? ''}'.trim(), style: Type.codeSmall.copyWith(color: g.secondary)),
@@ -541,6 +669,51 @@ class _Summary extends StatelessWidget {
               Text(a.tool, style: Type.codeSmall.copyWith(color: g.secondary)),
             ],
           ),
+          // Where it runs, on the summary (R15: never only in Review).
+          const SizedBox(height: 10),
+          _SummaryFact('Machine', a.machineLabel, key: const ValueKey('fact-machine')),
+          if (a.workspace != null && a.workspace!.isNotEmpty) _SummaryFact('Workspace', a.workspace!, key: const ValueKey('fact-workspace')),
+          // Consequence chips: from the server, never the model (R15).
+          if (a.consequences.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final c in a.consequences)
+                  Container(
+                    key: ValueKey('chip-${c.code}'),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: (c.severe ? g.critical : g.secondary).withValues(alpha: .6)),
+                    ),
+                    child: Text(c.label, style: Type.captionStrong.copyWith(color: c.severe ? g.critical : g.text)),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// One labelled fact on the summary card (machine, workspace).
+class _SummaryFact extends StatelessWidget {
+  const _SummaryFact(this.label, this.value, {super.key});
+  final String label, value;
+
+  @override
+  Widget build(BuildContext context) {
+    final g = context.g;
+    return Padding(
+      padding: const EdgeInsets.only(top: 2),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(width: 92, child: Text(label, style: Type.caption.copyWith(color: g.muted))),
+          Expanded(child: Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: Type.codeSmall.copyWith(color: g.text))),
         ],
       ),
     );

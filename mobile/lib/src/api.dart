@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'credential_store.dart';
 import 'pairing_link.dart';
@@ -25,6 +26,15 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
+/// One consequence of an approval, from the server (R15).
+class Consequence {
+  const Consequence(this.code, this.label, this.sentence);
+  final String code, label, sentence;
+
+  /// Irreversible and outward consequences are shown in the danger colour.
+  bool get severe => code == 'irreversible' || code == 'leaves-machine';
+}
+
 /// One approval as the app shows it.
 class ApprovalView {
   ApprovalView.fromJson(Map<String, dynamic> j)
@@ -43,8 +53,45 @@ class ApprovalView {
       decidedVia = j['decided_via'] as String?,
       reason = j['reason'] as String?,
       decidedAt = DateTime.tryParse(j['decided_at'] as String? ?? '')?.toLocal(),
-      createdAt = DateTime.tryParse(j['created_at'] as String? ?? '')?.toLocal();
+      createdAt = DateTime.tryParse(j['created_at'] as String? ?? '')?.toLocal(),
+      humanRequired = j['human_required'] as bool? ?? false,
+      consequences = [
+        for (final c in (j['consequences'] as List<dynamic>? ?? const []))
+          if (c is Map<String, dynamic>) Consequence(c['code'] as String? ?? '', c['label'] as String? ?? '', c['sentence'] as String? ?? ''),
+      ],
+      reviewRequired = [for (final r in (j['review_required'] as List<dynamic>? ?? const [])) r.toString()],
+      machineName = (j['machine'] as Map?)?['name'] as String? ?? '',
+      machineFingerprint = ((j['machine'] as Map?)?['tls'] as Map?)?['fingerprint'] as String? ?? '';
 
+  /// The computer the action runs on (R2), so a person deciding from a
+  /// phone knows which one; with its certificate fingerprint when it has
+  /// a TLS listener (R15 summary).
+  final String machineName, machineFingerprint;
+
+  /// "name · 3F:A9…" for the summary.
+  String get machineLabel {
+    final fp = machineFingerprint.replaceAll(':', '');
+    final short = fp.length >= 4 ? ' · ${fp.substring(0, 2).toUpperCase()}:${fp.substring(2, 4).toUpperCase()}…' : '';
+    return machineName.isEmpty ? 'this server$short' : '$machineName$short';
+  }
+
+  /// What the action will do, computed by the server from the tool and its
+  /// arguments (R15): shown as chips, never the app's or the model's own.
+  final List<Consequence> consequences;
+
+  /// Why Review must be opened before approving (R15, UX spec §4.1).
+  final List<String> reviewRequired;
+
+  /// A target longer than this is cut on the summary.
+  static const summaryTargetChars = 160;
+
+  /// Review must be opened first: the server says so (several files, a
+  /// grant), or the command doesn't fit the summary (decision D-UX1).
+  bool get needsReview => reviewRequired.isNotEmpty || (command?.length ?? 0) > summaryTargetChars;
+
+  /// Only a person may decide it: asked because the run read content from
+  /// outside; auto-approve never answers it (R3 G-18).
+  final bool humanRequired;
   final String id, sessionId, tool, risk, description, actionHash, status;
   final String? command, preview, workspace, decidedBy, decidedVia, reason;
   final DateTime expiresAt;
@@ -60,7 +107,10 @@ class ApprovalView {
 /// HTTP client for the Gubern API, pinned to the paired server's
 /// certificate. A 401 wipes the stored credential (credential revocation).
 class GubernApi {
-  GubernApi(this.creds, this.store, {HttpClient? client}) : _client = client ?? pinnedClient(creds?.fingerprint);
+  GubernApi(this.creds, this.store, {HttpClient? client}) : _client = client ?? pinnedClient(creds?.fingerprint) {
+    // An address that can't be reached fails over within seconds (R10).
+    _client.connectionTimeout ??= const Duration(seconds: 6);
+  }
 
   /// Null until paired.
   Credentials? creds;
@@ -82,13 +132,45 @@ class GubernApi {
       secret: body['secret'] as String,
       fingerprint: link.fingerprint,
       principalId: body['principal_id'] as String?,
+      alternates: link.alternates,
     );
     await store.save(c);
     return c;
   }
 
+  /// Opens [url], and when its address can't be reached (away from the
+  /// home Wi-Fi, say), the same path on each alternate address in turn (R10).
+  /// One that answers becomes the server from then on. The client pins the
+  /// same certificate on every address.
+  Future<HttpClientRequest> _open(String method, Uri url) async {
+    requireSecureTransport(url); // a server paired before R2 over LAN plain HTTP must re-pair
+    final c = creds;
+    try {
+      return await _client.openUrl(method, url);
+    } on Object catch (e) {
+      if (!_unreachable(e) || c == null || c.alternates.isEmpty || !_sameOrigin(url, c.server)) rethrow;
+      for (final alt in c.alternates) {
+        final u = url.replace(scheme: alt.scheme, host: alt.host, port: alt.port);
+        try {
+          requireSecureTransport(u);
+          final req = await _client.openUrl(method, u);
+          final moved = c.movedTo(alt);
+          creds = moved;
+          unawaited(store.save(moved));
+          return req;
+        } on Object catch (e2) {
+          if (!_unreachable(e2)) rethrow;
+        }
+      }
+      rethrow;
+    }
+  }
+
+  static bool _unreachable(Object e) => e is SocketException || e is TimeoutException || e is HandshakeException || e is HttpException;
+  static bool _sameOrigin(Uri a, Uri b) => a.scheme == b.scheme && a.host == b.host && a.port == b.port;
+
   Future<Map<String, dynamic>> _send(String method, Uri url, Object? body, {bool auth = true}) async {
-    final req = await _client.openUrl(method, url);
+    final req = await _open(method, url);
     req.headers.set(HttpHeaders.acceptHeader, 'application/json');
     if (auth) {
       final c = creds;
@@ -121,10 +203,134 @@ class GubernApi {
 
   Uri _url(String path) => creds!.server.resolve(path);
 
+  /// A request whose body or reply is a file's bytes (PC files), with the
+  /// same pinning, auth and revocation handling as [_send].
+  Future<Uint8List> _bytes(String method, Uri url, {List<int>? body, int max = 1 << 20}) async {
+    final req = await _open(method, url);
+    final c = creds;
+    if (c == null) throw RevokedException();
+    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${c.secret}');
+    if (body != null) {
+      req.headers.contentType = ContentType.binary;
+      req.contentLength = body.length;
+      req.add(body);
+    }
+    final res = await req.close();
+    final out = BytesBuilder(copy: false);
+    var n = 0;
+    await for (final chunk in res) {
+      n += chunk.length;
+      if (n > max && res.statusCode < 300) {
+        throw ApiException(413, 'too-large-to-show', 'Too large to open on the phone.');
+      }
+      out.add(chunk);
+    }
+    final bytes = out.takeBytes();
+    if (res.statusCode == HttpStatus.unauthorized) {
+      await store.wipe();
+      creds = null;
+      throw RevokedException();
+    }
+    if (res.statusCode >= 300) {
+      Map<String, dynamic> j = {};
+      try {
+        final d = jsonDecode(utf8.decode(bytes, allowMalformed: true));
+        if (d is Map<String, dynamic>) j = d;
+      } on FormatException {
+        // not JSON
+      }
+      throw ApiException(res.statusCode, j['reason'] as String?, (j['error'] as String?) ?? 'Request failed (${res.statusCode})');
+    }
+    return bytes;
+  }
+
+  // PC files (D-FILES1). The owner turns access on at the PC; this phone can
+  // browse, read and (when allowed) change files, and can turn it off.
+
+  Future<FilesAccess> filesAccess() async => FilesAccess.fromJson(await _send('GET', _url('/api/files/access'), null));
+
+  Future<FilesAccess> turnOffFiles() async => FilesAccess.fromJson(await _send('PUT', _url('/api/files/access'), {'mode': 'off'}));
+
+  Future<List<FileRoot>> fileRoots() async {
+    final body = await _send('GET', _url('/api/files/roots'), null);
+    return [for (final r in (body['roots'] as List? ?? const [])) FileRoot.fromJson(r as Map<String, dynamic>)];
+  }
+
+  Future<(String, List<FileEntry>)> listFiles(String path) async {
+    final body = await _send('GET', _url('/api/files/list?path=${Uri.encodeQueryComponent(path)}'), null);
+    return (
+      body['path'] as String? ?? path,
+      [for (final e in (body['entries'] as List? ?? const [])) FileEntry.fromJson(e as Map<String, dynamic>)],
+    );
+  }
+
+  /// A file's bytes, up to [max] (the phone opens small files only).
+  Future<Uint8List> readFile(String path, {int max = 5 << 20}) =>
+      _bytes('GET', _url('/api/files/content?path=${Uri.encodeQueryComponent(path)}'), max: max);
+
+  Future<void> writeFile(String path, List<int> bytes, {bool overwrite = false}) =>
+      _bytes('PUT', _url('/api/files/content?path=${Uri.encodeQueryComponent(path)}${overwrite ? '&overwrite=1' : ''}'), body: bytes);
+
+  Future<void> makeFolder(String path) => _send('POST', _url('/api/files/mkdir'), {'path': path});
+
+  Future<void> renameFile(String from, String to) => _send('POST', _url('/api/files/rename'), {'from': from, 'to': to});
+
+  /// Searches chats (every message) and approvals (/api/search).
+  Future<SearchResults> search(String q) async => SearchResults.fromJson(await _send('GET', _url('/api/search?q=${Uri.encodeQueryComponent(q)}'), null));
+
+  /// Searches the computer under [root] by name, and inside text files when
+  /// [content] is set. The bool says a limit cut the search short.
+  Future<(List<FileHit>, bool)> searchFiles(String root, String q, {bool content = false}) async {
+    final body = await _send('GET', _url('/api/files/search?path=${Uri.encodeQueryComponent(root)}&q=${Uri.encodeQueryComponent(q)}${content ? '&content=1' : ''}'), null);
+    return ([for (final h in (body['hits'] as List? ?? const [])) FileHit.fromJson(h as Map<String, dynamic>)], body['partial'] as bool? ?? false);
+  }
+
+  /// "Work here with an agent": makes [path] a workspace (or finds the one
+  /// for it) and returns its name, for an Agent-mode chat there.
+  Future<String> workHere(String path) async {
+    final body = await _send('POST', _url('/api/files/workspace'), {'path': path});
+    return ((body['workspace'] as Map<String, dynamic>?)?['name'] as String?) ?? '';
+  }
+
+  Future<void> deleteFile(String path) => _send('DELETE', _url('/api/files/content?path=${Uri.encodeQueryComponent(path)}'), null);
+
+  /// The owner's auto-approve switch as last reported with the approvals
+  /// list (null until then, or from a server without it).
+  AutoApproveInfo? autoApprove;
+
   Future<List<ApprovalView>> pendingApprovals({String? sessionId}) async {
     final q = sessionId == null ? '' : '&session_id=${Uri.encodeQueryComponent(sessionId)}';
     final body = await _send('GET', _url('/api/approvals?status=pending$q'), null);
+    final auto = body['auto_approve'];
+    autoApprove = auto is Map<String, dynamic> ? AutoApproveInfo.fromJson(auto) : null;
     return [for (final a in (body['approvals'] as List? ?? const [])) ApprovalView.fromJson(a as Map<String, dynamic>)];
+  }
+
+  /// The emergency stop's state (decisions D12, D42). Null when the server
+  /// has no agent runtime (503) or predates the stop (404).
+  Future<EmergencyInfo?> emergencyState() async {
+    try {
+      return EmergencyInfo.fromJson(await _send('GET', _url('/api/emergency-stop'), null));
+    } on ApiException catch (e) {
+      if (e.status == 503 || e.status == 404) return null;
+      rethrow;
+    }
+  }
+
+  /// Stops all agent work: every live run is cancelled and every pending
+  /// approval rejected. A phone can stop; only a person at the computer can
+  /// release (the server refuses a paired device).
+  Future<EmergencyInfo> stopAllAgents({String reason = ''}) async {
+    final body = await _send('POST', _url('/api/emergency-stop'), {'reason': reason});
+    final st = body['state'];
+    return EmergencyInfo.fromJson(st is Map<String, dynamic> ? st : const {'stopped': true});
+  }
+
+  /// Turns auto-approve off. A phone can only turn it off: the server
+  /// refuses "on" from a paired device (owner decision D-AUTO1).
+  Future<AutoApproveInfo> turnOffAutoApprove() async {
+    final body = await _send('PUT', _url('/api/approvals/auto'), {'enabled': false});
+    return autoApprove = AutoApproveInfo.fromJson(body);
   }
 
   Future<ApprovalView> approval(String id) async => ApprovalView.fromJson(await _send('GET', _url('/api/approvals/$id'), null));
@@ -179,6 +385,119 @@ DateTime _time(Object? v) {
 
 double _num(Object? v) => v is num ? v.toDouble() : 0;
 
+/// PC file access (/api/files/access): off, read, or write (read and write).
+class FilesAccess {
+  FilesAccess.fromJson(Map<String, dynamic> j)
+    : available = j['available'] as bool? ?? false,
+      mode = j['mode'] as String? ?? 'off',
+      since = DateTime.tryParse(j['since'] as String? ?? '')?.toLocal(),
+      changedVia = j['changed_via'] as String? ?? '';
+  final bool available;
+  final String mode;
+  final DateTime? since;
+  final String changedVia;
+  bool get on => mode == 'read' || mode == 'write';
+  bool get writable => mode == 'write';
+}
+
+/// Search results (/api/search).
+class SearchResults {
+  SearchResults.fromJson(Map<String, dynamic> j)
+    : chats = [for (final c in (j['chats'] as List? ?? const [])) ChatHit.fromJson(c as Map<String, dynamic>)],
+      approvals = [for (final a in (j['approvals'] as List? ?? const [])) ApprovalHit.fromJson(a as Map<String, dynamic>)];
+  final List<ChatHit> chats;
+  final List<ApprovalHit> approvals;
+}
+
+/// A conversation with a message matching the search.
+class ChatHit {
+  ChatHit.fromJson(Map<String, dynamic> j)
+    : sessionId = j['session_id'] as String? ?? '',
+      title = cleanTitle(j['title'] as String? ?? ''),
+      role = j['role'] as String? ?? '',
+      snippet = j['snippet'] as String? ?? '',
+      at = DateTime.tryParse(j['at'] as String? ?? '')?.toLocal() ?? DateTime.now();
+  final String sessionId, title, role, snippet;
+  final DateTime at;
+}
+
+/// An approval matching the search.
+class ApprovalHit {
+  ApprovalHit.fromJson(Map<String, dynamic> j)
+    : id = j['id'] as String? ?? '',
+      tool = j['tool'] as String? ?? '',
+      status = j['status'] as String? ?? '',
+      description = j['description'] as String? ?? '',
+      command = j['command'] as String? ?? '',
+      createdAt = DateTime.tryParse(j['created_at'] as String? ?? '')?.toLocal() ?? DateTime.now();
+  final String id, tool, status, description, command;
+  final DateTime createdAt;
+}
+
+/// A file on the computer matching a search: by name, or by a line inside.
+class FileHit {
+  FileHit.fromJson(Map<String, dynamic> j) : entry = FileEntry.fromJson(j), line = (j['line'] as num?)?.toInt() ?? 0, snippet = j['snippet'] as String? ?? '';
+  final FileEntry entry;
+  final int line;
+  final String snippet;
+}
+
+/// A starting place: a drive, or the home folder.
+class FileRoot {
+  FileRoot.fromJson(Map<String, dynamic> j) : name = j['name'] as String? ?? '', path = j['path'] as String? ?? '', kind = j['kind'] as String? ?? 'drive';
+  final String name, path, kind;
+}
+
+/// One item in a folder on the computer.
+class FileEntry {
+  FileEntry.fromJson(Map<String, dynamic> j)
+    : name = j['name'] as String? ?? '',
+      path = j['path'] as String? ?? '',
+      dir = j['dir'] as bool? ?? false,
+      size = (j['size'] as num?)?.toInt() ?? 0,
+      modified = DateTime.tryParse(j['modified'] as String? ?? '')?.toLocal(),
+      hidden = j['hidden'] as bool? ?? false,
+      protected = j['protected'] as bool? ?? false;
+  final String name, path;
+  final bool dir, hidden, protected;
+  final int size;
+  final DateTime? modified;
+}
+
+/// The owner's "auto-approve everything" switch (/api/approvals/auto). While
+/// it is on the app shows a warning everywhere and can turn it off.
+class AutoApproveInfo {
+  AutoApproveInfo.fromJson(Map<String, dynamic> j)
+    : available = j['available'] as bool? ?? false,
+      enabled = j['enabled'] as bool? ?? false,
+      since = DateTime.tryParse(j['since'] as String? ?? '')?.toLocal(),
+      changedVia = j['changed_via'] as String? ?? '',
+      decided = (j['decided'] as num?)?.toInt() ?? 0;
+  final bool available, enabled;
+  final DateTime? since;
+  final String changedVia;
+  final int decided;
+}
+
+/// The emergency stop (/api/emergency-stop). While it is on, no agent work
+/// runs until a person releases it at the computer.
+class EmergencyInfo {
+  EmergencyInfo.fromJson(Map<String, dynamic> j)
+    : stopped = j['stopped'] as bool? ?? false,
+      by = j['by'] as String? ?? '',
+      reason = j['reason'] as String? ?? '',
+      at = _realTime(j['at'] as String?);
+  final bool stopped;
+  final String by, reason;
+  final DateTime? at;
+
+  // Go writes the zero time (year 1) when the stop was never used.
+  static DateTime? _realTime(String? s) {
+    final t = DateTime.tryParse(s ?? '');
+    return t == null || t.year < 2000 ? null : t.toLocal();
+  }
+}
+
 class Me {
   Me.fromJson(Map<String, dynamic> j)
     : principalId = j['principal_id'] as String? ?? '',
@@ -203,6 +522,9 @@ class SessionSummary {
 
 /// A chat title without the mode prefix or inline tool directives.
 String cleanTitle(String s) {
+  // Files attached with "@" follow the message; they're not its title.
+  final att = s.indexOf('\n\n--- Attached file: ');
+  if (att >= 0) s = s.substring(0, att);
   var t = s.replaceAll(RegExp(r'\[\[.*?\]\]', dotAll: true), ' ');
   // Summaries are cut short, which can leave a directive unclosed.
   final open = t.indexOf('[[');
@@ -258,8 +580,22 @@ class StatusInfo {
       routeNames = [for (final r in (j['route_names'] as List? ?? const [])) '$r'],
       pluginCount = (j['plugin_count'] as num?)?.toInt() ?? 0,
       auditCount = (j['audit_entry_count'] as num?)?.toInt() ?? 0,
-      policyDefaultAllow = j['policy_default'] as bool? ?? false;
+      policyDefaultAllow = j['policy_default'] as bool? ?? false,
+      machineName = (j['machine'] as Map?)?['name'] as String? ?? '',
+      tlsFingerprint = ((j['machine'] as Map?)?['tls'] as Map?)?['fingerprint'] as String?,
+      urls = [for (final u in (((j['machine'] as Map?)?['tls'] as Map?)?['urls'] as List? ?? const [])) '$u'];
+
+  /// Every address the server can be reached at (R10), best first.
+  final List<String> urls;
   final String version, clusterName, nodeId, tlsProvider, secretBackend, workingDir;
+
+  /// The server machine's name (R2), so the person knows which computer
+  /// this phone is connected to; empty for servers older than R2.
+  final String machineName;
+
+  /// The TLS certificate fingerprint the server reports, when its TLS
+  /// listener is on.
+  final String? tlsFingerprint;
   final int routes, pluginCount, auditCount;
   final List<String> routeNames;
   final bool policyDefaultAllow;
@@ -372,6 +708,26 @@ class SkillInfo {
 const liveRunStatuses = {'running', 'waiting_approval', 'verifying'};
 
 /// A folder agent runs can work in.
+/// A workspace's git state (the Git panel).
+class GitStatus {
+  GitStatus.fromJson(Map<String, dynamic> j)
+    : branch = j['branch'] as String? ?? '',
+      upstream = j['upstream'] as String? ?? '',
+      ahead = (j['ahead'] as num?)?.toInt() ?? 0,
+      behind = (j['behind'] as num?)?.toInt() ?? 0,
+      lastHash = j['last_hash'] as String? ?? '',
+      lastSubject = j['last_subject'] as String? ?? '',
+      files = [for (final f in (j['files'] as List? ?? const [])) GitFile.fromJson(f as Map<String, dynamic>)];
+  final String branch, upstream, lastHash, lastSubject;
+  final int ahead, behind;
+  final List<GitFile> files;
+}
+
+class GitFile {
+  GitFile.fromJson(Map<String, dynamic> j) : path = j['path'] as String? ?? '', status = j['status'] as String? ?? '';
+  final String path, status;
+}
+
 class WorkspaceInfo {
   WorkspaceInfo.fromJson(Map<String, dynamic> j)
     : name = j['name'] as String? ?? '',
@@ -570,10 +926,13 @@ class RunEvent {
 /// ends, [done] says whether the server sent its final `done` frame; false
 /// means the connection dropped and the caller should resume with follow().
 class RunStream {
-  RunStream(this.runId, HttpClientResponse res) {
+  RunStream(this.runId, HttpClientResponse res, {this.access = ''}) {
     events = _sse(res, this);
   }
   final String runId;
+
+  /// The chat's mode the server ran this with (R3); "" from older servers.
+  final String access;
   late final Stream<RunEvent> events;
   bool done = false;
 }
@@ -624,7 +983,21 @@ extension GubernReads on GubernApi {
     return [for (final e in (b['events'] as List? ?? const [])) RunEvent(e as Map<String, dynamic>)];
   }
 
-  Future<StatusInfo> status() async => StatusInfo.fromJson(await _get('/api/status'));
+  Future<StatusInfo> status() async {
+    final s = StatusInfo.fromJson(await _get('/api/status'));
+    final c = creds;
+    // R10: the server lists every address it can be reached at; keep them
+    // (same pin) so the phone can fall back when the current one is gone.
+    if (c != null && c.fingerprint != null && s.tlsFingerprint == c.fingerprint && s.urls.isNotEmpty) {
+      final urls = s.urls.map(Uri.tryParse).whereType<Uri>().where((p) => p.scheme == 'https' && p.host.isNotEmpty).toList();
+      final next = c.withAlternates(urls);
+      if (next.alternates.join(',') != c.alternates.join(',')) {
+        creds = next;
+        unawaited(store.save(next));
+      }
+    }
+    return s;
+  }
   /// AI usage per day, oldest first (GET /api/ai/cost/history).
   Future<List<DayUsage>> usageHistory({int days = 7}) async {
     final b = await _get('/api/ai/cost/history?days=$days');
@@ -664,6 +1037,27 @@ extension GubernReads on GubernApi {
     return [for (final w in (b['workspaces'] as List? ?? const [])) WorkspaceInfo.fromJson(w as Map<String, dynamic>)];
   }
 
+  // The Git panel (/api/workspaces/{name}/git).
+  Future<GitStatus> gitStatus(String workspace) async {
+    final b = await _get('/api/workspaces/${Uri.encodeComponent(workspace)}/git');
+    return GitStatus.fromJson((b['status'] as Map<String, dynamic>?) ?? const {});
+  }
+
+  Future<String> gitDiff(String workspace, String file) async =>
+      (await _get('/api/workspaces/${Uri.encodeComponent(workspace)}/git/diff?file=${Uri.encodeQueryComponent(file)}'))['diff'] as String? ?? '';
+
+  /// Commits [files] (everything changed when empty); returns the short hash.
+  Future<String> gitCommit(String workspace, String message, {List<String> files = const []}) async {
+    final b = await _send('POST', _url('/api/workspaces/${Uri.encodeComponent(workspace)}/git/commit'), {'message': message, if (files.isNotEmpty) 'files': files});
+    return b['commit'] as String? ?? '';
+  }
+
+  /// Asks to push; returns the approval that has to be decided first.
+  Future<String> gitPush(String workspace) async {
+    final b = await _send('POST', _url('/api/workspaces/${Uri.encodeComponent(workspace)}/git/push'), null);
+    return b['approval_id'] as String? ?? '';
+  }
+
   Future<List<ConnectorInfo>> connectors() async {
     final b = await _get('/api/mcp/connectors');
     return [for (final c in (b['connectors'] as List? ?? const [])) ConnectorInfo.fromJson(c as Map<String, dynamic>)];
@@ -684,8 +1078,9 @@ extension GubernReads on GubernApi {
       (await _get('/api/runs/${Uri.encodeComponent(runId)}/changes/$step'))['diff'] as String? ?? '';
 
   /// Asks to restore the workspace to [step]; it happens once approved.
-  Future<String> restoreRun(String runId, int step) async {
-    final b = await _send('POST', _url('/api/runs/${Uri.encodeComponent(runId)}/restore'), {'step': step});
+  /// With [files], only those go back (undo one file).
+  Future<String> restoreRun(String runId, int step, {List<String>? files}) async {
+    final b = await _send('POST', _url('/api/runs/${Uri.encodeComponent(runId)}/restore'), {'step': step, 'files': ?files});
     return b['approval_id'] as String? ?? '';
   }
 
@@ -708,7 +1103,11 @@ extension GubernReads on GubernApi {
   /// counts as completed (sent as the request's declared check).
   /// [network] asks for the run's network ("on" or "off"); widening the
   /// server's default waits for an approval when the run starts.
-  Future<RunStream> submit(String sessionId, String text, ChatMode mode, {String? check, String? workspace, String? network}) async {
+  ///
+  /// [access] is the chat's mode (R3): "ask", "assist" or "operate". Null
+  /// keeps the chat's current mode (the server's default for a new chat);
+  /// the server says which applies in the X-Gubern-Mode header.
+  Future<RunStream> submit(String sessionId, String text, ChatMode mode, {String? check, String? workspace, String? network, String? access}) async {
     final req = await _streamRequest('POST', '/api/agents/submit?events=1');
     req.headers.set('Idempotency-Key', _randomHex(12));
     req.headers.contentType = ContentType.json;
@@ -719,10 +1118,11 @@ extension GubernReads on GubernApi {
       if ((mode == ChatMode.agent || mode == ChatMode.team) && c.isNotEmpty) 'check': c,
       if (workspace != null && workspace.isNotEmpty && workspace != 'default') 'workspace': workspace,
       if ((mode == ChatMode.agent || mode == ChatMode.team) && (network == 'on' || network == 'off')) 'network': network,
+      'mode': ?access,
     })));
     final res = await req.close();
     await _checkStream(res);
-    return RunStream(res.headers.value('X-Gubern-Run-Id') ?? '', res);
+    return RunStream(res.headers.value('X-Gubern-Run-Id') ?? '', res, access: res.headers.value('X-Gubern-Mode') ?? '');
   }
 
   /// Resumes an interrupted /agent run from its last checkpoint, as a new
@@ -747,7 +1147,7 @@ extension GubernReads on GubernApi {
   Future<HttpClientRequest> _streamRequest(String method, String path) async {
     final c = creds;
     if (c == null) throw RevokedException();
-    final req = await _client.openUrl(method, _url(path));
+    final req = await _open(method, _url(path));
     req.headers
       ..set(HttpHeaders.authorizationHeader, 'Bearer ${c.secret}')
       ..set(HttpHeaders.acceptHeader, 'text/event-stream');
