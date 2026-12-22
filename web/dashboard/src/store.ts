@@ -25,6 +25,8 @@ interface Prefs {
   effort: "low" | "medium" | "high" | "max";
   mode: Mode;
   workspace: string;
+  /** The chat mode sent with messages (R3): "" lets the server decide. */
+  access: "" | "ask" | "assist" | "operate";
 }
 
 const PREFS_KEY = "gubern.prefs.v1";
@@ -36,6 +38,7 @@ const DEFAULT_PREFS: Prefs = {
   effort: "medium",
   mode: "agent",
   workspace: "~/gubern",
+  access: "",
 };
 
 function loadPrefs(): Prefs {
@@ -103,6 +106,7 @@ export const useUIStore = create<UIState>((set, get) => ({
       effort: s.effort,
       mode: s.mode,
       workspace: s.workspace,
+      access: s.access,
     });
     if (key === "theme") applyTheme(value as ThemePref);
   },

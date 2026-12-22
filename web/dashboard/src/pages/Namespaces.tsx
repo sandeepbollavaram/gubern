@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
+import { authFetch } from "../data/auth";
 
 interface Quotas {
   max_routes: number;
@@ -17,7 +18,7 @@ interface Namespace {
 }
 
 async function fetchNamespaces(): Promise<Namespace[]> {
-  const res = await fetch("/api/namespaces", { headers: { Accept: "application/json" } });
+  const res = await authFetch("/api/namespaces");
   if (res.status === 404 || res.status === 503) return [];
   if (!res.ok) throw new Error(`/api/namespaces returned ${res.status}`);
   const body = (await res.json()) as { namespaces?: Namespace[] };
@@ -32,7 +33,7 @@ export function Namespaces() {
   const [msg, setMsg] = useState("");
 
   const create = async () => {
-    const res = await fetch("/api/namespaces", {
+    const res = await authFetch("/api/namespaces", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -47,13 +48,19 @@ export function Namespaces() {
       setForm({ id: "", name: "", org_id: "", max_conns: "1000" });
       qc.invalidateQueries({ queryKey: ["namespaces"] });
     } else {
-      const body = (await res.json()) as { error?: string };
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
       setMsg(body.error ?? `create failed (${res.status})`);
     }
   };
 
   const remove = async (id: string) => {
-    await fetch(`/api/namespaces/${id}`, { method: "DELETE" });
+    const res = await authFetch(`/api/namespaces/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      setMsg(body.error ?? `delete failed (${res.status})`);
+    } else {
+      setMsg("");
+    }
     qc.invalidateQueries({ queryKey: ["namespaces"] });
   };
 

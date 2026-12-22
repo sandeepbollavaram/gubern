@@ -22,17 +22,23 @@ import {
   ShieldAlert,
   Sparkles,
   Timer,
+  Smartphone,
+  Globe,
+  HardDrive,
+  Cpu,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { useAttention, useSessions } from "../data/client";
+import { client, useAttention, useFilesAccess, useFileRoots, useSessions } from "../data/client";
+import { useQuery } from "@tanstack/react-query";
 import { useUIStore } from "../store";
 import { Dialog, Kbd, StatusIcon } from "../ui/primitives";
 import { cx } from "../ui/util";
+import { FEATURES } from "../features";
 
-type Tab = "all" | "attention" | "sessions" | "pages" | "actions";
+type Tab = "all" | "attention" | "sessions" | "files" | "pages" | "actions";
 interface Entry {
   id: string;
-  group: "Needs attention" | "Sessions" | "Pages" | "Actions";
+  group: "Needs attention" | "Sessions" | "Messages" | "PC files" | "Pages" | "Actions";
   label: string;
   hint?: string;
   icon: React.ReactNode;
@@ -42,7 +48,8 @@ interface Entry {
 const TABS: { id: Tab; label: string }[] = [
   { id: "all", label: "All" },
   { id: "attention", label: "Needs attention" },
-  { id: "sessions", label: "Sessions" },
+  { id: "sessions", label: "Chats" },
+  { id: "files", label: "PC files" },
   { id: "pages", label: "Pages" },
   { id: "actions", label: "Actions" },
 ];
@@ -50,10 +57,14 @@ const TABS: { id: Tab; label: string }[] = [
 const PAGES: { label: string; to: string; icon: LucideIcon }[] = [
   { label: "Inbox", to: "/inbox", icon: Inbox },
   { label: "Workspaces", to: "/workspaces", icon: FolderKanban },
+  { label: "Browser", to: "/browser", icon: Globe },
+  { label: "Devices", to: "/devices", icon: Smartphone },
+  { label: "Files", to: "/files", icon: HardDrive },
   { label: "Outputs", to: "/outputs", icon: Sparkles },
-  { label: "Automations", to: "/automations", icon: Timer },
+  ...(FEATURES.automations ? [{ label: "Automations", to: "/automations", icon: Timer }] : []),
   { label: "Skills", to: "/skills", icon: BookOpen },
   { label: "Connectors", to: "/connectors", icon: Plug },
+  { label: "Models", to: "/models", icon: Cpu },
   { label: "Operate · Overview", to: "/operate", icon: LayoutDashboard },
   { label: "Operate · Routes", to: "/operate/routes", icon: RouteIcon },
   { label: "Operate · Traffic", to: "/operate/traffic", icon: Activity },
@@ -86,6 +97,22 @@ function PaletteBody() {
   const [tab, setTab] = useState<Tab>("all");
   const [cursor, setCursor] = useState(0);
   const list = useRef<HTMLDivElement | null>(null);
+  // Server searches (every message, PC files) run on a short pause in typing.
+  const [debounced, setDebounced] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setDebounced(query.trim()), 300);
+    return () => clearTimeout(t);
+  }, [query]);
+  const live = debounced.length >= 2;
+  const filesOn = (useFilesAccess().data?.mode ?? "off") !== "off";
+  const roots = useFileRoots(filesOn);
+  const filesRoot = roots.data?.[0]?.path;
+  const chatHits = useQuery({ queryKey: ["gubern", "search", debounced], queryFn: () => client.searchChats(debounced), enabled: live });
+  const fileHits = useQuery({
+    queryKey: ["gubern", "files-search", filesRoot, debounced],
+    queryFn: () => client.searchFiles(filesRoot!, debounced, true),
+    enabled: live && filesOn && !!filesRoot,
+  });
 
   const go = (fn: () => void) => () => {
     setOpen(false);
@@ -115,6 +142,29 @@ function PaletteBody() {
         label: s.title,
         icon: s.status === "done" ? <MessageSquare className="h-4 w-4 text-muted" /> : <StatusIcon status={s.status} />,
         run: go(() => navigate(`/chat/${s.id}`)),
+      });
+    }
+    const sessionIds = new Set((sessions ?? []).filter((s) => match(s.title)).map((s) => s.id));
+    for (const h of chatHits.data ?? []) {
+      if (sessionIds.has(h.sessionId)) continue; // already listed by title
+      out.push({
+        id: `m-${h.sessionId}`,
+        group: "Messages",
+        label: h.title || "Chat",
+        hint: h.snippet,
+        icon: <MessageSquare className="h-4 w-4 text-primary" />,
+        run: go(() => navigate(`/chat/${h.sessionId}`)),
+      });
+    }
+    for (const h of fileHits.data?.hits ?? []) {
+      const folder = h.dir ? h.path : h.path.slice(0, Math.max(h.path.lastIndexOf("\\"), h.path.lastIndexOf("/"))) || h.path;
+      out.push({
+        id: `f-${h.path}`,
+        group: "PC files",
+        label: h.name,
+        hint: h.snippet ? `Line ${h.line}: ${h.snippet}` : h.path,
+        icon: h.dir ? <FolderKanban className="h-4 w-4 text-primary" /> : <FileText className="h-4 w-4 text-success" />,
+        run: go(() => navigate(`/files?path=${encodeURIComponent(folder)}${h.dir ? "" : `&file=${encodeURIComponent(h.path)}`}`)),
       });
     }
     for (const p of PAGES) {
@@ -147,23 +197,24 @@ function PaletteBody() {
     ];
     for (const a of actions) if (match(a.label)) out.push({ ...a, group: "Actions" });
     const allowed: Record<Tab, Entry["group"][]> = {
-      all: ["Needs attention", "Sessions", "Pages", "Actions"],
+      all: ["Needs attention", "Sessions", "Messages", "PC files", "Pages", "Actions"],
       attention: ["Needs attention"],
-      sessions: ["Sessions"],
+      sessions: ["Sessions", "Messages"],
+      files: ["PC files"],
       pages: ["Pages"],
       actions: ["Actions"],
     };
     const filtered = out.filter((e) => allowed[tab].includes(e.group));
     // On "All" without a query keep it scannable: a few of each group.
     if (tab === "all" && !q) {
-      const caps: Record<Entry["group"], number> = { "Needs attention": 5, Sessions: 5, Pages: 0, Actions: 3 };
+      const caps: Record<Entry["group"], number> = { "Needs attention": 5, Sessions: 5, Messages: 0, "PC files": 0, Pages: 0, Actions: 3 };
       const seen: Record<string, number> = {};
       return filtered.filter((e) => (seen[e.group] = (seen[e.group] ?? 0) + 1) <= caps[e.group]);
     }
     return filtered;
     // go/navigate are stable for the palette's lifetime.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, tab, attention, sessions, theme]);
+  }, [query, tab, attention, sessions, theme, chatHits.data, fileHits.data]);
 
   useEffect(() => {
     list.current?.querySelector<HTMLElement>(`[data-index="${cursor}"]`)?.scrollIntoView({ block: "nearest" });

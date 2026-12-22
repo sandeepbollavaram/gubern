@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Puzzle, ExternalLink } from "lucide-react";
+import { authFetch } from "../data/auth";
 
 interface PluginManifest {
   name: string;
@@ -11,7 +12,7 @@ interface PluginManifest {
 // fetchPlugins calls the plugins API, tolerating 404 (not yet wired) as an empty
 // list.
 async function fetchPlugins(): Promise<PluginManifest[]> {
-  const res = await fetch("/api/plugins", { headers: { Accept: "application/json" } });
+  const res = await authFetch("/api/plugins");
   if (res.status === 404) return [];
   if (!res.ok) throw new Error(`/api/plugins returned ${res.status}`);
   const body = (await res.json()) as { plugins?: PluginManifest[] };

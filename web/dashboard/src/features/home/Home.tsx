@@ -1,12 +1,12 @@
 import { useLocation, useNavigate, Link } from "react-router";
-import { AlertTriangle, CheckCircle2, FileText, Hammer, Route as RouteIcon, ShieldAlert, Sparkles, XCircle } from "lucide-react";
-import { client, useAttention, useCan, useIdentity, useOutputs, useSummary } from "../../data/client";
-import type { AttentionItem, Output } from "../../data/model";
+import { AlertTriangle, CheckCircle2, Route as RouteIcon, ShieldAlert, XCircle } from "lucide-react";
+import { client, useAttention, useCan, useIdentity, useSummary } from "../../data/client";
+import type { AttentionItem } from "../../data/model";
 import { useUIStore } from "../../store";
 import { Composer } from "../chat/Composer";
 import { GubernMark } from "../../app/GubernMark";
-import { Countdown, InlineError, RelTime, Skeleton } from "../../ui/primitives";
-import { cx, titleCase } from "../../ui/util";
+import { Countdown, InlineError, Skeleton } from "../../ui/primitives";
+import { cx } from "../../ui/util";
 
 function greeting() {
   const h = new Date().getHours();
@@ -57,9 +57,9 @@ function StatusLine() {
         {data.nodes} nodes
       </Link>
       <span aria-hidden>·</span>
-      <button type="button" className="cursor-pointer hover:text-foreground" onClick={() => useUIStore.getState().openSettings("budget")}>
+      <Link to="/operate" className="hover:text-foreground">
         ${data.spendToday.toFixed(2)} today of ${data.budgetDaily}
-      </button>
+      </Link>
     </p>
   );
 }
@@ -90,41 +90,90 @@ function AttentionRow({ a }: { a: AttentionItem }) {
   );
 }
 
-const OUTPUT_ICON: Record<Output["type"], typeof FileText> = { report: FileText, build: Hammer, config: Sparkles, file: FileText };
+// Starters: the simplest real tasks, one click each, with what the chat may
+// do set to what the task needs (redesign 2026-12-14).
+const STARTERS: { title: string; body: string; prompt: string; access: "operate" | "assist" }[] = [
+  {
+    title: "Fix a failing test",
+    body: "Runs the tests, proposes a fix, asks before changing files.",
+    prompt: "Run the tests in this workspace. If any fail, find out why and fix them.",
+    access: "operate",
+  },
+  {
+    title: "Explain a folder",
+    body: "Reads only. Nothing on this computer changes.",
+    prompt: "Explain what this workspace contains and how it is organised.",
+    access: "assist",
+  },
+  {
+    title: "Check this computer",
+    body: "Looks at services and recent errors; any command waits for you.",
+    prompt: "Check this computer's services and recent errors, and tell me what needs attention.",
+    access: "assist",
+  },
+];
+
 
 export function Home() {
   const { data: me } = useIdentity();
   const canRun = useCan("agents:run");
-  const { data: attention } = useAttention();
-  const { data: outputs, isLoading: outputsLoading } = useOutputs();
+  const { data: attention, isError: attentionError, refetch: refetchAttention } = useAttention();
   const navigate = useNavigate();
   const location = useLocation();
   const focus = (location.state as { focusComposer?: boolean } | null)?.focusComposer;
 
-  const start = async (text: string, check?: string, network?: "on" | "off") => {
+  const start = async (text: string, check?: string, network?: "on" | "off", access?: "operate" | "assist") => {
+    // A starter's access applies to the chat it starts, not to every later
+    // chat from this browser (FG-7): the saved choice is left as it was.
     const prefs = useUIStore.getState();
-    const id = await client.send(undefined, text, { mode: prefs.mode, model: prefs.model, workspace: prefs.workspace, check, network });
+    const id = await client.send(undefined, text, { mode: prefs.mode, model: prefs.model, workspace: prefs.workspace, check, network, access: access ?? (prefs.access || undefined) });
     navigate(`/chat/${id}`);
   };
 
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto flex max-w-3xl flex-col px-5 pb-16 pt-[14vh]">
-        <h1 className="mb-3 flex items-center justify-center gap-3 text-[32px] font-semibold tracking-tight">
+        <h1 className="mb-2 flex items-center justify-center gap-3 text-[32px] font-semibold tracking-tight">
           <GubernMark className="h-9 w-9" />
-          {greeting()}
-          {me ? `, ${me.name}` : ""}
+          What should we work on?
         </h1>
-        <div className="mb-8">
-          <StatusLine />
-        </div>
+        <p className="mb-6 text-center text-sm text-muted">
+          {greeting()}
+          {me ? `, ${me.name}` : ""}. Gubern asks you before it changes anything.
+        </p>
 
         {canRun ? (
-          <Composer draftKey="new" autoFocus={focus ?? true} onSend={(t, o) => void start(t, o.check, o.network)} placeholder="Ask Gubern, or describe a task. Type / for commands" />
+          <Composer draftKey="new" autoFocus={focus ?? true} onSend={(t, o) => void start(t, o.check, o.network)} placeholder="Ask Gubern, or describe a task. / for commands, @ for files" />
         ) : (
           <p className="rounded-xl border border-border bg-surface px-4 py-3 text-center text-[13px] text-muted">
             Your key can read Gubern but not run agents. Ask the owner for an operator key.
           </p>
+        )}
+
+        {canRun && (
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {STARTERS.map((st) => (
+              <button
+                key={st.title}
+                type="button"
+                onClick={() => void start(st.prompt, undefined, undefined, st.access)}
+                className="flex cursor-pointer flex-col gap-1 rounded-xl border border-border bg-surface p-3.5 text-left transition-colors duration-150 hover:border-primary/50"
+              >
+                <span className="text-sm font-semibold">{st.title}</span>
+                <span className="text-[13px] leading-snug text-muted">{st.body}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="mt-8">
+          <StatusLine />
+        </div>
+
+        {attentionError && (
+          <div className="mt-10">
+            <InlineError message="Couldn't check what needs you. Pending approvals may not be shown." onRetry={() => void refetchAttention()} />
+          </div>
         )}
 
         {attention && attention.length > 0 && (
@@ -145,41 +194,6 @@ export function Home() {
           </section>
         )}
 
-        <section className="mt-10" aria-labelledby="recent-outputs">
-          <div className="mb-2 flex items-center justify-between">
-            <h2 id="recent-outputs" className="text-[13px] font-semibold">
-              Recent outputs
-            </h2>
-            <Link to="/outputs" className="text-[13px] text-muted hover:text-foreground">
-              View all
-            </Link>
-          </div>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {outputsLoading
-              ? Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-28" />)
-              : (outputs ?? []).slice(0, 4).map((o) => {
-                  const Icon = OUTPUT_ICON[o.type];
-                  return (
-                    <button
-                      key={o.id}
-                      type="button"
-                      onClick={() => (o.sessionId ? navigate(`/chat/${o.sessionId}`) : navigate("/outputs"))}
-                      className="group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-surface text-left transition-colors duration-150 hover:border-primary/50"
-                    >
-                      <div className="flex h-16 items-center justify-center bg-surface-2">
-                        <Icon className="h-6 w-6 text-muted group-hover:text-primary" aria-hidden />
-                      </div>
-                      <div className="px-3 py-2">
-                        <p className="line-clamp-2 text-[13px] leading-snug">{o.title}</p>
-                        <p className="mt-0.5 text-[12px] text-muted">
-                          {titleCase(o.type)} · <RelTime at={o.at} />
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })}
-          </div>
-        </section>
       </div>
     </div>
   );

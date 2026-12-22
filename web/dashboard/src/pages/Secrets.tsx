@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { authFetch } from "../data/auth";
 
 interface SecretStatus {
   name: string;
@@ -9,7 +10,7 @@ interface SecretStatus {
 // fetchSecretStatus calls the secrets-status API. Values are never returned —
 // only names and set/unset state. 404 yields an empty list (not yet wired).
 async function fetchSecretStatus(): Promise<SecretStatus[]> {
-  const res = await fetch("/api/secrets/status", { headers: { Accept: "application/json" } });
+  const res = await authFetch("/api/secrets/status");
   if (res.status === 404) return [];
   if (!res.ok) throw new Error(`/api/secrets/status returned ${res.status}`);
   const body = (await res.json()) as { secrets?: SecretStatus[] };

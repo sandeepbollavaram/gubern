@@ -29,6 +29,10 @@ import {
   Hammer,
   Bot,
   Pencil,
+  Smartphone,
+  Globe,
+  HardDrive,
+  Cpu,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { client, useAttention, useIdentity, useSessions } from "../data/client";
@@ -38,6 +42,7 @@ import { Kbd, MenuItem, Popover, StatusIcon } from "../ui/primitives";
 import { cx } from "../ui/util";
 import { GubernMark } from "./GubernMark";
 import { signOut } from "../data/auth";
+import { FEATURES } from "../features";
 
 interface NavItemProps {
   to: string;
@@ -79,7 +84,9 @@ function NavItem({ to, icon: Icon, label, collapsed, badge, end }: NavItemProps)
 
 function Group({ label, collapsed, children, defaultOpen = true }: { label: string; collapsed: boolean; children: React.ReactNode; defaultOpen?: boolean }) {
   const [open, setOpen] = useState(defaultOpen);
-  if (collapsed) return <div className="mt-2 border-t border-border pt-2">{children}</div>;
+  // A narrow rail shows only the groups that start open; the folded ones are
+  // a click away once it is widened (or through search, Ctrl+K).
+  if (collapsed) return defaultOpen ? <div className="mt-2 border-t border-border pt-2">{children}</div> : null;
   return (
     <div className="mt-3">
       <button
@@ -329,11 +336,18 @@ export function Rail() {
         </div>
         <NavItem to="/workspaces" icon={FolderKanban} label="Workspaces" collapsed={collapsed} />
         <NavItem to="/outputs" icon={Sparkles} label="Outputs" collapsed={collapsed} />
-        <NavItem to="/automations" icon={Timer} label="Automations" collapsed={collapsed} />
-        <NavItem to="/skills" icon={BookOpen} label="Skills" collapsed={collapsed} />
-        <NavItem to="/connectors" icon={Plug} label="Connectors" collapsed={collapsed} />
+        {FEATURES.automations && <NavItem to="/automations" icon={Timer} label="Automations" collapsed={collapsed} />}
 
-        <Group label="Operate" collapsed={collapsed}>
+        {/* Everything else, folded: chats come first (redesign 2026-12-14). */}
+        <Group label="More" collapsed={collapsed} defaultOpen={false}>
+          <NavItem to="/files" icon={HardDrive} label="Files" collapsed={collapsed} />
+          <NavItem to="/browser" icon={Globe} label="Browser" collapsed={collapsed} />
+          <NavItem to="/devices" icon={Smartphone} label="Devices" collapsed={collapsed} />
+          <NavItem to="/models" icon={Cpu} label="Models" collapsed={collapsed} />
+          <NavItem to="/connectors" icon={Plug} label="Connectors" collapsed={collapsed} />
+          <NavItem to="/skills" icon={BookOpen} label="Skills" collapsed={collapsed} />
+        </Group>
+        <Group label="Operate" collapsed={collapsed} defaultOpen={false}>
           <NavItem to="/operate" end icon={LayoutDashboard} label="Overview" collapsed={collapsed} />
           <NavItem to="/operate/routes" icon={RouteIcon} label="Routes" collapsed={collapsed} />
           <NavItem to="/operate/traffic" icon={Activity} label="Traffic" collapsed={collapsed} />
@@ -396,7 +410,7 @@ export function Rail() {
               <MenuItem icon={<SettingsIcon className="h-4 w-4" />} shortcut="Ctrl ⇧ ," onSelect={() => (close(), openSettings("general"))}>
                 Settings
               </MenuItem>
-              <MenuItem icon={<Wallet className="h-4 w-4" />} onSelect={() => (close(), openSettings("budget"))}>
+              <MenuItem icon={<Wallet className="h-4 w-4" />} onSelect={() => (close(), navigate("/operate"))}>
                 Usage and cost
               </MenuItem>
               <MenuItem icon={<Keyboard className="h-4 w-4" />} shortcut="Ctrl /" onSelect={() => (close(), setShortcuts(true))}>

@@ -3,6 +3,9 @@ import { Outlet, useNavigate } from "react-router";
 import { Menu, X } from "lucide-react";
 import { useLiveInvalidation } from "../data/client";
 import { RunPanel } from "../features/chat/RunPanel";
+import { AutoApproveBanner } from "../features/inbox/AutoApprove";
+import { EmergencyStopBanner } from "../features/inbox/EmergencyStop";
+import { FilesBanner } from "../features/library/FilesBanner";
 import { applyTheme, useUIStore } from "../store";
 import { Toaster } from "../ui/Toaster";
 import { Skeleton } from "../ui/primitives";
@@ -118,6 +121,9 @@ export function Shell() {
           <GubernMark className="h-5 w-5" />
           <span className="text-[15px] font-semibold">Gubern</span>
         </div>
+        <EmergencyStopBanner />
+        <AutoApproveBanner />
+        <FilesBanner />
         <div className="min-h-0 flex-1 overflow-y-auto">
         <Suspense
           fallback={

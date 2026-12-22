@@ -7,6 +7,7 @@ import { mockClient } from "./mock";
 import { httpClient } from "./http";
 import { mockMode } from "./auth";
 import type { GubernClient } from "./model";
+import { coalesce } from "../lib/coalesce";
 
 export const usingMock = mockMode();
 export const client: GubernClient = usingMock ? mockClient : httpClient;
@@ -15,9 +16,18 @@ const KEY = "gubern";
 
 // useLiveInvalidation refetches every query when the client reports a change
 // (an approval decided, a run finished), so lists never show stale state.
+// Changes are coalesced to one refetch a second: a run reports one for every
+// streamed event (see lib/coalesce).
 export function useLiveInvalidation() {
   const qc = useQueryClient();
-  useEffect(() => client.subscribe(() => void qc.invalidateQueries({ queryKey: [KEY] })), [qc]);
+  useEffect(() => {
+    const refetch = coalesce(() => void qc.invalidateQueries({ queryKey: [KEY] }), 1000);
+    const unsubscribe = client.subscribe(refetch.call);
+    return () => {
+      unsubscribe();
+      refetch.cancel();
+    };
+  }, [qc]);
 }
 
 export const useIdentity = () => useQuery({ queryKey: [KEY, "whoami"], queryFn: client.whoami, staleTime: Infinity });
@@ -37,6 +47,14 @@ export const useOutputs = () => useQuery({ queryKey: [KEY, "outputs"], queryFn: 
 export const useModels = () => useQuery({ queryKey: [KEY, "models"], queryFn: client.models, staleTime: Infinity });
 export const useWorkspaces = () => useQuery({ queryKey: [KEY, "workspaces"], queryFn: client.workspaces, staleTime: 60_000 });
 export const useWorkspaceList = () => useQuery({ queryKey: [KEY, "workspaces", "list"], queryFn: client.workspaceList });
+export const useDevices = () => useQuery({ queryKey: [KEY, "devices"], queryFn: client.devices, refetchInterval: 15_000 });
+export const useRemoteAccess = () => useQuery({ queryKey: [KEY, "remote-access"], queryFn: client.remoteAccess });
+export const useAutoApprove = () => useQuery({ queryKey: [KEY, "auto-approve"], queryFn: client.autoApprove, refetchInterval: 10_000 });
+export const useEmergencyStop = () => useQuery({ queryKey: [KEY, "emergency-stop"], queryFn: client.emergencyStop, refetchInterval: 10_000 });
+export const useFilesAccess = () => useQuery({ queryKey: [KEY, "files-access"], queryFn: client.filesAccess, refetchInterval: 10_000 });
+export const useFileRoots = (enabled: boolean) => useQuery({ queryKey: [KEY, "file-roots"], queryFn: client.fileRoots, enabled });
+export const useFileList = (path: string | undefined) =>
+  useQuery({ queryKey: [KEY, "files", path], queryFn: () => client.listFiles(path!), enabled: !!path });
 export const useConnectors = () => useQuery({ queryKey: [KEY, "connectors"], queryFn: client.connectors, refetchInterval: 10_000 });
 export const useSkills = () => useQuery({ queryKey: [KEY, "skills"], queryFn: client.skills });
 export const useSkill = (name: string | undefined) =>

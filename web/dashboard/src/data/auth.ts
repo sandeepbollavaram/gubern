@@ -113,22 +113,28 @@ export function mockMode(): boolean {
 export class HttpError extends Error {
   readonly status: number;
   readonly reason?: string;
-  constructor(path: string, status: number, reason?: string, message?: string) {
+  /** The refusal's JSON body, for refusals that carry more than a reason
+   *  (a presence-required refusal carries the confirmation to open). */
+  readonly body?: Record<string, unknown>;
+  constructor(path: string, status: number, reason?: string, message?: string, body?: Record<string, unknown>) {
     super(message || `${path} returned ${status}`);
     this.name = "HttpError";
     this.status = status;
     this.reason = reason;
+    this.body = body;
   }
 }
 
 /** fetch with the session cookie and the request guard. A 401 means the
  * session ended (expired, signed out elsewhere, or its key was revoked). */
-export async function authFetch(path: string, init: RequestInit = {}): Promise<Response> {
+export async function authFetch(path: string, init: RequestInit = {}, opts: { keepSessionOn401?: boolean } = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set("X-Gubern-Request", "1");
   if (!headers.has("Accept")) headers.set("Accept", "application/json");
   const res = await fetch(path, { ...init, headers, credentials: "same-origin" });
-  if (res.status === 401) set("out");
+  // A 401 means the session ended, except where the request carries a key
+  // the person just typed (a step-up): a typo mustn't sign them out.
+  if (res.status === 401 && !opts.keepSessionOn401) set("out");
   return res;
 }
 
@@ -138,14 +144,15 @@ export async function apiJSON<T>(path: string, init: RequestInit = {}): Promise<
   if (!res.ok) {
     let reason: string | undefined;
     let message: string | undefined;
+    let body: Record<string, unknown> | undefined;
     try {
-      const body = (await res.json()) as { reason?: string; error?: string };
-      reason = body.reason;
-      message = body.error;
+      body = (await res.json()) as Record<string, unknown>;
+      reason = typeof body.reason === "string" ? body.reason : undefined;
+      message = typeof body.error === "string" ? body.error : undefined;
     } catch {
       /* not JSON */
     }
-    throw new HttpError(path, res.status, reason, message);
+    throw new HttpError(path, res.status, reason, message, body);
   }
   return (await res.json()) as T;
 }

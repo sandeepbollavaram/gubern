@@ -1,14 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowDown, BookOpen, Globe, ChevronDown, ChevronRight, GitCommitHorizontal, PauseCircle, Undo2, Download, ListChecks, Pencil, Pin, Trash2 } from "lucide-react";
+import { ArrowDown, BookOpen, Eye, Globe, ChevronDown, ChevronRight, GitCommitHorizontal, PauseCircle, Paperclip, Undo2, Download, ListChecks, Pencil, Pin, Trash2 } from "lucide-react";
+import { splitAttachments } from "../../lib/commands";
 import { client, useCan, useIsRunning, usePlan, useQuestions, useSessions, useTranscript } from "../../data/client";
-import type { TranscriptItem, ViewMode } from "../../data/model";
+import type { ContextInfo, TranscriptItem, ViewMode } from "../../data/model";
 import { useUIStore } from "../../store";
 import { RichText } from "../../ui/RichText";
-import { EmptyState, MenuItem, Popover, StatusIcon } from "../../ui/primitives";
+import { Dialog, EmptyState, MenuItem, Popover, StatusIcon } from "../../ui/primitives";
 import { cx } from "../../ui/util";
 import { ApprovalCard } from "./ApprovalCard";
+import { AutonomyCard } from "../autonomy/AutonomyCard";
+import { RunTree } from "../runs/RunTree";
 import { Composer } from "./Composer";
 import { QuestionTray } from "./QuestionTray";
 import { ToolGroup } from "./ToolGroup";
@@ -34,16 +37,61 @@ function BrowserCard({ item }: { item: Extract<TranscriptItem, { kind: "browser"
   );
 }
 
+/**
+ * After a read-only run that asked for (or claimed) a change. The server says
+ * nothing changed; the person may raise this browser's access for new
+ * messages. Only their click does it; the run itself can't.
+ */
+function ReadOnlyCard({ text }: { text: string }) {
+  const access = useUIStore((s) => s.access);
+  const setPref = useUIStore((s) => s.setPref);
+  const allowed = access === "operate";
+  return (
+    <div className="flex flex-wrap items-center gap-3 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-[13px]">
+      <Eye className="h-4 w-4 shrink-0 text-warning" aria-hidden />
+      <div className="min-w-0 flex-1">
+        <p className="font-medium">{text}</p>
+        <p className="text-muted">
+          {allowed
+            ? "Changes are allowed for your next messages. Gubern still asks you before each change. Send the request again."
+            : "Whatever the reply above says, no file was created, edited or deleted and no command ran."}
+        </p>
+      </div>
+      {!allowed && (
+        <button
+          type="button"
+          onClick={() => setPref("access", "operate")}
+          className="cursor-pointer rounded-lg bg-primary px-3 py-1.5 text-[13px] font-medium text-white transition-opacity duration-150 hover:opacity-90"
+        >
+          Allow changes
+        </button>
+      )}
+    </div>
+  );
+}
+
 function ChangesCard({ runId }: { runId: string }) {
   const { data: cps } = useQuery({ queryKey: ["gubern", "changes", runId], queryFn: () => client.runChanges(runId) });
   const [open, setOpen] = useState<number | undefined>();
   const [diff, setDiff] = useState("");
   const [asked, setAsked] = useState(false);
+  // Claude Code-style review, file by file: kept, or an undo asked for.
+  const [kept, setKept] = useState<Set<string>>(new Set());
+  const [undone, setUndone] = useState<Set<string>>(new Set());
   const canRun = useCan("agents:run");
   const toast = useUIStore((s) => s.toast);
   const steps = (cps ?? []).filter((c) => c.step > 0 && c.files.length > 0);
   if (!steps.length) return null;
   const files = new Set(steps.flatMap((c) => c.files.map((f) => f.slice(2))));
+  const undoFile = async (path: string) => {
+    try {
+      await client.restoreRun(runId, 0, [path]);
+      setUndone((s) => new Set(s).add(path));
+      toast({ text: `Undo of ${path} requested. Approve it in the Inbox (or on your phone).`, tone: "info" });
+    } catch (e) {
+      toast({ text: `Couldn't request the undo: ${(e as Error).message}`, tone: "error" });
+    }
+  };
   const show = async (step: number) => {
     if (open === step) return setOpen(undefined);
     setOpen(step);
@@ -81,22 +129,50 @@ function ChangesCard({ runId }: { runId: string }) {
       <ul>
         {steps.map((c) => (
           <li key={c.step} className="border-b border-border last:border-b-0">
-            <button
-              type="button"
-              onClick={() => void show(c.step)}
-              aria-expanded={open === c.step}
-              className="flex w-full cursor-pointer items-start gap-2 px-4 py-2 text-left hover:bg-accent"
-            >
-              <ChevronRight className={cx("mt-0.5 h-3.5 w-3.5 shrink-0 text-muted transition-transform", open === c.step && "rotate-90")} aria-hidden />
-              <span className="min-w-0 flex-1">
-                {c.files.map((f) => (
-                  <span key={f} className="block truncate font-mono text-[12px]">
-                    <span className={cx("mr-1.5", f.startsWith("A") ? "text-success" : f.startsWith("D") ? "text-danger" : "text-warning")}>{f[0]}</span>
-                    {f.slice(2)}
-                  </span>
-                ))}
-              </span>
-            </button>
+            {c.files.map((f, i) => {
+              const path = f.slice(2);
+              return (
+                <div key={f} className="group flex items-center gap-2 px-4 py-1.5 hover:bg-accent">
+                  <button
+                    type="button"
+                    onClick={() => void show(c.step)}
+                    aria-expanded={open === c.step}
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+                  >
+                    <ChevronRight
+                      className={cx("h-3.5 w-3.5 shrink-0 text-muted transition-transform", open === c.step && "rotate-90", i > 0 && "invisible")}
+                      aria-hidden
+                    />
+                    <span className={cx("truncate font-mono text-[12px]", (kept.has(path) || undone.has(path)) && "text-muted", undone.has(path) && "line-through")}>
+                      <span className={cx("mr-1.5", f.startsWith("A") ? "text-success" : f.startsWith("D") ? "text-danger" : "text-warning")}>{f[0]}</span>
+                      {path}
+                    </span>
+                  </button>
+                  {undone.has(path) ? (
+                    <span className="text-[11px] text-warning">undo asked</span>
+                  ) : kept.has(path) ? (
+                    <span className="text-[11px] text-success">kept</span>
+                  ) : canRun ? (
+                    <span className="flex items-center gap-1 opacity-70 group-hover:opacity-100">
+                      <button
+                        type="button"
+                        onClick={() => setKept((s) => new Set(s).add(path))}
+                        className="cursor-pointer rounded border border-border px-1.5 py-0.5 text-[11px] hover:border-success/60 hover:text-success"
+                      >
+                        Keep
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void undoFile(path)}
+                        className="cursor-pointer rounded border border-border px-1.5 py-0.5 text-[11px] hover:border-danger/60 hover:text-danger"
+                      >
+                        Undo
+                      </button>
+                    </span>
+                  ) : null}
+                </div>
+              );
+            })}
             {open === c.step && (
               <pre className="max-h-80 overflow-auto border-t border-border bg-background px-4 py-2 font-mono text-[12px] leading-relaxed">
                 {diff.split("\n").map((l, i) => (
@@ -113,6 +189,60 @@ function ChangesCard({ runId }: { runId: string }) {
         ))}
       </ul>
     </div>
+  );
+}
+
+/** How the latest turn's prompt was built (memory engine M1): the tiers,
+ * their sizes and why each is in. Structure only, never content. */
+function ContextRow({ turn, info }: { turn: number; info: ContextInfo }) {
+  const dropped = info.tiers.reduce((n, t) => n + (t.dropped ?? 0), 0);
+  const pct = info.budget > 0 ? Math.round(info.pressure * 100) : null;
+  return (
+    <details className="rounded-lg border border-border bg-surface px-3 py-1.5 text-[12px] text-muted">
+      <summary className="cursor-pointer select-none">
+        Context for turn {turn}: {info.tokens.toLocaleString()} tokens
+        {pct !== null ? ` of ${info.budget.toLocaleString()} (${pct}%)` : " (model window unknown, nothing left out)"}
+        {dropped > 0 ? ` · ${dropped} older messages left out` : ""}
+        {info.switch ? ` · ${info.switch}` : ""}
+      </summary>
+      {(info.model || info.window) && (
+        <p className="mt-1">
+          {info.model ? `Model: ${info.model}` : ""}
+          {info.model && info.window ? " · " : ""}
+          {info.window ? `Window: ${info.window.toLocaleString()} tokens` : ""}
+        </p>
+      )}
+      <table className="mt-1.5 w-full text-left">
+        <thead>
+          <tr className="text-[11px] uppercase tracking-wide">
+            <th className="py-0.5 pr-3 font-medium">Tier</th>
+            <th className="py-0.5 pr-3 font-medium">Messages</th>
+            <th className="py-0.5 pr-3 font-medium">Tokens</th>
+            <th className="py-0.5 font-medium">Why</th>
+          </tr>
+        </thead>
+        <tbody>
+          {info.tiers.map((t) => (
+            <tr key={t.tier}>
+              <td className="py-0.5 pr-3">
+                {t.tier}. {t.name}
+              </td>
+              <td className="py-0.5 pr-3">{t.dropped ? `${t.messages} (${t.dropped} left out)` : t.messages}</td>
+              <td className="py-0.5 pr-3">{t.tokens.toLocaleString()}</td>
+              <td className="py-0.5">{t.why}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {info.ledger && Object.keys(info.ledger).length > 0 && (
+        <p className="mt-1">
+          Run ledger:{" "}
+          {Object.entries(info.ledger)
+            .map(([k, v]) => `${v} ${k}`)
+            .join(", ")}
+        </p>
+      )}
+    </details>
   );
 }
 
@@ -163,7 +293,7 @@ function Item({
               item.queued && "border border-dashed border-border opacity-70",
             )}
           >
-            {item.text}
+            <UserText text={item.text} />
             {item.queued && <p className="mt-1 text-[12px] text-muted">Will send after this step</p>}
           </div>
         </div>
@@ -182,6 +312,8 @@ function Item({
       return <BrowserCard item={item} />;
     case "interrupted":
       return <InterruptedCard sessionId={sessionId} runId={item.runId} />;
+    case "readonly":
+      return <ReadOnlyCard text={item.text} />;
     case "skill":
       return (
         <p className="inline-flex items-center gap-1.5 rounded-full bg-ai/15 px-2.5 py-0.5 text-[12px] font-medium text-ai-foreground" title={item.hash ? `SKILL.md ${item.hash.slice(0, 16)}` : undefined}>
@@ -189,6 +321,8 @@ function Item({
           Using skill <span className="font-mono">{item.name}</span>
         </p>
       );
+    case "context":
+      return <ContextRow turn={item.turn} info={item.info} />;
     case "approval":
       return <ApprovalCard approvalId={item.approvalId} highlight={item.approvalId === highlightApproval} />;
     case "status":
@@ -259,6 +393,8 @@ function Conversation({ id }: { id: string }) {
   const scroller = useRef<HTMLDivElement | null>(null);
   const [atBottom, setAtBottom] = useState(true);
   const [renaming, setRenaming] = useState(false);
+  const [autonomyOpen, setAutonomyOpen] = useState(false);
+  const [runsOpen, setRunsOpen] = useState(false);
   const [draftTitle, setDraftTitle] = useState("");
   // Long runs open their progress panel by default.
   useEffect(() => {
@@ -278,7 +414,9 @@ function Conversation({ id }: { id: string }) {
 
   const send = (text: string, { queue, check, network }: { queue: boolean; check?: string; network?: "on" | "off" }) => {
     if (running && !queue) client.stop(id);
-    void client.send(id, text, { mode: "agent", model: useUIStore.getState().model, workspace: useUIStore.getState().workspace, check, network });
+    // The composer's mode (Agent, Chat, Team) applies to follow-ups too; it
+    // used to be fixed to Agent here, so the picker did nothing in a chat.
+    void client.send(id, text, { mode: useUIStore.getState().mode, model: useUIStore.getState().model, workspace: useUIStore.getState().workspace, check, network, access: useUIStore.getState().access || undefined });
     setAtBottom(true);
   };
 
@@ -379,6 +517,26 @@ function Conversation({ id }: { id: string }) {
           </Popover>
         )}
         <span className="flex-1" />
+        <button
+          type="button"
+          onClick={() => setRunsOpen(true)}
+          className="flex h-8 cursor-pointer items-center gap-1.5 rounded border border-border px-2.5 text-[13px] hover:bg-accent"
+        >
+          Runs
+        </button>
+        <Dialog open={runsOpen} onClose={() => setRunsOpen(false)} title="Runs in this chat" className="max-w-3xl">
+          <div className="max-h-[75vh] overflow-y-auto px-5 py-4">{runsOpen && <RunTree sessionId={id} />}</div>
+        </Dialog>
+        <button
+          type="button"
+          onClick={() => setAutonomyOpen(true)}
+          className="flex h-8 cursor-pointer items-center gap-1.5 rounded border border-border px-2.5 text-[13px] hover:bg-accent"
+        >
+          Autonomy
+        </button>
+        <Dialog open={autonomyOpen} onClose={() => setAutonomyOpen(false)} title="Autonomy for this chat" className="max-w-2xl">
+          <div className="max-h-[75vh] overflow-y-auto px-5 py-4">{autonomyOpen && <AutonomyCard sessionId={id} />}</div>
+        </Dialog>
         {plan && (
           <button
             type="button"
@@ -438,5 +596,26 @@ function Conversation({ id }: { id: string }) {
         </div>
       </div>
     </div>
+  );
+}
+
+// A sent message: what the person wrote, with "@" attachments as chips (the
+// file text travels inline for the agent; the bubble doesn't repeat it).
+function UserText({ text }: { text: string }) {
+  const { body, files } = splitAttachments(text);
+  return (
+    <>
+      {body}
+      {files.length > 0 && (
+        <span className="mt-2 flex flex-wrap gap-1.5">
+          {files.map((f, i) => (
+            <span key={`${f}-${i}`} className="inline-flex items-center gap-1 rounded-full bg-surface-3 px-2 py-0.5 text-[12px] text-secondary-foreground">
+              <Paperclip className="h-3 w-3" aria-hidden />
+              {f}
+            </span>
+          ))}
+        </span>
+      )}
+    </>
   );
 }

@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, ChevronDown, Folder, FolderPlus, Globe, GlobeLock, ListChecks, Paperclip, ShieldCheck, Square, X } from "lucide-react";
+import { ArrowUp, ChevronDown, Eye, Folder, FolderPlus, Globe, GlobeLock, ListChecks, Paperclip, ShieldCheck, Square, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { client, useCan, useModels, useWorkspaceList, useWorkspaces } from "../../data/client";
 import type { Mode } from "../../data/model";
 import { useUIStore } from "../../store";
 import { Button, Dialog, MenuItem, Popover } from "../../ui/primitives";
 import { cx } from "../../ui/util";
+import { FEATURES } from "../../features";
+import { commandSuggestions, expandCommand, withAttachments, type AttachedFile } from "../../lib/commands";
+import { FilePicker } from "./FilePicker";
 
 const DRAFT_PREFIX = "gubern.draft.";
 
@@ -25,9 +28,25 @@ function saveDraft(key: string, v: string) {
   }
 }
 
+// What a chat may do, in plain words (redesign 2026-12-14). The server
+// enforces it; "" leaves it to the server's default, read only (L1).
+const ACCESS_CHOICES: { value: "" | "ask" | "assist" | "operate"; label: string; hint: string }[] = [
+  { value: "operate", label: "Ask before changes", hint: "May change files and run commands; asks you before each change" },
+  { value: "assist", label: "Read only", hint: "Reads and searches; changes nothing" },
+  { value: "ask", label: "Answer only", hint: "Just answers; uses no tools" },
+  { value: "", label: "Server default", hint: "Whatever this server sets for new chats (read only unless the owner changed it)" },
+];
+const ACCESS_LABEL: Record<"" | "ask" | "assist" | "operate", string> = {
+  operate: "Ask before changes",
+  assist: "Read only",
+  ask: "Answer only",
+  // The server decides; this browser doesn't know its setting (FG-7).
+  "": "Server default",
+};
+
 const MODES: { value: Mode; label: string; hint: string }[] = [
   { value: "agent", label: "Agent", hint: "Works in the workspace with local tools; asks before changes" },
-  { value: "chat", label: "Chat", hint: "Answers only; no tools" },
+  { value: "chat", label: "Chat", hint: "Talk it through; it uses tools only as far as the chat's Ask, Assist or Operate setting allows" },
   { value: "team", label: "Team", hint: "Specialist agents with review checkpoints" },
   { value: "research", label: "Research", hint: "Searches sources and writes a report" },
 ];
@@ -56,6 +75,10 @@ export function Composer({ draftKey, running, onSend, onStop, autoFocus, placeho
   const [check, setCheck] = useState("");
   const [showCheck, setShowCheck] = useState(false);
   const [addingFolder, setAddingFolder] = useState(false);
+  // "@" attaches PC files; "/" offers commands.
+  const [attached, setAttached] = useState<AttachedFile[]>([]);
+  const [picking, setPicking] = useState(false);
+  const suggestions = commandSuggestions(text);
   // Agent mode: the run's network (Phase 4). Shown only where the server's
   // sandbox enforces it; turning it on beyond the default asks for approval.
   const { data: wsList } = useWorkspaceList();
@@ -69,6 +92,7 @@ export function Composer({ draftKey, running, onSend, onStop, autoFocus, placeho
   const model = useUIStore((s) => s.model);
   const effort = useUIStore((s) => s.effort);
   const mode = useUIStore((s) => s.mode);
+  const access = useUIStore((s) => s.access);
   const workspace = useUIStore((s) => s.workspace);
   const setPref = useUIStore((s) => s.setPref);
   const openSettings = useUIStore((s) => s.openSettings);
@@ -86,9 +110,18 @@ export function Composer({ draftKey, running, onSend, onStop, autoFocus, placeho
   }, [text]);
 
   const submit = (queue: boolean) => {
-    const t = text.trim();
+    let t = text.trim();
     if (!t) return;
-    const agentish = mode === "agent" || mode === "team";
+    let m = mode;
+    const cmd = expandCommand(t);
+    if (cmd) {
+      t = cmd.text;
+      m = cmd.mode;
+      if (mode !== m) setPref("mode", m);
+    }
+    t = withAttachments(t, attached);
+    setAttached([]);
+    const agentish = m === "agent" || m === "team";
     onSend(t, {
       queue,
       check: agentish && showCheck ? check.trim() || undefined : undefined,
@@ -102,6 +135,34 @@ export function Composer({ draftKey, running, onSend, onStop, autoFocus, placeho
 
   return (
     <div className="w-full">
+      <FilePicker
+        open={picking}
+        onClose={() => setPicking(false)}
+        onPick={(f) => {
+          setAttached((a) => (a.length >= 3 ? a : [...a, f]));
+          setPicking(false);
+          area.current?.focus();
+        }}
+      />
+      {suggestions.length > 0 && (
+        <ul className="mb-2 overflow-hidden rounded-xl border border-border bg-surface shadow-lg" role="listbox" aria-label="Commands">
+          {suggestions.map((c) => (
+            <li key={c.name}>
+              <button
+                type="button"
+                onClick={() => {
+                  setText(`/${c.name} `);
+                  area.current?.focus();
+                }}
+                className="flex w-full cursor-pointer items-center gap-3 px-3 py-2 text-left hover:bg-surface-2"
+              >
+                <span className="rounded bg-primary/15 px-1.5 py-0.5 font-mono text-[12px] text-primary">/{c.name}</span>
+                <span className="text-[13px] text-secondary-foreground">{c.summary}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       <AddFolderDialog
         open={addingFolder}
         onClose={() => setAddingFolder(false)}
@@ -127,6 +188,16 @@ export function Composer({ draftKey, running, onSend, onStop, autoFocus, placeho
           onChange={(e) => setText(e.target.value)}
           placeholder={hint}
           onKeyDown={(e) => {
+            if (e.key === "@") {
+              e.preventDefault();
+              setPicking(true);
+              return;
+            }
+            if (e.key === "Tab" && suggestions.length > 0) {
+              e.preventDefault();
+              setText(`/${suggestions[0].name} `);
+              return;
+            }
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               submit(running ? e.ctrlKey || e.metaKey : false);
@@ -137,6 +208,21 @@ export function Composer({ draftKey, running, onSend, onStop, autoFocus, placeho
           }}
           className="block w-full resize-none bg-transparent text-[15px] leading-relaxed outline-none placeholder:text-muted focus-visible:outline-none"
         />
+        {attached.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {attached.map((f) => (
+              <span key={f.path} className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-2 py-0.5 pl-2.5 pr-1 text-[12px]">
+                <Paperclip className="h-3 w-3 text-success" aria-hidden />
+                <span className="max-w-[180px] truncate" title={f.path}>
+                  {f.name}
+                </span>
+                <button type="button" aria-label={`Remove ${f.name}`} onClick={() => setAttached((a) => a.filter((x) => x !== f))} className="cursor-pointer rounded-full p-0.5 hover:bg-accent">
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
         {(mode === "agent" || mode === "team") && showCheck && (
           <div className="mt-2 flex items-center gap-2 rounded-lg border border-border bg-background px-2.5 py-1.5">
             <ListChecks className="h-4 w-4 shrink-0 text-success" aria-hidden />
@@ -200,8 +286,9 @@ export function Composer({ draftKey, running, onSend, onStop, autoFocus, placeho
           )}
           <button
             type="button"
-            aria-label="Attach a file"
-            title="Attach a file"
+            aria-label="Attach a file from this computer (@)"
+            title="Attach a file from this computer (@)"
+            onClick={() => setPicking(true)}
             className="flex h-8 w-8 cursor-pointer items-center justify-center rounded text-muted hover:bg-accent hover:text-foreground"
           >
             <Paperclip className="h-4 w-4" />
@@ -275,6 +362,35 @@ export function Composer({ draftKey, running, onSend, onStop, autoFocus, placeho
             )}
           </Popover>
           <Popover
+            label="What this chat may do"
+            width="w-80"
+            trigger={({ toggle, ref, open }) => (
+              <button
+                ref={ref}
+                type="button"
+                onClick={toggle}
+                aria-expanded={open}
+                aria-label={`What this chat may do: ${ACCESS_LABEL[access]}`}
+                className={cx(
+                  "flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5",
+                  access === "operate" ? "border-primary/50 bg-primary/10 text-primary" : "border-border text-muted hover:text-foreground",
+                )}
+              >
+                {access === "operate" ? <ShieldCheck className="h-3.5 w-3.5" aria-hidden /> : <Eye className="h-3.5 w-3.5" aria-hidden />}
+                {ACCESS_LABEL[access]}
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden />
+              </button>
+            )}
+          >
+            {(close) =>
+              ACCESS_CHOICES.map((c) => (
+                <MenuItem key={c.value || "default"} hint={c.hint} checked={c.value === access} onSelect={() => (setPref("access", c.value), close())}>
+                  {c.label}
+                </MenuItem>
+              ))
+            }
+          </Popover>
+          <Popover
             label="Mode"
             width="w-80"
             trigger={({ toggle, ref, open }) => (
@@ -299,6 +415,7 @@ export function Composer({ draftKey, running, onSend, onStop, autoFocus, placeho
             }
           </Popover>
           <div className="flex-1" />
+          {FEATURES.modelPicker && (
           <Popover
             label="Model and effort"
             align="end"
@@ -363,6 +480,8 @@ export function Composer({ draftKey, running, onSend, onStop, autoFocus, placeho
               </div>
             )}
           </Popover>
+          )}
+          {FEATURES.settingsPreviewSections && (
           <button
             type="button"
             onClick={() => openSettings("agent")}
@@ -372,6 +491,7 @@ export function Composer({ draftKey, running, onSend, onStop, autoFocus, placeho
             <ShieldCheck className="h-3.5 w-3.5" aria-hidden />
             Manual
           </button>
+          )}
         </div>
       )}
     </div>

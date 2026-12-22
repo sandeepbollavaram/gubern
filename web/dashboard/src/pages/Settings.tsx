@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useHealth, useStatus } from "../lib/hooks";
 import { reloadConfig } from "../lib/api";
+import { authFetch } from "../data/auth";
 
 export function Settings() {
   const { data: health } = useHealth();
@@ -18,8 +19,8 @@ export function Settings() {
   };
 
   const doShutdown = async () => {
-    await fetch("/internal/shutdown", { method: "POST" });
-    setMsg("Shutdown initiated.");
+    const res = await authFetch("/internal/shutdown", { method: "POST" });
+    setMsg(res.ok ? "Shutdown initiated." : `Shutdown failed (${res.status}).`);
     setConfirmShutdown(false);
   };
 

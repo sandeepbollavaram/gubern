@@ -339,7 +339,9 @@ function sandboxText(c: Connector, adapter?: string) {
 
 const policyOptions: { value: ToolPolicy; label: string }[] = [
   { value: "ask", label: "Ask" },
-  { value: "allow", label: "Allow" },
+  // Every call still asks a person (owner decision 2026-11-15); "allow"
+  // only keeps the tool offered.
+  { value: "allow", label: "Allow (a person still approves each call)" },
   { value: "deny", label: "Deny" },
 ];
 

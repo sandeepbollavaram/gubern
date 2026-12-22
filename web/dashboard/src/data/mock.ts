@@ -3,6 +3,11 @@
 // (one decided "in Telegram"), clarifying questions and a multi-step run so
 // every flow in the UX spec can be clicked through without a server.
 import type {
+  ModelRegistry,
+  AutoApprove,
+  EmergencyStop,
+  FileEntry,
+  FilesAccess,
   Connector,
   Approval,
   AttentionItem,
@@ -214,6 +219,9 @@ state.transcripts["s-tls"] = [
   { kind: "assistant", id: "c2", text: "Done. Rotated 3 certificates; the next expiry is in 89 days.", at: t0 - 26 * 60 * MIN + 4 * MIN },
   { kind: "user", id: "c3", text: "Now renew the wildcard certificate too.", at: t0 - 26 * 60 * MIN + 10 * MIN },
   { kind: "interrupted", id: "c4", runId: "r-demo-interrupted" },
+  { kind: "user", id: "c4a", text: "Create notes.txt with today's certificate expiries.", at: t0 - 26 * 60 * MIN + 12 * MIN },
+  { kind: "assistant", id: "c4b", text: "I created notes.txt with the three expiry dates.\nℹ This chat is read only: nothing on this computer was changed.", at: t0 - 26 * 60 * MIN + 13 * MIN },
+  { kind: "readonly", id: "c4c", text: "This chat is read only: nothing on this computer was changed." },
   { kind: "changes", id: "c5", runId: "r-demo-changes" },
   {
     kind: "browser",
@@ -494,6 +502,28 @@ function attentionItems(): AttentionItem[] {
 
 const mockWorkspaces = ["~/gubern", "~/projects/app", "~/projects/site"];
 
+const declared = (value: unknown, source: string) => ({ value, evidence: "declared" as const, source });
+const unknown = { value: null, evidence: "unknown" as const };
+const mockModels: ModelRegistry = {
+  roles: ["default", "code", "research", "summarize"],
+  settings: { roles: { code: ["ollama/qwen2.5-coder"] }, offline: false },
+  models: [
+    {
+      id: "ollama/qwen2.5-coder", provider: "ollama", model: "qwen2.5-coder",
+      local: declared(true, "the provider's endpoint"), tools: { value: true, evidence: "probed", at: new Date().toISOString(), source: "ollama /api/show" },
+      vision: { value: false, evidence: "probed", at: new Date().toISOString(), source: "ollama /api/show" },
+      context_window: { value: 32768, evidence: "probed", at: new Date().toISOString(), source: "ollama /api/show" },
+      latency_ms: { value: 840, evidence: "measured", at: new Date().toISOString(), source: "average over 12 calls" },
+      calls: { value: 12, evidence: "measured", at: new Date().toISOString() }, failures: { value: 0, evidence: "measured", at: new Date().toISOString() },
+    },
+    {
+      id: "claude/claude-sonnet-5-5", provider: "claude", model: "claude-sonnet-5-5",
+      local: declared(false, "the provider's endpoint"), tools: declared(true, "the claude adapter"),
+      vision: unknown, context_window: unknown, latency_ms: unknown, calls: unknown, failures: unknown,
+    },
+  ],
+};
+
 const mockConnectors: Connector[] = [
   {
     id: "github",
@@ -546,6 +576,24 @@ const mockConnectors: Connector[] = [
   },
 ];
 
+// PC files: off, as on a new server; a small pretend disk.
+let mockFiles: FilesAccess = { available: true, mode: "off" };
+const mockDisk: Record<string, string | null> = {
+  "C:\\Users\\demo\\Documents": null,
+  "C:\\Users\\demo\\Documents\\plan.md": "# Launch plan\n\n1. Freeze on Jan 1.\n2. Open source on Jan 8.\n",
+  "C:\\Users\\demo\\notes.txt": "Remember to rotate the keys.",
+};
+const mockParent = (p: string) => p.slice(0, p.lastIndexOf("\\"));
+const mockRefuse = (write: boolean): Error | null => {
+  if (mockFiles.mode === "off") return Object.assign(new Error("PC file access is off"), { status: 409, reason: "files-off" });
+  if (write && mockFiles.mode !== "write") return Object.assign(new Error("PC file access is read-only"), { status: 403, reason: "files-read-only" });
+  return null;
+};
+
+// The auto-approve switch: off, as on a new server.
+let mockAuto: AutoApprove = { available: true, enabled: false, decided: 0 };
+let mockStop: EmergencyStop = { available: true, stopped: false };
+
 const mockSkills: Skill[] = [
   {
     name: "gubern-dev-checks",
@@ -566,6 +614,12 @@ const mockSkills: Skill[] = [
     allowedTools: [],
     enabled: false,
   },
+];
+
+// Demo devices (mock mode only).
+const mockDevices: import("./model").DeviceInfo[] = [
+  { id: "dev-1", label: "Pixel 8", principalId: "owner", createdAt: Date.now() - 9 * 86_400_000, lastSeenAt: Date.now() - 120_000 },
+  { id: "dev-2", label: "Old phone", principalId: "owner", createdAt: Date.now() - 60 * 86_400_000, revokedAt: Date.now() - 20 * 86_400_000 },
 ];
 
 export const mockClient: GubernClient = {
@@ -671,6 +725,154 @@ export const mockClient: GubernClient = {
     emit();
     return delay(name);
   },
+  devices: () => delay(mockDevices.map((d) => ({ ...d }))),
+  revokeDevice: (id) => {
+    const d = mockDevices.find((x) => x.id === id);
+    if (d) d.revokedAt = Date.now();
+    emit();
+    return delay(undefined);
+  },
+  createDevicePairing: () =>
+    delay({
+      link: `gubern://pair?v=1&u=https%3A%2F%2F192.168.1.20%3A9443&c=DEMO1234&fp=${"ab".repeat(32)}`,
+      code: "DEMO1234",
+      serverUrl: "https://192.168.1.20:9443",
+      fingerprint: "ab".repeat(32),
+      expiresAt: Date.now() + 10 * 60_000,
+    }),
+  filesAccess: () => delay({ ...mockFiles }),
+  setFilesAccess: (mode) => {
+    mockFiles = { available: true, mode, since: Date.now(), changedVia: "dashboard" };
+    return delay({ ...mockFiles });
+  },
+  fileRoots: async () => {
+    const no = mockRefuse(false);
+    if (no) throw no;
+    return delay([{ name: "Home", path: "C:\\Users\\demo", kind: "home" as const }]);
+  },
+  listFiles: async (path) => {
+    const no = mockRefuse(false);
+    if (no) throw no;
+    const entries = Object.keys(mockDisk)
+      .filter((p) => mockParent(p) === path)
+      .map((p): FileEntry => ({ name: p.slice(p.lastIndexOf("\\") + 1), path: p, dir: mockDisk[p] === null, size: mockDisk[p]?.length ?? 0, modified: Date.now() - 3_600_000 }))
+      .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
+    return delay({ path, entries });
+  },
+  readFile: async (path) => {
+    const no = mockRefuse(false);
+    if (no) throw no;
+    return delay(new Blob([mockDisk[path] ?? ""], { type: "application/octet-stream" }));
+  },
+  writeFile: async (path, data, overwrite) => {
+    const no = mockRefuse(true);
+    if (no) throw no;
+    if (path in mockDisk && !overwrite) throw Object.assign(new Error("already exists"), { status: 409, reason: "exists" });
+    mockDisk[path] = typeof data === "string" ? data : await data.text();
+  },
+  makeFolder: async (path) => {
+    const no = mockRefuse(true);
+    if (no) throw no;
+    mockDisk[path] = null;
+  },
+  renameFile: async (from, to) => {
+    const no = mockRefuse(true);
+    if (no) throw no;
+    mockDisk[to] = mockDisk[from];
+    delete mockDisk[from];
+  },
+  deleteFile: async (path) => {
+    const no = mockRefuse(true);
+    if (no) throw no;
+    delete mockDisk[path];
+  },
+  workHere: async (path) => {
+    const no = mockRefuse(true);
+    if (no) throw no;
+    return delay(path.slice(path.lastIndexOf("\\") + 1) || "folder");
+  },
+  gitStatus: () =>
+    delay({
+      branch: "main",
+      upstream: "origin/main",
+      ahead: 1,
+      behind: 0,
+      clean: false,
+      lastHash: "a1b2c3d",
+      lastSubject: "Add the Files page",
+      files: [
+        { path: "src/App.tsx", status: " M", staged: false },
+        { path: "src/features/library/GitPanel.tsx", status: "??", staged: false },
+      ],
+    }),
+  gitDiff: (_w, file) => delay(`diff --git a/${file} b/${file}\n@@ -1,2 +1,2 @@\n-old line\n+new line\n context`),
+  gitCommit: () => delay("d4e5f6a"),
+  gitPush: () => delay({ approvalId: "ap-push" }),
+  modelRegistry: () => delay(mockModels),
+  localModels: () => delay({ server: "http://localhost:11434", models: [{ name: "qwen2.5-coder:7b", size_bytes: 4_700_000_000, modified: new Date().toISOString() }] }),
+  requestLocalModel: () => delay({ approvalId: "ap-model" }),
+  hardware: () =>
+    delay({
+      os: { value: "windows", evidence: "measured" as const }, arch: { value: "amd64", evidence: "measured" as const },
+      cpus: { value: 12, evidence: "measured" as const }, memory_total_bytes: { value: 16_800_000_000, evidence: "measured" as const },
+      memory_free_bytes: { value: 6_000_000_000, evidence: "measured" as const }, gpu: { value: null, evidence: "unknown" as const },
+      fits: [{ params: "7B", needs_gb: 5.7, fits: true, evidence: "estimate" as const }, { params: "32B", needs_gb: 20.7, fits: false, evidence: "estimate" as const }],
+      fits_rule: "a 4-bit quantised model needs about 0.6 GB per billion parameters plus 1.5 GB",
+    }),
+  probeModels: () => delay(mockModels),
+  evaluateModel: () => delay(mockModels),
+  setModelRoles: (roles) => delay({ ...mockModels, settings: { ...mockModels.settings, roles } }),
+  setModelsOffline: (offline) => delay({ ...mockModels, settings: { ...mockModels.settings, offline } }),
+  diagnostics: (_w, file) =>
+    delay(file.endsWith(".go") ? { items: [{ line: 3, col: 2, severity: "error", message: "declared and not used: x" }] } : { items: [], note: "unsupported file type" }),
+  symbol: (_w, file, line, col, what) =>
+    delay(
+      what === "hover"
+        ? { locations: [], hover: "func Greet(n string) string\nGreet says hello." }
+        : { locations: [{ file, line, col }], note: what === "definition" ? undefined : "1 result(s) outside the workspace aren't shown" },
+    ),
+  searchChats: (q) =>
+    delay(
+      q.toLowerCase().includes("build")
+        ? [{ sessionId: "s-build", title: "Fix the failing build in ~/app", role: "user", snippet: "…can you fix the failing build in ~/app…", at: Date.now() - 600_000 }]
+        : [],
+    ),
+  searchFiles: async (_root, q, content) => {
+    const no = mockRefuse(false);
+    if (no) throw no;
+    const ql = q.toLowerCase();
+    const hits = Object.keys(mockDisk)
+      .filter((p) => p.slice(p.lastIndexOf("\\") + 1).toLowerCase().includes(ql) || (content && (mockDisk[p] ?? "").toLowerCase().includes(ql)))
+      .map((p) => ({ name: p.slice(p.lastIndexOf("\\") + 1), path: p, dir: mockDisk[p] === null, size: mockDisk[p]?.length ?? 0, modified: Date.now() - 3_600_000 }));
+    return delay({ hits, partial: false });
+  },
+  autoApprove: () => delay({ ...mockAuto }),
+  setAutoApprove: (enabled) => {
+    mockAuto = enabled
+      ? { available: true, enabled: true, principalId: "owner", since: Date.now(), changedBy: "owner", changedVia: "dashboard", decided: 0 }
+      : { available: true, enabled: false, since: Date.now(), changedBy: "owner", changedVia: "dashboard", decided: 0 };
+    return delay({ ...mockAuto });
+  },
+  emergencyStop: () => delay({ ...mockStop }),
+  stopAllAgents: (reason) => {
+    mockStop = { available: true, stopped: true, by: "owner", reason: reason || undefined, at: Date.now() };
+    return delay({ state: { ...mockStop }, runsCancelled: 0, approvalsRejected: 0 });
+  },
+  releaseEmergencyStop: () => {
+    mockStop = { available: true, stopped: false };
+    return delay({ ...mockStop });
+  },
+  remoteAccess: () =>
+    delay({
+      machineName: "demo-laptop",
+      tls: {
+        listen: "0.0.0.0:9443",
+        listens: ["0.0.0.0:9443"],
+        fingerprint: "ab".repeat(32),
+        notAfter: Date.now() + 700 * 86_400_000,
+        urls: ["https://192.168.1.20:9443", "https://100.101.102.103:9443"],
+      },
+    }),
   skills: () => delay({ skills: [...mockSkills], problems: [{ path: ".agents/skills/draft/SKILL.md", error: "frontmatter: name is required" }] }),
   skill: (name) => {
     const s = mockSkills.find((x) => x.name === name);
@@ -737,7 +939,7 @@ ${s.description}
         ? "--- a/web/dashboard/src/App.tsx\n+++ b/web/dashboard/src/App.tsx\n@@ -1,3 +1,4 @@\n import { lazy } from \"react\";\n+import { Badge } from \"./ui/Badge\";\n"
         : "--- /dev/null\n+++ b/web/dashboard/src/ui/Badge.tsx\n@@ -0,0 +1,3 @@\n+export function Badge() {\n+  return null;\n+}\n",
     ),
-  restoreRun: () => delay({ approvalId: "ap-restore", files: ["web/dashboard/src/App.tsx", "web/dashboard/src/ui/Badge.tsx"] }),
+  restoreRun: (_run, _step, files) => delay({ approvalId: "ap-restore", files: files?.length ? files : ["web/dashboard/src/App.tsx", "web/dashboard/src/ui/Badge.tsx"] }),
   async resumeRun(sessionId, runId) {
     patchTranscript(sessionId, (items) => [
       ...items.filter((i) => !(i.kind === "interrupted" && i.runId === runId)),

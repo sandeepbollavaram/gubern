@@ -66,6 +66,9 @@ export function Overview() {
         </div>
         {spendError ? (
           <p className="text-sm text-muted">Spend history isn't available from this server.</p>
+        ) : days.every((d) => d.usd === 0 && d.requests === 0) ? (
+          // Nothing recorded yet: say so rather than draw empty axes (M-8).
+          <p className="text-sm text-muted">No AI requests recorded in the last 7 days.</p>
         ) : (
           <div className="h-56">
             <ResponsiveContainer width="100%" height="100%">

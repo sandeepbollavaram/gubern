@@ -4,6 +4,8 @@ import { AlertTriangle, CheckCircle2, Inbox as InboxIcon, Route as RouteIcon, Sh
 import { useAttention } from "../../data/client";
 import type { AttentionItem } from "../../data/model";
 import { ApprovalCard } from "../chat/ApprovalCard";
+import { AutoApproveCard } from "./AutoApprove";
+import { EmergencyStopCard } from "./EmergencyStop";
 import { Countdown, EmptyState, InlineError, Kbd, RelTime, Skeleton } from "../../ui/primitives";
 import { cx } from "../../ui/util";
 
@@ -46,6 +48,8 @@ export function Inbox() {
             <Kbd>K</Kbd> to move
           </p>
         </header>
+        <EmergencyStopCard />
+        <AutoApproveCard />
         {isLoading && (
           <div className="space-y-3">
             {Array.from({ length: 3 }, (_, i) => (
