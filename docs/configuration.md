@@ -85,15 +85,32 @@ security: {
 The management API additionally enforces per-API-key and global rate limits and
 per-IP burst auto-banning (>100 req/s → 5-min ban).
 
+`security.presence` turns on at-PC confirmation with Windows Hello. It is off by default. See [security.md](security.md#at-pc-confirmation-windows-hello-off-by-default).
+
+```cue
+security: presence: {
+  enabled:               false              // default
+  listen:                "127.0.0.1:9091"   // IPv4 loopback only; the page is http://localhost:9091
+  allow_backup_eligible: false              // synced passkeys refused; device-bound only
+}
+```
+
 ### secrets
 
 ```cue
 secrets: {
-  store:      "local"          // "local" | "vault" | "aws-ssm" | "gcp-sm"
-  keys:       ["db_password", "jwt_secret"]
-  inject_env: true             // inject set secrets into managed processes
+  store: "local"          // "local" | "vault" | "aws-ssm" | "gcp-sm"
+  keys:  ["db_password", "jwt_secret"]
 }
 ```
+
+At startup Gubern checks which declared keys are set and warns about the
+missing ones; it never passes secret values to other processes.
+
+`inject_env` is no longer supported. It used to be documented as injecting
+secrets into managed processes, but nothing ever did that, so it was removed.
+A config that still sets it loads, and `gubern start` and `gubern check` warn
+that it is ignored (as does a set `GUBERN_SECRETS_INJECT_ENV`).
 
 Only the backend **selection** lives in config. All credentials/endpoints come
 from the environment, never the config file. Set values with:
@@ -101,6 +118,25 @@ from the environment, never the config file. Set values with:
 ```bash
 gubern secret set db_password 's3cret' --expires-in 90d --rotate-every 30d
 ```
+
+### agents
+
+| Field | Default | Meaning |
+|---|---|---|
+| `local_tools` | | Workspace trust (`trusted_root`, `auto_mode`), the command sandbox, and the browser tool. |
+| `policy.deny_tools` / `policy.ask_tools` | `[]` | Tools that never run, and tools that always need an approval. |
+| `legacy_dispatch` | `false` | One engine. **Changed:** the default was `true`. Now every chat message that isn't an explicit command runs as an agent-loop run: the model picks the tools, under the same approvals, with step events, live output and checkpoints. `true` brings back the old keyword dispatcher, which sends research, DevOps, pipeline, build and file phrases straight to their own handlers. It is a temporary compatibility setting and will be removed. `/agent`, `/team`, `/orchestrate` and the local slash commands (`/ls`, `/run`, …) behave the same either way. The loop offers the specialists as typed tools (`research`, `build_app`, `run_pipeline`, `devops_*`), each behind the same decision point and approvals, and an orchestration's tasks run as child runs. In an `assist` chat the loop is read-only, but research is still offered: the query the model wrote is shown for approval before it goes to web search. |
+| `memory_compiler` | `"new"` | How each agent-loop turn's prompt is built. **New:** `"new"` uses the context compiler. The rules, the request and a short run ledger (how many tool results were observed, and what a completion check verified) are always sent. The newest turns are kept while they fit the model's context window, and the latest step is always kept. Older turns are left out first, with a note saying so. The window comes from the model registry (probe local models with `POST /api/models/probe`); when it is unknown, nothing is left out. Each turn's prompt structure (tiers, sizes, why each is included; never content) shows in the run view. `"legacy"` sends every message every turn, as before. |
+| `default_mode` | `"assist"` | The mode a new chat starts in: `ask` answers only, `assist` reads and prepares, `operate` may change things behind approvals. **Changed:** the default was `operate`; it is now `assist` (Gubern's autonomy level L1). Set `default_mode: "operate"` to keep the old behaviour. |
+| `channel_mode` | `"assist"` | The mode a message from Telegram, Discord, Slack or WhatsApp runs in. **Changed:** channel messages used to run as `operate`. |
+| `channel_modes` | | Per-channel override, for example `channel_modes: telegram: "operate"`. Only `telegram`, `discord`, `slack` and `whatsapp` are accepted. |
+| `default_autonomy_level` / `channel_autonomy_level` | | The canonical form of the two modes above, and wins over them when set: `"L1"` (Assisted, the same as `assist`) or `"L2"` (Approval, the same as `operate`). L0 (Manual), L3 (Autonomous) and L4 (Continuous) aren't available yet and are refused. The API takes the same values as `autonomy_level` on `POST /api/agents/submit`, and reports the chat's level in the `X-Gubern-Autonomy-Level` header. |
+
+Set `agents.local_tools.sandbox.mode: "isolated"` to refuse startup unless Linux bubblewrap or Windows AppContainer provides filesystem isolation. On Windows also set `agents.local_tools.sandbox.windows: "appcontainer"`. The defaults remain `"auto"` and `"job"`. Unlike `"required"`, `"isolated"` rejects a process-only Job Object. Network access is a separate setting, and Forge refuses builds it cannot isolate.
+
+Gubern's own files are protected: agent file tools and PC file access can read, but never change, its active configuration, its executable and its data directories (keys, identities, approvals, audit log). Change the configuration on the computer itself.
+
+A change that can't be recorded in the audit log doesn't run: if the log can't be written, consequential actions (file changes, commands, pushes, turning switches on) are refused, and reads continue.
 
 ### observability
 
@@ -120,7 +156,9 @@ observability: {
 | `GUBERN_MASTER_KEY` | Inline master key (hex/base64). Overrides the key file. |
 | `GUBERN_MASTER_KEY_FILE` | Path to the master key file. |
 | `GUBERN_TRUST_LOOPBACK` | `false` to require auth on the control plane even from loopback. |
-| `GUBERN_API_LISTEN` | Management API address. Default `:9090` (all interfaces); `127.0.0.1:9090` keeps it local. `gubern stop`, `status`, `reload`, `ui` and `code` read it too, so set it in the shell you run them from (or pass `--api-port` / `--addr`). |
+| `GUBERN_API_TLS_LISTEN` | Address(es) of the management API's TLS listener for other devices: one, or several separated by commas (for example `0.0.0.0:9443`, or `192.168.1.20:9443,100.101.102.103:9443` for a LAN and a Tailscale address). Off when unset. Every listener serves the same certificate. See [remote-access.md](remote-access.md). Pairing links then use it and carry its certificate fingerprint, which the phone pins. See [security.md](security.md#transport-security). |
+| `GUBERN_PUBLIC_URL` | Address(es) other devices and webhooks use to reach this server. The first is used for Telegram's webhook and as the pairing link's main address; further entries, separated by commas (for example a Tailscale MagicDNS name), are alternates the phone tries when the first can't be reached. See [remote-access.md](remote-access.md). |
+| `GUBERN_API_LISTEN` | Management API address (plain HTTP). Default `127.0.0.1:9090`, this machine only: other devices reach Gubern over the TLS listener (`GUBERN_API_TLS_LISTEN`). Set `:9090` to listen on every interface in plain HTTP, as releases before this one did (not recommended). `gubern stop`, `status`, `reload`, `ui` and `code` read it too, so set it in the shell you run them from (or pass `--api-port` / `--addr`). |
 | `GUBERN_EDGE_BIND_HOST` | Interface the edge listens on: route listeners and the ACME challenge server on :80. Default empty (all interfaces); set an address such as `10.0.0.5` or `127.0.0.1` to restrict it. |
 | `GUBERN_ANTHROPIC_KEY`, `GUBERN_OPENAI_KEY`, `GUBERN_DEEPSEEK_KEY`, `GUBERN_GEMINI_KEY`, `GUBERN_GROQ_KEY`, `GUBERN_OPENROUTER_KEY` | AI provider keys. |
 | `GUBERN_BEDROCK_REGION` + `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | AWS Bedrock. |
@@ -139,7 +177,31 @@ observability: {
 | `GUBERN_SLACK_ALLOWED_TEAMS` | Optional: restrict all registered users to these workspace (team) IDs. |
 | `GUBERN_STUDIO_WORKSPACE` | Enables Studio under `/studio/` (browser terminal, git panel, DB console, and code-server if installed) for this directory. Off when unset. Admin API keys only: the terminal is a shell that bypasses the approval gate. code-server listens on a Unix socket in a private directory (Windows: a random loopback port protected by a random per-launch password that Gubern signs in with for you), never on a public or fixed port. |
 | `GUBERN_STUDIO_DB_READONLY` | Reserved. The Studio DB console lists mTLS TCP routes but ships no database driver, so it runs no queries yet; when one is added, this defaults to read-only. |
-| `GUBERN_SECRET_STORE`, `GUBERN_AUDIT_LOG`, `GUBERN_MTLS_STORE` | Relocate on-disk state. |
+| `GUBERN_SECRET_STORE`, `GUBERN_AUDIT_LOG`, `GUBERN_MTLS_STORE` | Relocate on-disk state. Relocated state stays protected: agent and PC-file tools can't read or change it. A store that is a folder (secret, mTLS, plugin, raft, policy) is protected as that folder; for a file (the audit log and its `audit-keys.json`, `GUBERN_MASTER_KEY_FILE`, `GUBERN_NAMESPACE_STORE`) the whole folder that holds it is protected, so give relocated state a folder of its own, never a project or home folder. |
 
 Environment variables always take precedence over the saved `gubern setup`
 config.
+
+## Execution nodes (`nodes`)
+
+```cue
+nodes: {
+	enabled: false // default
+}
+```
+
+`enabled: true` lets enrolled machines run commands a person approves
+(experimental). See "Execution nodes" in `security.md` before turning it on.
+It takes effect at the next start.
+
+## Language servers (`agents.lsp`)
+
+```cue
+agents: lsp: {
+	// Servers that can run the project's code, allowed although the code
+	// tools ask nobody. Default: none. Go's server needs no entry.
+	project_code: [] // any of "rust", "typescript", "python"
+}
+```
+
+See "Language servers" in `security.md`. It takes effect at the next start.

@@ -63,10 +63,39 @@ result. The error message tells you which case you have:
   incident: keep a copy of the log and the host's other logs before changing
   anything, and do not archive or rotate the log until you have them.
 
+Whatever the message, **preserve the log first**: copy it byte for byte and
+record its SHA-256 before investigating, and investigate only the copy. Never
+edit, truncate, re-key or delete the original to make verification pass.
+
+**A log written by more than one key.** Entry 1 can also fail because several
+processes with *different* keys appended to the same file. That happened to
+development machines where test servers shared the developer's state
+directory (fixed: integration and unit tests now run with their own user
+directories). Signs of it:
+
+- duplicate sequence numbers (two writers appended at once);
+- runs of entries from test activity (`secret.set TEST_KEY`, start/stop cycles
+  seconds apart);
+- later stretches written by your own server that link correctly to the entry
+  before them.
+
+Such a log can't be verified as a whole with any one key, and must not be
+reported as verified. Keep it as evidence. Starting a new chain segment that
+records the break is a separate, deliberate step.
+
 ## Master key
 
 Back up `master.key` somewhere separate from the data it protects. **If it is
 lost, encrypted secrets cannot be recovered.**
+
+If `master.key` is missing on an install that already used one, Gubern won't
+start, and the `gubern secret` and `gubern audit` commands refuse too. It never
+creates a new key by itself, because a new key would make every stored secret
+unreadable and break the audit chain. Restore the file from your backup and
+start again. Only if it is truly lost, start once with
+`GUBERN_ACCEPT_NEW_MASTER_KEY=1`: a new key is created, secrets must be entered
+again, `gubern audit verify` reports the break in the old chain, and the
+replacement is recorded in the audit log.
 
 To rotate, set `GUBERN_MASTER_KEY` to a new value while the old data is still
 decryptable, so the automatic migration can run. Back up the data first.

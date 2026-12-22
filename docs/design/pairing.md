@@ -24,8 +24,14 @@ A person creates a pairing code with `POST /api/pairing`, which needs
 
 - **QR:** for a device, the response includes
   `gubern://pair?v=1&u=<server URL>&c=<code>[&fp=<TLS fingerprint>]`.
-  `u` is `GUBERN_PUBLIC_URL`, or the address the request reached. `fp` comes
-  from `GUBERN_API_TLS_FINGERPRINT`, and the mobile app pins it (milestone H).
+  With the TLS listener on (`GUBERN_API_TLS_LISTEN`, R2), `u` is
+  `GUBERN_PUBLIC_URL`, or `https://<host>:<TLS port>`. The host is the one
+  the request named, or this machine's LAN address when the request came over
+  loopback. `fp` is the listener certificate's SHA-256, which the mobile app
+  pins. The response also has `server_url` and `fingerprint`. Without the
+  listener, `u` is the address the request reached, `fp` comes only from
+  `GUBERN_API_TLS_FINGERPRINT` (TLS terminated elsewhere), and a `warning`
+  explains that a phone off this machine can't pair.
 - **Redeem:** `POST /api/pairing/redeem` takes
   `{code, label, public_key (base64 Ed25519, 32 bytes)}`. It is the only
   unauthenticated write, limited to 10 per minute (burst 5) per address. It
@@ -101,6 +107,6 @@ existing allow-list setups when they upgrade.
 
 - **Discord** codes are accepted by the store, but the bot arrives in I.
 - **The mobile app**, secure storage and step-up signatures arrive in H.
-- **No TLS on the management API:** it serves plain HTTP on 9090, so the QR
-  has no fingerprint unless `GUBERN_API_TLS_FINGERPRINT` is set. G covers
-  remote access.
+- **TLS on the management API** arrived in R2 (G1): plain HTTP is
+  loopback-only by default, and a TLS listener with a pinned, stable
+  certificate serves other devices.

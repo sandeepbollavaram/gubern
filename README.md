@@ -71,7 +71,7 @@ it stores its own state, and nothing phones home.
 | 📊 **Data Pipelines** | CSV/JSON analysis + chart generation |
 | 🏥 **Self-Healing** | Auto-detect failures and recover, with SLO tracking |
 | 🤝 **Multi-Agent** | Orchestrate tasks across specialised agents; runs resume after a crash |
-| 📟 **Terminal UI** | Full dashboard in your terminal (optional vim keybindings) |
+| 📟 **Terminal UI** | Full dashboard in your terminal (`j`/`k` move through lists) |
 | 🌐 **Web Dashboard** | Browser-based management at `/dashboard/` |
 | 🔐 **Encrypted Secrets** | XChaCha20-Poly1305 at rest, keyed by a random master key |
 | 📋 **Tamper-Evident Audit** | HMAC hash-chained, verified at startup, compliance-report exportable |
@@ -100,8 +100,12 @@ runs (tool calling) before you rely on it.
 Gubern is young (first commit June 2026) and maintained by one person. Know
 these before you deploy it:
 
-- **Single node.** Clustering code exists, but state is node-local; there is
-  no high-availability setup yet.
+- **Clustering is new and only partly tested.** In a cluster, approvals,
+  identity, API keys and the run registry are replicated through Raft, and a
+  run whose node dies resumes on a surviving node. That is verified by an
+  in-process three-node test, not yet by a cluster of real `gubern`
+  processes. Event and audit logs stay on the node that wrote them. A single
+  node remains the tested, recommended setup.
 - **The command sandbox is strongest on Linux.** On Linux, bubblewrap runs
   each agent command where only the workspace is writable, the home folder
   and server state are hidden, and the network can be switched off. On

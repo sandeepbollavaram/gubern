@@ -113,7 +113,83 @@ and reload/stop it reached before (`/internal/reload`, `/internal/shutdown`,
 require a key there too. Studio needs `system:manage` from a credential
 (owner or admin), never loopback.
 
+### Auto-approve (off by default)
+
+The owner can let routine approvals be decided automatically: Inbox → **Auto-approve…**
+in the dashboard, or `PUT /api/approvals/auto {"enabled":true}`.
+
+- **Who decides.** Each new approval is approved at once, through the same decision
+  path as a person. The decision is made as the owner who turned it on, and the
+  approval service's authorizer applies that person's own rights. It never approves
+  what they couldn't.
+- **What still applies.** Sandbox and policy denials happen before an approval exists.
+  An action whose hash changed after approval still doesn't run.
+- **What it never decides.** Only a person decides these:
+  - shell commands (`run_terminal`, `run_command`, and any approval that carries a
+    command, whatever its tool is called; owner decision F8, 2026-11-29);
+  - app builds (`build_app`), which run build scripts the model wrote;
+  - commands on execution nodes (`node_run`);
+  - the ask-always actions (deletions, pushes, installs, restores, config changes,
+    DevOps, network widening);
+  - browser and connector actions;
+  - escalations after untrusted content.
+
+  The approval service refuses an automatic decision of these, and never consumes one
+  stored as automatic. Read-only typed tools (`read_file`, `list_directory`,
+  `git_status`, `git_diff`, search) need no approval at all. Inside an L3/L4 grant, a
+  command the person listed word for word at the PC runs unasked; any other command
+  asks.
+- **Turning it on.** It needs a person's own credential holding `system:manage`, such
+  as the dashboard session or an API or CLI key. A paired phone can't turn it on, not
+  even the owner's, so a lost phone can't switch approvals off for everything.
+- **Turning it off.** Anyone who may decide approvals can turn it off, from the
+  dashboard banner or the phone's banner.
+- **Record.** Every change is audited (`approvals.auto_approve_on`/`_off`, with where it
+  came from). Every automatic decision is audited as `approval.approved` with
+  `via: auto`. While it's on, the dashboard shows a red banner on every page, the phone
+  shows a warning on Home, Inbox and Settings, and the server logs a warning at start.
+- **Storage.** The switch lives in `auto-approve.json` beside `approvals.db`. If that
+  file is unreadable or edited by hand, the server keeps the switch off and logs an
+  error.
+
+### PC files from devices (off by default)
+
+The owner can let paired devices reach this computer's files: dashboard → **Files**, set to
+**Read only** or **Read & write**. The API is `/api/files/*`, and the switch is
+`PUT /api/files/access {"mode":"off|read|write"}`.
+
+- **Scope.** Every drive and folder is reachable, except Gubern's own state: its data
+  directory, its config and cache directories, the OS-default per-user `gubern` and
+  `vortex` folders, and any folder named `.secrets`. Paths go through symlinks before
+  that check, so a link can't reach a protected place. Protected folders are listed with
+  a lock and can't be opened.
+- **Turning it on.** It needs a person's own credential with `system:manage`. A paired
+  phone can never turn it on.
+- **Turning it off.** Anyone with `files:read` can turn it off, including the phone.
+- **Permissions.** `files:read` and `files:write` are part of a new phone's default
+  limit. A phone paired before this has neither, and must be paired again to use Files.
+- **Safe downloads.** File contents are always sent as `application/octet-stream`
+  attachments, with `nosniff` and a sandbox CSP, so an `.html` or `.svg` file from disk
+  can never run as a page on the management API's origin.
+- **Limits.** Uploads and saves go through a temporary file and a rename, up to 50 MB.
+  Downloads go up to 200 MB. Deletes take a file or an empty folder only, never
+  recursively.
+- **Record.** Every list, read, write, mkdir, rename and delete is audited (`files.*`,
+  with the device), as is every refusal of a protected path (`files.refused`) and every
+  switch change (`files.access_*`). While it's on, the dashboard shows a banner on every
+  page, the phone shows it on the Files tab, and the server logs a warning at start.
+
 ## Audit log
+
+An entry's text often comes from a request, so every field is bounded: one too
+long to keep is cut and records its size and SHA-256, and text is made valid
+UTF-8 before it is signed. A large entry can't make the log unreadable.
+
+
+Verification rejects duplicate JSON keys in any object, including inside arrays.
+Keys are compared after JSON decoding, so `"a"` and `"\u0061"` are duplicates.
+`"A"` and `"a"` are distinct. A log with duplicates can still be opened, queried
+and appended to. Verification reports the first ambiguous entry as modified.
 
 A tamper-evident, append-only log HMAC-chains every security-relevant event:
 each entry's hash covers the previous entry's hash, so deleting, reordering,
@@ -148,7 +224,77 @@ else is, and they keep verifying alongside newer entries. The chain detects
 changes by anyone without the HMAC key; it doesn't stop someone from deleting
 the whole file, so ship the log off the host if you need that.
 
+### Audit-key rotation
+
+The audit log's signing key can be rotated without rewriting anything:
+
+- **How a rotation is recorded.** A rotation is itself an entry, `audit.key.rotated`, signed with the old key. It names the new key's identifier, its fingerprint and a proof made with the new key.
+- **Entries after it.** They are signed with the new key and name it (`"kid"`, format `"v":3`). Earlier entries keep their original signatures.
+- **What `gubern audit verify` checks:**
+  - every historical key, kept in `audit-keys.json` beside the log;
+  - that each handover matches its fingerprint and proof.
+- **What it refuses:**
+  - a missing or substituted key;
+  - a key change without a rotation entry;
+  - an entry signed by a revoked key after its revocation.
+- **Starting a rotation.** Only a person at the computer can propose one (`POST /api/maintenance/audit-key` with a reason). With at-PC confirmation on (below), the person confirms that exact rotation with Windows Hello first. It runs once, after an approval that only a person can decide, and only if the key it replaces is still current.
+- **Back up `audit-keys.json` with the log.** Without it, rotated history can't be verified, and the server refuses to write new audit records until the key file is restored.
+- **Until the first rotation nothing changes.** The log is written exactly as before.
+
+### At-PC confirmation (Windows Hello; off by default)
+
+Privileged operations at the computer (today: audit-key rotation) can require a WebAuthn confirmation with user verification, bound to that one operation. Turn it on with `security: presence: enabled: true`.
+
+- **Where it happens.** A separate listener, `127.0.0.1:9091` by default, serves one page at `http://localhost:9091/confirm`. The page shows the exact operation, its action hash, the reason, the expiry and the enrolled authenticators. The WebAuthn RP ID is `localhost`.
+- **What that listener refuses:**
+  - any address but IPv4 loopback;
+  - a Host other than `localhost:<port>`, which blocks DNS rebinding;
+  - POSTs without the exact Origin, without the page's header or with a cross-site fetch;
+  - forwarding and proxy headers;
+  - API keys and device tokens;
+  - CORS.
+
+  Bodies are small and rate-limited, the CSP is strict, and the request ID travels only in the URL fragment.
+- **What the server verifies:**
+  - the challenge: single use, issued and held by the server, 2 minutes;
+  - the origin and RP ID;
+  - the signature with the enrolled public key;
+  - the user-present and user-verified flags;
+  - the credential's owner and revocation;
+  - the sign counter (a counter that goes backwards is refused);
+  - that the confirmation came from the same dashboard session and owner that asked.
+
+  A confirmation is consumed once, for the operation whose hash it was made for. If the operation changed in the meantime (for example, the key rotated), it is refused. The operation's own approval is still required afterwards.
+- **What it doesn't prove.** The authenticator's attestation isn't checked, so the server can't prove the hardware is Windows Hello or how the user was verified. Both the page and Settings say so.
+- **Enrollment.**
+  - Run `gubern presence enroll-code` in a terminal on the computer: it prints a one-time code, valid for 10 minutes, and only its hash is stored.
+  - Start the enrollment in Settings, Advanced, then type the code on the page and use Windows Hello.
+  - A second authenticator also needs a confirmation from one that's already enrolled.
+  - Backup-eligible (synced) credentials are refused unless `allow_backup_eligible` is set.
+  - An API key alone can't enroll, replace or revoke a credential.
+- **Lost device.** `gubern presence enroll-code --recover` issues a recovery code. Enrolling with it revokes every earlier credential. The last active credential can't be revoked from the dashboard.
+- **Failures.** Every enrollment, confirmation, refusal and revocation is written to the audit log; if the audit can't be written, nothing changes. If confirmation is on but its listener can't start, at-PC operations are refused rather than falling back to the API-key step-up.
+- **While it's off.** The API-key step-up applies. A script that holds the owner's key can pass that step-up, which is why turning confirmation on is recommended once Windows Hello is set up.
+
 ## Transport security
+
+- **Management API.** Plain HTTP binds `127.0.0.1:9090` by default, so only
+  this machine can use it. Other devices (the phone app, a dashboard on
+  another computer) use the **TLS listener**, `GUBERN_API_TLS_LISTEN` (for
+  example `0.0.0.0:9443`, or a VPN address).
+  - Its certificate comes from a separate internal CA kept in its own
+    encrypted store. It is valid for two years and stays the same across
+    restarts and address changes.
+  - Pairing links carry the listener's `https` address and the certificate's
+    SHA-256 (`fp=`), and the app accepts exactly that certificate.
+  - When the certificate nears expiry it is reissued, and devices pair again.
+  - Both listeners bind exclusively: another program can't bind the same
+    port on a more specific address and receive loopback traffic (on Windows,
+    `SO_EXCLUSIVEADDRUSE`). Authentication and authorization are the same on
+    both.
+  - `GET /api/status` reports the machine name and the fingerprint
+    (`machine`), and every approval carries the same `machine` so a person
+    can see which computer an action is for.
 
 - **TLS** is hardened: forward-secret ECDHE-only cipher suites (no `TLS_RSA_*`),
   24h session-ticket-key rotation, configurable min version.
@@ -211,6 +357,77 @@ Command approval prompts go to the operator's configured Telegram chat, not
 back to whoever sent the message, so a webhook sender can't approve their own
 commands.
 
+## Agent browser sessions
+
+With `agents.local_tools.browser: auto`, agents can keep a browser session open across the steps of a run. Each session runs its own Chrome with a fresh profile.
+
+- **Reading needs no approval.** A snapshot (URL, title, visible text, accessibility tree, screenshot) or an element inspection changes nothing. Field values are never read. What a page says counts as untrusted content: after a run reads a page, its consequential actions need a person.
+- **Acting always asks.** Navigating, clicking, typing, pressing keys, scrolling, hovering and choosing options are each previewed before they run. The preview shows:
+  - the session, the page, its origin and the target element;
+  - the exact text or key;
+  - the expected effect, and whether information may leave;
+  - a screenshot with the agent's cursor, drawn by Gubern rather than the page.
+
+  The approval covers only that action on that page and element. If anything changed by the time it runs, the action is refused as stale, and a person must approve a fresh one. Each approved action runs once.
+- **Consequential actions need a person.** Submitting a form, a button that submits, Enter in a field, and controls named like send, buy, pay, delete, sign in or publish need explicit human approval. Auto-approve and autonomy levels L3 and L4 can't satisfy it.
+- **What agents never do:**
+  - type into password, one-time-code, card, account or identity fields;
+  - type anywhere on a page with a password field (sign-in and sign-up forms);
+  - type into embedded frames;
+  - type into a field Gubern can't classify; you have to type there yourself.
+
+  Uploads and downloads are blocked, dialogs are dismissed, and pop-up windows are closed.
+- **Navigation:**
+  - Only http(s) URLs are opened.
+  - Every page load, link, form post and redirect hop must stay on an origin that an approval covered. Anything else is blocked.
+  - Every connection goes through a filter that refuses private, internal, loopback and link-local addresses after DNS resolution.
+- **Sessions are owned.** Each session belongs to the person and the run that opened it. Another user or run can't use it. The next run of the same conversation can take it over after the first ends. The dashboard's Browser page shows only your own sessions.
+- **Cleanup:** a session closes, and its profile (cookies, storage, history) is deleted, when:
+  - you close it, or the run closes it;
+  - the run is cancelled or fails;
+  - it has been idle for 5 minutes;
+  - the emergency stop is used;
+  - Chrome crashes;
+  - Gubern stops.
+
+  On Windows, Chrome helper processes left behind by a crash are stopped first. Profiles left by a Gubern process that died are deleted at the next start, and nothing is restored after a restart.
+- **Limits:**
+  - three sessions at a time, one tab each;
+  - a session whose run has ended may be closed to make room;
+  - 20-second actions;
+  - screenshots up to 200 KiB, page text up to 32 KiB.
+
+## Model evaluation
+
+`POST /api/models/evaluate` (Models page → **Evaluate**) asks one local model
+five fixed tool-calling questions. Only the replies are read: **no tool is
+executed**. Only a model on this computer or its private network is evaluated,
+so nothing leaves it and nothing costs money. The result is measured on this
+machine, shown with its date and score, and a model that couldn't make a valid
+tool call is no longer used for runs that need tools. It needs `system:manage`,
+is audited, and is refused during the emergency stop. Results last until the
+server restarts.
+
+## Language servers
+
+The code tools (`lsp_diagnostics`, `lsp_navigate`, and Studio's problems and
+navigation) ask for no approval, so they only start a server that can't run the
+project's code.
+
+- **Go (`gopls`)** starts by default, with `GOTOOLCHAIN=local`, `GOPROXY=off`,
+  `GOFLAGS=-mod=readonly -buildvcs=false` and `CGO_ENABLED=0`: it downloads
+  nothing, edits no `go.mod` and runs no C compiler.
+- **Rust, TypeScript/JavaScript and Python** servers can run code from the
+  project (build scripts and `.cargo` settings, the project's TypeScript
+  plugins, lint hooks in its files). They don't start unless you name them in
+  `agents.lsp.project_code`. Do that only for code you would run yourself: an
+  agent that writes such a file then gets it run by the next check, with no
+  approval. Language servers are not sandboxed.
+- No language server receives provider keys or other server secrets.
+- Navigation lists only places inside the workspace and outside Gubern's own
+  state. Hover text comes from the language server and may describe code from
+  your dependencies.
+
 ## Agent sandbox
 
 - Sandbox filesystem tools confine writes to a sandbox dir (lexical + symlink
@@ -238,8 +455,23 @@ commands.
   reading outside the workspace, symlinks out, path traversal, the network
   with it off, a fork bomb and signalling the server; each must fail, and
   each has a control showing the same action works where it is allowed.
-  `run_command` (background sub-agents) and Forge builds use it too; on Linux
-  Flutter builds stay unsandboxed (Flutter writes into its own SDK).
+  `run_command` (background sub-agents) and Forge builds use it too.
+- **Opt-in isolation.** Set `agents.local_tools.sandbox.mode: "isolated"` to
+  require filesystem isolation at startup. This needs bubblewrap on Linux or
+  `windows: "appcontainer"` on Windows. A Job Object alone is insufficient.
+  Network access is configured separately. Forge refuses builds it cannot
+  isolate, including Flutter builds. It covers agent commands, background
+  sub-agents and Forge only: MCP connectors, language servers, the agent
+  browser and execution nodes keep their own boundaries, described below.
+  The typed git tools (`git_*`, run checkpoints) start git outside the
+  sandbox; they go through `internal/gitsafe` instead (no hooks or
+  fsmonitor, no repository-supplied programs, no local or file remotes).
+- **Windows AppContainer grants.** Gubern records a permission change before
+  applying it and checks interrupted grants against the ACL on startup. Removing
+  a workspace through the API revokes its recorded grants and deletes its
+  profile. A missing folder needs no cleanup. A replacement folder is left
+  alone and reported. If cleanup fails, the workspace stays removed and the
+  API response and `workspace.removed` audit detail report the error.
 - **MCP connectors** (`/api/mcp/connectors`) are untrusted tool providers.
   A new connector is disabled; enabling it needs `system:manage` and a
   HIGH-risk approval showing what runs. Every tool call asks the shared
@@ -269,8 +501,8 @@ commands.
   the AI wrote. Builds run in a temporary directory with the same scrubbed
   environment as agent tools plus toolchain settings (Go/Gradle/Android/Java/
   Flutter paths and proxies), with no provider keys, tokens or master key.
-  They run in the command sandbox above, except Flutter builds on Linux, which
-  stay unsandboxed because Flutter writes into its own SDK folder.
+  Flutter writes into its own SDK folder. With an isolating adapter, Forge
+  refuses Flutter in `"isolated"` mode and runs it unsandboxed in other modes.
 - DevOps package names, domains and upstreams are validated before they are
   shown for approval or sent to a host (no shell or nginx injection, no path
   traversal).
@@ -311,6 +543,11 @@ and ships integrity-only checksums — but a binary with a pinned public key
 will refuse unsigned updates (`ErrNoSignature`). Keep the secret configured
 for production releases.
 
+A build with **no** pinned key can't authenticate a release: the checksum it
+checks comes from the same release. `gubern self-update` therefore refuses to
+install in that state, unless you pass `--allow-unsigned` to accept
+integrity-only checking. Updates stay blocked until the owner pins the key.
+
 ## Host keys (DevOps SSH)
 
 When a server entry sets `known_hosts`, Gubern verifies the remote host key
@@ -320,6 +557,51 @@ use trust-on-first-use (TOFU): the first key seen for a host is pinned in
 different key is refused as a possible man-in-the-middle (remove the host's line
 from that file after a legitimate rebuild). Prefer an explicit known_hosts file
 for production fleets.
+
+## Execution nodes (experimental; off by default)
+
+With `nodes: { enabled: true }`, another machine can run shell commands that a
+person approved here. Without that setting there are no node routes, no files
+and no tool.
+
+- **Enrolment.** A person at this computer makes a one-time code (10 minutes,
+  one use; `POST /api/nodes/codes`). On the other machine:
+  `gubern node join --server https://<server>:9443 --fingerprint <sha256> --state <folder>`
+  with the code in `GUBERN_NODE_CODE`, then
+  `gubern node run --state <folder> --workspace <folder>`.
+- **Identity.** Each node has its own key, which can only poll for its calls and
+  report results. It can't read anything else, sign in or approve, and no person
+  or role holds that scope.
+- **Approval.** Every `node_run` call asks a person, who sees the machine and the
+  exact command. Auto-approve and L3/L4 grants never answer it.
+- **Grants.** The server signs each approved call for one node, valid for two
+  minutes. The node checks the signature, node, cluster, command hash and expiry,
+  and records the grant on disk before running it, so it runs once.
+- **Private files.** `join` needs a new or empty state folder and gives it its
+  own permissions (this account and SYSTEM, or mode 0700); a node whose key or
+  records others can read refuses to start, as does the server for its grant
+  key. The workspace may not hold the Gubern program.
+- **Commands.** On Windows a node doesn't search the working folder for a
+  program named without a folder: write `.\script.cmd` to run one from the
+  workspace.
+- **Isolation.** A node runs commands only inside an isolating sandbox (Linux:
+  bubblewrap; Windows: AppContainer) and refuses to start without one. The
+  workspace is the only writable folder; there is no network. Keep the state
+  folder outside the workspace (enforced). `--deny <text>` lets the node's owner
+  refuse commands containing that text.
+- **Stopping.** The emergency stop, revoking the node
+  (`DELETE /api/nodes/{id}`), or losing the server for 10 seconds kills what the
+  node is running. A command a node received but never reported is shown as
+  unknown and is never re-run.
+- **Network.** Nodes dial out; they need no open port. Use HTTPS with the
+  certificate fingerprint (plain HTTP only to this machine). The server accepts
+  node traffic from this machine and private networks only. Don't expose it to
+  the internet.
+- **Limits of this first stage.** One command tool only (no file or workspace
+  sync, no streaming output); a bearer key over pinned TLS rather than client
+  certificates; the node keeps a local log but doesn't ship its own audit
+  records. One intermediate security review has been done and its findings fixed;
+  the final review has not. Tested only between two folders on one machine.
 
 ## Multi-node & containment (honest boundaries)
 
