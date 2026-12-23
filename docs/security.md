@@ -158,7 +158,9 @@ commands.
 - Local FS/terminal tools: set `agents.local_tools.trusted_root` in `gubern.cue`
   (or `GUBERN_AGENTS_LOCAL_TOOLS_TRUSTED_ROOT`) to confine paths to that
   workspace (lexical + symlink checks). When unset, absolute paths are allowed
-  after approval (approval remains the primary control). `auto_mode` may waive
+  after approval (approval remains the primary control). The agent team
+  (`gubern start --team`) writes files without asking, so it always stays in
+  `trusted_root`, or in the work folder when that is unset. `auto_mode` may waive
   repeated approval only for routine in-scope file mutations — never for shell,
   and never outside the trusted root. Defaults keep Auto Mode off globally.
   `agents.local_tools` is applied at process startup only; SIGHUP / `gubern reload`
