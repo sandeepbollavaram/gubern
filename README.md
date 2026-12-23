@@ -17,7 +17,7 @@ for are the exception; see the limitations below). Control it from a terminal
 dashboard, a browser, or Telegram on your phone.
 
 ```
-$ curl -fsSL https://vortex.run/install | sh
+$ curl -fsSL https://raw.githubusercontent.com/sandeepbollavaram/gubern/main/scripts/install.sh | sh
 $ gubern setup        # pick an AI provider, optional Telegram
 $ gubern start        # edge + security + agent runtime, one process
 ```
@@ -77,7 +77,7 @@ it stores its own state, and nothing phones home.
 ## Quick Start (30 seconds)
 
 ```bash
-curl -fsSL https://vortex.run/install | sh
+curl -fsSL https://raw.githubusercontent.com/sandeepbollavaram/gubern/main/scripts/install.sh | sh
 gubern setup
 gubern start
 ```
@@ -124,7 +124,7 @@ In short:
 
 **Linux / macOS:**
 ```bash
-curl -fsSL https://vortex.run/install | sh
+curl -fsSL https://raw.githubusercontent.com/sandeepbollavaram/gubern/main/scripts/install.sh | sh
 ```
 
 **Windows:** download `gubern_windows_amd64.zip` from the
