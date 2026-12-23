@@ -10,7 +10,7 @@ build apps, run research, and manage your servers — all controlled from a
 terminal dashboard, a browser, or Telegram on your phone.
 
 ```
-$ curl -fsSL https://vortex.run/install | sh
+$ curl -fsSL https://raw.githubusercontent.com/sandeepbollavaram/gubern/main/scripts/install.sh | bash
 $ vortex setup        # pick an AI provider, optional Telegram
 $ vortex start        # edge + security + agent runtime, one process
 ```
@@ -69,7 +69,7 @@ it stores its own state, and nothing phones home.
 ## Quick Start (30 seconds)
 
 ```bash
-curl -fsSL https://vortex.run/install | sh
+curl -fsSL https://raw.githubusercontent.com/sandeepbollavaram/gubern/main/scripts/install.sh | bash
 vortex setup
 vortex start
 ```
@@ -108,7 +108,7 @@ See [docs/install.md](docs/install.md) for the full guide. In short:
 
 **Linux / macOS:**
 ```bash
-curl -fsSL https://vortex.run/install | sh
+curl -fsSL https://raw.githubusercontent.com/sandeepbollavaram/gubern/main/scripts/install.sh | bash
 ```
 
 **Windows:** download `vortex_windows_amd64.zip` from the

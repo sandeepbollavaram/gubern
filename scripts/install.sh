@@ -2,7 +2,7 @@
 #
 # VORTEX one-line installer (build plan M1.4 / M1.7).
 #
-#   curl -fsSL https://get.vortex.run | sh
+#   curl -fsSL https://raw.githubusercontent.com/sandeepbollavaram/gubern/main/scripts/install.sh | bash
 #
 # Detects OS and architecture, downloads the matching release from GitHub,
 # verifies its SHA-256 checksum against checksums.txt, installs the binary, and
@@ -11,11 +11,11 @@
 # existing config.
 set -euo pipefail
 
-REPO="vortex-run/vortex"
+REPO="sandeepbollavaram/gubern"
 INSTALL_DIR="${VORTEX_INSTALL_DIR:-/usr/local/bin}"
 CONFIG_DIR="${VORTEX_CONFIG_DIR:-/etc/vortex}"
 BIN_NAME="vortex"
-DOCS_URL="https://docs.vortex.run/install"
+DOCS_URL="https://github.com/sandeepbollavaram/gubern/blob/main/docs/install.md"
 
 # Flags (resolved in parse_args).
 FLAG_VERSION=""
@@ -260,7 +260,7 @@ EOF
 VORTEX ${version} installed to ${target_bin}
 Config: ${CONFIG_DIR}/vortex.cue — edit this file before starting
 Start:  sudo systemctl start vortex   (or appropriate for your init system)
-Docs:   https://docs.vortex.run
+Docs:   https://github.com/sandeepbollavaram/gubern/tree/main/docs
 EOF
 }
 

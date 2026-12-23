@@ -6,7 +6,7 @@ method that fits your platform.
 ## Linux / macOS — one-line installer
 
 ```bash
-curl -fsSL https://vortex.run/install | sh
+curl -fsSL https://raw.githubusercontent.com/sandeepbollavaram/gubern/main/scripts/install.sh | bash
 ```
 
 The installer detects your OS/arch, downloads the matching release, verifies
@@ -19,10 +19,10 @@ Options:
 
 ```bash
 # install a specific version
-curl -fsSL https://vortex.run/install | sh -s -- --version v0.2.0
+curl -fsSL https://raw.githubusercontent.com/sandeepbollavaram/gubern/main/scripts/install.sh | bash -s -- --version v0.2.0
 
 # install to a custom directory
-curl -fsSL https://vortex.run/install | sh -s -- --install-dir "$HOME/.local/bin"
+curl -fsSL https://raw.githubusercontent.com/sandeepbollavaram/gubern/main/scripts/install.sh | bash -s -- --install-dir "$HOME/.local/bin"
 ```
 
 Environment overrides: `VORTEX_VERSION`, `VORTEX_INSTALL_DIR`,
