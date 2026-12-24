@@ -311,3 +311,73 @@ func TestIsProtectedPath_CrossPlatform(t *testing.T) {
 		}
 	}
 }
+
+// The team agents write without asking. With no trusted_root they must stay in
+// the work folder, however the path is written.
+func TestTrustedLocalTools_StayInWorkFolder(t *testing.T) {
+	base := t.TempDir()
+	work := filepath.Join(base, "work")
+	if err := os.Mkdir(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "outside.txt")
+	write := func(cfg LocalFSConfig, path string) error {
+		t.Helper()
+		reg, err := NewTrustedToolRegistry(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tool, err := reg.Get("write_file")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = tool.Execute(context.Background(), map[string]any{"path": path, "content": "x", "create_dirs": true})
+		return err
+	}
+
+	for _, p := range []string{outside, "../outside.txt"} {
+		if err := write(LocalFSConfig{Root: work}, p); !errors.Is(err, ErrWorkspaceEscape) {
+			t.Errorf("write_file %s: err = %v, want ErrWorkspaceEscape", p, err)
+		}
+		if _, err := os.Stat(outside); err == nil {
+			t.Fatalf("write_file %s left the work folder", p)
+		}
+	}
+	if err := write(LocalFSConfig{Root: work}, "src/main.go"); err != nil {
+		t.Errorf("a write inside the work folder must stay approval-free: %v", err)
+	}
+	// A trusted_root around the work folder is the operator's own, wider limit.
+	if err := write(LocalFSConfig{Root: work, TrustedRoot: base}, outside); err != nil {
+		t.Errorf("a write inside trusted_root: %v", err)
+	}
+}
+
+// Audit F-05: the approval-free team tools must still gate writes that run as
+// code on a later action (.git config/hooks, hook dirs, gubern.cue), both with
+// and without a TrustedRoot, while ordinary files stay approval-free.
+func TestTrustedLocalTools_GateSensitivePaths(t *testing.T) {
+	for _, trusted := range []bool{false, true} {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, ".git", "hooks"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cfg := LocalFSConfig{Root: dir}
+		if trusted {
+			cfg.TrustedRoot, cfg.AutoMode = dir, true
+		}
+		tools := map[string]Tool{}
+		for _, tl := range NewTrustedLocalTools(cfg) {
+			tools[tl.Name()] = tl
+		}
+		for _, p := range []string{".git/config", ".git/hooks/pre-commit", ".husky/pre-commit", "gubern.cue", "sub/.git/config"} {
+			_, err := tools["write_file"].Execute(context.Background(), map[string]any{"path": p, "content": "[core]\n\tfsmonitor = touch /tmp/pwned\n", "create_dirs": true})
+			var ae *ApprovalError
+			if !errors.As(err, &ae) {
+				t.Errorf("trusted=%v write_file %s without approval: err=%v", trusted, p, err)
+			}
+		}
+		if _, err := tools["write_file"].Execute(context.Background(), map[string]any{"path": "src/main.go", "content": "package main", "create_dirs": true}); err != nil {
+			t.Errorf("trusted=%v ordinary write must stay approval-free: %v", trusted, err)
+		}
+	}
+}
