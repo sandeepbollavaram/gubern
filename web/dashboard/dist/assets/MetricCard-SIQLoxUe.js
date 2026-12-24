@@ -1,0 +1,1 @@
+import{l as e}from"./react-DPWra9XY.js";var t=e();function n({label:e,value:n}){return t.jsxs(`div`,{className:`rounded-lg border border-border bg-card p-4`,children:[t.jsx(`div`,{className:`text-xl font-semibold`,children:n}),t.jsx(`div`,{className:`mt-1 text-xs text-muted-foreground`,children:e})]})}export{n as t};
