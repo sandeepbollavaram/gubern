@@ -179,7 +179,7 @@ nfpms:
     ids: [gubern]
     package_name: gubern
     vendor: Gubern Contributors
-    homepage: "https://vortex.run"
+    homepage: "https://github.com/sandeepbollavaram/gubern"
     maintainer: Gubern Contributors <maintainers@vortex.run>
     description: Gubern (formerly VORTEX) — autonomous infrastructure platform (proxy, security, AI agent)
     license: Apache-2.0
@@ -215,12 +215,12 @@ homebrew_casks:
       name: homebrew-tap
       token: '{{ envOrDefault "HOMEBREW_TAP_TOKEN" "" }}'
     description: "One binary. Any server. Fully autonomous."
-    homepage: "https://vortex.run"
+    homepage: "https://github.com/sandeepbollavaram/gubern"
 
 release:
   github:
     owner: sandeepbollavaram
-    name: vortex
+    name: gubern
   draft: false
   prerelease: auto
   name_template: "Gubern {{.Tag}}"

@@ -50,7 +50,7 @@ func NewFriendly(err error) *FriendlyError {
 			Detail:  "Could not connect to " + addr,
 			Why:     "The target host is not reachable or the port is not open",
 			Fix:     "Check the address in gubern.cue.\nIf running single node, remove unreachable peers: cluster: peers: []",
-			DocsURL: "https://vortex.run/docs/cluster",
+			DocsURL: brand.DocsURL + "/configuration.md#cluster",
 			Code:    "NET_TIMEOUT",
 		}
 
@@ -61,7 +61,7 @@ func NewFriendly(err error) *FriendlyError {
 			Detail:  "Too many requests to " + provider,
 			Why:     "Your API key has hit its rate limit",
 			Fix:     "Wait a minute, or add backup keys:\ngubern keys add --provider <name> --key <key>",
-			DocsURL: "https://vortex.run/docs/api-keys",
+			DocsURL: brand.DocsURL + "/agents.md#ai-providers",
 			Code:    "AI_RATE_LIMIT",
 		}
 
@@ -72,7 +72,7 @@ func NewFriendly(err error) *FriendlyError {
 			Detail:  "Authentication failed with " + provider,
 			Why:     "The API key is incorrect or expired",
 			Fix:     "Run gubern setup to configure a new key",
-			DocsURL: "https://vortex.run/docs/api-keys",
+			DocsURL: brand.DocsURL + "/agents.md#ai-providers",
 			Code:    "AI_AUTH",
 		}
 
@@ -87,7 +87,7 @@ func NewFriendly(err error) *FriendlyError {
 			Detail:  "Secret '" + name + "' is required but not set",
 			Why:     "This secret was declared in gubern.cue but has not been given a value",
 			Fix:     "Set it with: gubern secret set " + name + " <value>",
-			DocsURL: "https://vortex.run/docs/secrets",
+			DocsURL: brand.DocsURL + "/configuration.md#secrets",
 			Code:    "SECRET_MISSING",
 		}
 
@@ -97,7 +97,7 @@ func NewFriendly(err error) *FriendlyError {
 			Detail:  msg,
 			Why:     "Certificate is invalid, expired, or self-signed",
 			Fix:     "On first start, self-signed certs are normal. If using Let's Encrypt,\nensure your domain points to this server",
-			DocsURL: "https://vortex.run/docs/tls",
+			DocsURL: brand.DocsURL + "/troubleshooting.md#certificates-acme--lets-encrypt",
 			Code:    "TLS_CERT",
 		}
 

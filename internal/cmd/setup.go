@@ -697,7 +697,7 @@ func setupComplete(out io.Writer, cfg *AIProviderConfig) {
 		"  export OPENAI_BASE_URL=http://localhost:9090/v1",
 		"  export OPENAI_API_KEY=<your-vortex-key>",
 		"",
-		"Docs: https://vortex.run/docs",
+		"Docs: "+brand.DocsURL,
 		"",
 	)
 	if cfg.TelegramToken != "" {
