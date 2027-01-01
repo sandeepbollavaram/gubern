@@ -1108,9 +1108,8 @@ class HttpClient implements GubernClient {
       case "read_only_notice": {
         const text = ev.text || "This chat is read only: nothing on this computer was changed.";
         // "change": a change was asked for or claimed, so offer to allow
-        // changes; otherwise a plain question, said quietly (FG-4).
-        if (ev.status === "info") items.push({ kind: "status", id: this.localId("s"), text: "Read only · nothing changed", tone: "ai" });
-        else items.push({ kind: "readonly", id: this.localId("ro"), text });
+        // changes. After a plain question the reply's own line says it (FG-4).
+        if (ev.status !== "info") items.push({ kind: "readonly", id: this.localId("ro"), text });
         break;
       }
       case "context_compiled": {

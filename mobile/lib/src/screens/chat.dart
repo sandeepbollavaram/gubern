@@ -313,11 +313,10 @@ class ChatController extends ChangeNotifier {
           items.add(ChangesItem(_k('chg'), ev.runId));
         }
       case 'read_only_notice':
-        // 'info' is a plain question: said quietly. Otherwise a change was
-        // asked for or claimed: the card offering to allow changes (FG-4).
-        if (ev.status == 'info') {
-          items.add(StatusItem(_k('s'), 'Read only · nothing changed', 'info'));
-        } else {
+        // After a plain question the reply's own line says it. Otherwise a
+        // change was asked for or claimed: the card offering to allow
+        // changes (FG-4).
+        if (ev.status != 'info') {
           items.add(ReadOnlyItem(_k('ro'), ev.text.isEmpty ? 'This chat is read only: nothing on this computer was changed.' : ev.text));
         }
       case 'skill_activated':
