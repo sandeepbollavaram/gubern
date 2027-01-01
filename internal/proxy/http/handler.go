@@ -44,12 +44,16 @@ type HandlerConfig struct {
 	HookChain *plugins.HookChain
 	// RouteName labels hook inputs; optional.
 	RouteName string
+	// HealthCheck, when set, actively probes each backend (RunHealthChecks).
+	HealthCheck *HealthCheckConfig
 }
 
 // Handler is an http.Handler that reverse-proxies requests to backends with
 // load balancing, retry-on-5xx, per-request timeout, and streaming support.
 type Handler struct {
 	balancer      Balancer
+	health        *HealthBalancer // ejects failing backends (outlier.go)
+	healthCheck   *HealthCheckConfig
 	rt            http.RoundTripper
 	retries       int
 	retryOn       map[int]bool
@@ -64,10 +68,11 @@ func NewHandler(cfg HandlerConfig) (*Handler, error) {
 	if len(cfg.Backends) == 0 {
 		return nil, ErrNoBackends
 	}
-	bal, err := NewBalancer(cfg.Balancer, cfg.Backends)
+	inner, err := NewBalancer(cfg.Balancer, cfg.Backends)
 	if err != nil {
 		return nil, err
 	}
+	health := NewHealthBalancer(inner, cfg.Backends)
 	rt := cfg.RoundTripper
 	if rt == nil {
 		rt = NewRoundTripper(RoundTripperConfig{})
@@ -100,7 +105,9 @@ func NewHandler(cfg HandlerConfig) (*Handler, error) {
 	}
 
 	return &Handler{
-		balancer:      bal,
+		balancer:      health,
+		health:        health,
+		healthCheck:   cfg.HealthCheck,
 		rt:            rt,
 		retries:       retries,
 		retryOn:       retrySet,
@@ -192,6 +199,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		resp, err := h.rt.RoundTrip(outreq)
 		if err != nil {
 			lastErr = err
+			if h.health != nil {
+				h.health.RecordError(backend.Addr, err.Error())
+			}
 			h.balancer.RecordResult(backend.Addr, false, time.Since(start))
 			if errors.Is(err, context.DeadlineExceeded) {
 				writeJSONError(w, http.StatusGatewayTimeout, "backend timed out")
@@ -227,6 +237,33 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	writeJSONError(w, http.StatusBadGateway, "all backends failed")
+}
+
+// BackendHealth reports each backend's state (healthy, degraded, ejected,
+// half-open or down).
+func (h *Handler) BackendHealth() []BackendHealth {
+	if h.health == nil {
+		return nil
+	}
+	return h.health.Health()
+}
+
+// Traffic summarises the route's recent requests (zero when the route has
+// no health tracking).
+func (h *Handler) Traffic() Traffic {
+	if h.health == nil {
+		return Traffic{}
+	}
+	return h.health.Traffic()
+}
+
+// RunHealthChecks probes the backends until ctx ends, if the route has a
+// health check; otherwise it returns at once.
+func (h *Handler) RunHealthChecks(ctx context.Context) {
+	if h.health == nil || h.healthCheck == nil {
+		return
+	}
+	h.health.RunChecks(ctx, *h.healthCheck, nil)
 }
 
 // writeResponse copies a backend response to the client, stripping hop-by-hop

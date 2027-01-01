@@ -25,16 +25,34 @@ import (
 	"golang.org/x/crypto/acme/autocert"
 )
 
-func sniHandshake(cfg *tls.Config, sni string) error {
-	c1, c2 := net.Pipe()
-	defer func() { _ = c1.Close() }()
+// sniHandshake runs one TLS handshake over a local TCP connection. net.Pipe
+// does not work here: it has no buffer, so both sides block in Write as soon as
+// the server asks for another key share. Default clients since Go 1.26.12 make
+// it do that, because they no longer offer X25519 on its own up front.
+func sniHandshake(t *testing.T, cfg *tls.Config, sni string) error {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	c2, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer func() { _ = c2.Close() }()
+	c1, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c1.Close() }()
+	deadline := time.Now().Add(10 * time.Second)
+	_ = c1.SetDeadline(deadline)
+	_ = c2.SetDeadline(deadline)
 	errc := make(chan error, 1)
 	go func() { errc <- tls.Server(c1, cfg).Handshake() }()
 	cl := tls.Client(c2, &tls.Config{ServerName: sni, InsecureSkipVerify: true}) //nolint:gosec // test-only
-	_ = cl.SetDeadline(time.Now().Add(10 * time.Second))
 	cerr := cl.Handshake()
-	_ = c2.Close()
 	if serr := <-errc; serr != nil {
 		return serr
 	}
@@ -64,7 +82,7 @@ func TestInternalCA_UnrestrictedSNIDoesNotGrowStoreUnbounded(t *testing.T) {
 	}
 	cfg := m.TLSConfig()
 	for i := 0; i < maxPersistedLeaves+40; i++ {
-		if err := sniHandshake(cfg, fmt.Sprintf("n%d.invalid", i)); err != nil {
+		if err := sniHandshake(t, cfg, fmt.Sprintf("n%d.invalid", i)); err != nil {
 			t.Fatalf("handshake %d: %v", i, err)
 		}
 	}
@@ -84,13 +102,13 @@ func TestInternalCA_HostAllowList(t *testing.T) {
 	}
 	cfg := m.TLSConfig()
 	for _, ok := range []string{"app.example.com", "APP.Example.com.", "a.svc.example.com", "localhost"} {
-		if err := sniHandshake(cfg, ok); err != nil {
+		if err := sniHandshake(t, cfg, ok); err != nil {
 			t.Errorf("allowed SNI %q failed: %v", ok, err)
 		}
 	}
 	before := certFiles(t, dir)
 	for _, bad := range []string{"evil.example.net", "svc.example.com", "example.com"} {
-		if err := sniHandshake(cfg, bad); err == nil {
+		if err := sniHandshake(t, cfg, bad); err == nil {
 			t.Errorf("unconfigured SNI %q got a certificate", bad)
 		}
 	}
@@ -119,7 +137,7 @@ func TestACME_SNIVariantsShareOneStoreEntry(t *testing.T) {
 	}
 	cfg := m.TLSConfig()
 	for _, s := range []string{"example.com", "EXAMPLE.com", "eXample.com", "ｅxample.com"} {
-		if err := sniHandshake(cfg, s); err != nil {
+		if err := sniHandshake(t, cfg, s); err != nil {
 			t.Fatalf("handshake %q: %v", s, err)
 		}
 	}
@@ -163,12 +181,12 @@ func TestACME_HostPolicyBlocksOrdersForUnlistedNames(t *testing.T) {
 	}
 	cfg := m.TLSConfig()
 	for _, n := range []string{"attacker-a.example.net", "random-1234.example.org"} {
-		_ = sniHandshake(cfg, n)
+		_ = sniHandshake(t, cfg, n)
 	}
 	if got := orders.Load(); got != 0 {
 		t.Fatalf("unlisted SNIs caused %d ACME orders, want 0", got)
 	}
-	_ = sniHandshake(cfg, "app.example.com") // a listed host may order
+	_ = sniHandshake(t, cfg, "app.example.com") // a listed host may order
 	if got := orders.Load(); got != 1 {
 		t.Errorf("listed host orders = %d, want 1", got)
 	}

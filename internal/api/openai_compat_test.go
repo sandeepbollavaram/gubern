@@ -402,8 +402,11 @@ func TestChatCompletions_GatewayErrorIs502(t *testing.T) {
 func TestOpenAIEndpoints_503WhenUnwired(t *testing.T) {
 	holder := config.NewHolder(&config.Config{})
 	s := New("127.0.0.1:0", holder, "test", discardLogger())
+	// Listing models with no gateway: an empty list (M-8).
+	if rec := serve(s, httptest.NewRequest(http.MethodGet, "/v1/models", nil)); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"data":[]`) {
+		t.Errorf("GET /v1/models unwired = %d %s, want 200 with an empty list", rec.Code, rec.Body.String())
+	}
 	for _, req := range []*http.Request{
-		httptest.NewRequest(http.MethodGet, "/v1/models", nil),
 		httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{}`)),
 		httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{}`)),
 	} {

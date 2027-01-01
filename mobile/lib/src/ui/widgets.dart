@@ -3,9 +3,14 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import 'motion.dart';
 import 'theme.dart';
+
+export 'motion.dart';
 
 bool reducedMotion(BuildContext context) => MediaQuery.maybeOf(context)?.disableAnimations ?? false;
 
@@ -15,10 +20,10 @@ bool reducedMotion(BuildContext context) => MediaQuery.maybeOf(context)?.disable
 
 IconData riskIcon(String risk) {
   final r = risk.toUpperCase();
-  if (r.startsWith('CRITICAL')) return Icons.gpp_maybe_outlined;
-  if (r.startsWith('HIGH')) return Icons.warning_amber_rounded;
-  if (r.startsWith('MEDIUM')) return Icons.info_outline_rounded;
-  return Icons.verified_user_outlined;
+  if (r.startsWith('CRITICAL')) return LucideIcons.octagonAlert;
+  if (r.startsWith('HIGH')) return LucideIcons.triangleAlert;
+  if (r.startsWith('MEDIUM')) return LucideIcons.circleAlert;
+  return LucideIcons.shieldCheck;
 }
 
 String riskLabel(String risk) {
@@ -30,43 +35,59 @@ String riskLabel(String risk) {
   return 'Low risk';
 }
 
-/// A small flat label: tinted fill, icon and word.
+/// A chip: tinted fill (14%), a 35% stroke, icon and word (Risk chip).
 class Pill extends StatelessWidget {
-  const Pill({super.key, required this.label, required this.color, this.icon, this.large = false});
+  const Pill({super.key, required this.label, required this.color, this.icon, this.large = false, this.textColor, this.height});
   final String label;
   final Color color;
   final IconData? icon;
   final bool large;
+  final Color? textColor;
+  final double? height;
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: EdgeInsets.symmetric(horizontal: large ? 10 : 8, vertical: large ? 5 : 3),
-    decoration: BoxDecoration(color: color.withValues(alpha: .13), borderRadius: BorderRadius.circular(6)),
+    height: height ?? (large ? 24 : 20),
+    padding: const EdgeInsets.symmetric(horizontal: 10),
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: .14),
+      borderRadius: BorderRadius.circular(Radii.pill),
+      border: Border.all(color: color.withValues(alpha: .35)),
+    ),
     child: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (icon != null) ...[Icon(icon, size: large ? 16 : 13, color: color), SizedBox(width: large ? 6 : 4)],
-        Text(label, style: TextStyle(color: color, fontWeight: FontWeight.w500, fontSize: large ? 14 : 12)),
+        if (icon != null) ...[Icon(icon, size: 14, color: textColor ?? color), const SizedBox(width: 6)],
+        Text(label, style: Type.captionStrong.copyWith(color: textColor ?? color)),
       ],
     ),
   );
 }
 
 class RiskBadge extends StatelessWidget {
-  const RiskBadge(this.risk, {super.key, this.large = false});
+  const RiskBadge(this.risk, {super.key, this.large = true});
   final String risk;
   final bool large;
 
   @override
-  Widget build(BuildContext context) => Pill(label: riskLabel(risk), color: context.g.risk(risk), icon: riskIcon(risk), large: large);
+  Widget build(BuildContext context) =>
+      Pill(label: riskLabel(risk), color: context.g.risk(risk), textColor: context.g.riskText(risk), icon: riskIcon(risk), large: large);
 }
 
-/// Time left until [until], ticking every second; warning-coloured in the
-/// last two minutes.
+/// Time left until [until], ticking every second. The digit that changes
+/// rolls; in the last two minutes it turns amber and the clock breathes;
+/// at zero it reads "Expired". With [ring], the clock sits in a ring, and
+/// with [total] too the ring empties in real time (the one linear motion).
 class Countdown extends StatefulWidget {
-  const Countdown(this.until, {super.key, this.style});
+  const Countdown(this.until, {super.key, this.style, this.ring, this.total});
   final DateTime until;
   final TextStyle? style;
+
+  /// Draws the clock in a ring of this colour (the review screen).
+  final Color? ring;
+
+  /// The whole window, so the ring can show how much is left.
+  final Duration? total;
 
   @override
   State<Countdown> createState() => _CountdownState();
@@ -93,26 +114,70 @@ class _CountdownState extends State<Countdown> {
   Widget build(BuildContext context) {
     final left = widget.until.difference(DateTime.now());
     final g = context.g;
-    final base = widget.style ?? const TextStyle(fontSize: 13);
-    if (left.isNegative) return Text('Expired', style: base.copyWith(color: g.critical));
+    final base = (widget.style ?? Type.codeSmall).copyWith(fontFamily: monoFamily, fontFeatures: const [FontFeature.tabularFigures()]);
+    if (left.isNegative) return Text('Expired', style: Type.captionStrong.copyWith(color: g.critical));
     final m = left.inMinutes, s = left.inSeconds % 60;
     final urgent = left.inSeconds < 120;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(Icons.schedule_rounded, size: 14, color: urgent ? g.warn : g.muted),
-        const SizedBox(width: 4),
-        Text(
-          '$m:${s.toString().padLeft(2, '0')}',
-          style: base.copyWith(
-            fontFamily: monoFamily,
-            color: urgent ? g.warn : g.muted,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
-        ),
-      ],
+    final total = widget.total;
+    final frac = total == null || total.inMilliseconds <= 0 ? null : (left.inMilliseconds / total.inMilliseconds).clamp(0.0, 1.0);
+    return Semantics(
+      label: '$m minutes $s seconds left to decide',
+      excludeSemantics: true,
+      // The colour change to amber is a slow cross-fade.
+      child: TweenAnimationBuilder<Color?>(
+        tween: ColorTween(end: urgent ? g.warnText : g.secondary),
+        duration: Motion.slow,
+        builder: (context, color, _) {
+          final c = color ?? g.secondary;
+          final clock = Breathe(active: urgent, child: Icon(LucideIcons.clock, size: 14, color: c));
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.ring != null)
+                SizedBox.square(dimension: 20, child: CustomPaint(painter: _RingPainter(widget.ring!, frac), child: Center(child: clock)))
+              else
+                clock,
+              const SizedBox(width: 6),
+              RollingText('$m:${s.toString().padLeft(2, '0')}', style: base.copyWith(color: c)),
+            ],
+          );
+        },
+      ),
     );
   }
+}
+
+class _RingPainter extends CustomPainter {
+  _RingPainter(this.color, this.fraction);
+  final Color color;
+  final double? fraction;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = Rect.fromCircle(center: size.center(Offset.zero), radius: size.width / 2 - .5);
+    final track = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1
+      ..color = color.withValues(alpha: fraction == null ? .35 : .18);
+    canvas.drawArc(r, 0, 2 * math.pi, false, track);
+    final f = fraction;
+    if (f != null) {
+      canvas.drawArc(
+        r,
+        -math.pi / 2,
+        2 * math.pi * f,
+        false,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5
+          ..strokeCap = StrokeCap.round
+          ..color = color.withValues(alpha: .7),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_RingPainter old) => old.color != color || old.fraction != fraction;
 }
 
 /// A status dot; a calm ring pulses out while live.
@@ -183,18 +248,19 @@ class _LiveDotState extends State<LiveDot> with SingleTickerProviderStateMixin {
 // Surfaces
 // ---------------------------------------------------------------------------
 
-/// A bordered surface, the dashboard's card.
+/// A card: surface/1, a 6% hairline, radius 18.
 class Panel extends StatelessWidget {
-  const Panel({super.key, required this.child, this.padding = const EdgeInsets.all(16), this.onTap, this.borderColor, this.color});
+  const Panel({super.key, required this.child, this.padding = const EdgeInsets.all(16), this.onTap, this.borderColor, this.color, this.radius = Radii.lg});
   final Widget child;
   final EdgeInsets padding;
+  final double radius;
   final VoidCallback? onTap;
   final Color? borderColor, color;
 
   @override
   Widget build(BuildContext context) {
     final g = context.g;
-    final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: BorderSide(color: borderColor ?? g.border));
+    final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(radius), side: BorderSide(color: borderColor ?? g.border));
     return Material(
       color: color ?? g.surface,
       shape: shape,
@@ -204,101 +270,158 @@ class Panel extends StatelessWidget {
   }
 }
 
-/// A small uppercase heading above a group.
+/// A section heading: an overline and, optionally, a count.
 class SectionLabel extends StatelessWidget {
-  const SectionLabel(this.text, {super.key, this.trailing});
+  const SectionLabel(this.text, {super.key, this.trailing, this.count, this.gap = 10});
   final String text;
   final Widget? trailing;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(2, 0, 2, 8),
-    child: Row(
-      children: [
-        Expanded(
-          child: Text(
-            text.toUpperCase(),
-            style: TextStyle(color: context.g.muted, fontSize: 12, fontWeight: FontWeight.w500, letterSpacing: .8),
-          ),
-        ),
-        ?trailing,
-      ],
-    ),
-  );
-}
-
-/// A titled panel.
-class Section extends StatelessWidget {
-  const Section({super.key, required this.title, required this.child, this.icon, this.trailing});
-  final String title;
-  final Widget child;
-  final IconData? icon;
-  final Widget? trailing;
+  final int? count;
+  final double gap;
 
   @override
   Widget build(BuildContext context) {
     final g = context.g;
-    return Panel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              if (icon != null) ...[Icon(icon, size: 16, color: g.muted), const SizedBox(width: 8)],
-              Expanded(child: Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600))),
-              ?trailing,
-            ],
-          ),
-          const SizedBox(height: 12),
-          child,
-        ],
+    return Padding(
+      padding: EdgeInsets.only(bottom: gap),
+      child: SizedBox(
+        height: 18,
+        child: Row(
+          children: [
+            Expanded(child: Semantics(header: true, child: Text(text.toUpperCase(), style: Type.overline.copyWith(color: g.muted)))),
+            if (count != null) CountChip(count!),
+            ?trailing,
+          ],
+        ),
       ),
     );
   }
 }
 
-/// Command or preview text in a mono block with a copy button.
-class CodeBlock extends StatelessWidget {
+/// A small count in a raised square (section headings).
+class CountChip extends StatelessWidget {
+  const CountChip(this.count, {super.key});
+  final int count;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    height: 20,
+    constraints: const BoxConstraints(minWidth: 22),
+    padding: const EdgeInsets.symmetric(horizontal: 6),
+    alignment: Alignment.center,
+    decoration: BoxDecoration(color: context.g.surface3, borderRadius: BorderRadius.circular(Radii.xs)),
+    child: Text('$count', style: Type.codeSmall.copyWith(color: context.g.secondary)),
+  );
+}
+
+/// A section: an overline heading (with an optional trailing note) above a
+/// card.
+class Section extends StatelessWidget {
+  const Section({super.key, required this.title, required this.child, this.icon, this.trailing, this.padding = const EdgeInsets.all(16)});
+  final String title;
+  final Widget child;
+  final IconData? icon;
+  final Widget? trailing;
+  final EdgeInsets padding;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      SectionLabel(title, trailing: trailing == null ? null : DefaultTextStyle.merge(style: Type.caption.copyWith(color: context.g.muted), child: trailing!)),
+      Panel(padding: padding, child: child),
+    ],
+  );
+}
+
+/// Command or preview text in a mono block (surface/2, radius 12) with a
+/// copy button whose icon becomes a check for a moment. Commands get light
+/// highlighting: the program in semibold, flags in brand.
+class CodeBlock extends StatefulWidget {
   const CodeBlock(this.text, {super.key, this.prompt = false, this.maxLines});
   final String text;
   final bool prompt;
   final int? maxLines;
 
   @override
+  State<CodeBlock> createState() => _CodeBlockState();
+}
+
+class _CodeBlockState extends State<CodeBlock> {
+  bool _copied = false;
+  Timer? _t;
+
+  @override
+  void dispose() {
+    _t?.cancel();
+    super.dispose();
+  }
+
+  void _copy() {
+    Clipboard.setData(ClipboardData(text: widget.text));
+    HapticFeedback.lightImpact();
+    SemanticsService.sendAnnouncement(View.of(context), 'Copied', Directionality.of(context));
+    setState(() => _copied = true);
+    _t?.cancel();
+    _t = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  List<TextSpan> _spans(GubernColors g) {
+    if (!widget.prompt) return [TextSpan(text: widget.text)];
+    final out = <TextSpan>[TextSpan(text: r'$ ', style: TextStyle(color: g.muted))];
+    var first = true;
+    for (final m in RegExp(r'\s+|\S+').allMatches(widget.text)) {
+      final p = m[0]!;
+      if (p.trim().isEmpty) {
+        out.add(TextSpan(text: p));
+      } else if (first) {
+        out.add(TextSpan(text: p, style: const TextStyle(fontWeight: FontWeight.w600)));
+        first = false;
+      } else if (p.startsWith('-')) {
+        out.add(TextSpan(text: p, style: TextStyle(color: g.brandText)));
+      } else {
+        out.add(TextSpan(text: p));
+      }
+    }
+    return out;
+  }
+
+  @override
   Widget build(BuildContext context) {
     final g = context.g;
+    final maxLines = widget.maxLines;
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
-      decoration: BoxDecoration(color: g.canvas, borderRadius: BorderRadius.circular(8), border: Border.all(color: g.border)),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      decoration: BoxDecoration(color: g.surfaceHigh, borderRadius: BorderRadius.circular(Radii.code)),
+      child: Stack(
         children: [
-          Expanded(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 14, 44, 14),
             child: ConstrainedBox(
               // Long output scrolls inside the block instead of reserving space.
-              constraints: BoxConstraints(maxHeight: maxLines == null ? double.infinity : maxLines! * 13 * 1.55),
+              constraints: BoxConstraints(maxHeight: maxLines == null ? double.infinity : maxLines * 21),
               child: SingleChildScrollView(
-                child: SelectableText.rich(
-                  TextSpan(
-                    children: [
-                      if (prompt) TextSpan(text: r'$ ', style: mono(context, color: g.muted)),
-                      TextSpan(text: text, style: mono(context)),
-                    ],
-                  ),
-                ),
+                child: SelectableText.rich(TextSpan(style: Type.code.copyWith(color: g.text), children: _spans(g))),
               ),
             ),
           ),
-          IconButton(
-            tooltip: 'Copy',
-            visualDensity: VisualDensity.compact,
-            icon: Icon(Icons.content_copy_rounded, size: 16, color: g.muted),
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: text));
-              HapticFeedback.selectionClick();
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Copied'), duration: Duration(seconds: 1)));
-            },
+          Positioned(
+            right: 0,
+            top: 0,
+            child: SizedBox.square(
+              dimension: 44,
+              child: IconButton(
+                tooltip: _copied ? 'Copied' : 'Copy',
+                onPressed: _copy,
+                icon: AnimatedSwitcher(
+                  duration: Motion.snap.duration,
+                  switchInCurve: Motion.snap,
+                  transitionBuilder: (child, a) => ScaleTransition(scale: a, child: FadeTransition(opacity: a, child: child)),
+                  child: Icon(_copied ? LucideIcons.check : LucideIcons.copy, key: ValueKey(_copied), size: 16, color: _copied ? g.ok : g.muted),
+                ),
+              ),
+            ),
           ),
         ],
       ),
@@ -416,7 +539,7 @@ class PrimaryButton extends StatelessWidget {
     final child = AnimatedSwitcher(
       duration: Motion.fast,
       child: busy
-          ? const SizedBox.square(key: ValueKey('busy'), dimension: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+          ? const SizedBox(key: ValueKey('busy'), height: 20, child: Center(child: DotsPulse(color: Colors.white)))
           : Row(
               key: const ValueKey('label'),
               mainAxisSize: MainAxisSize.min,
@@ -438,35 +561,37 @@ class PrimaryButton extends StatelessWidget {
 // Motion
 // ---------------------------------------------------------------------------
 
-/// Fades and rises a child into place after [delay]: list entrances. Stands
-/// still under reduced motion.
+/// Fades and rises a child into place after [delay] on the glide spring:
+/// list and section entrances. Under Reduce Motion it only cross-fades.
 class FadeSlideIn extends StatefulWidget {
-  const FadeSlideIn({super.key, required this.child, this.delay = Duration.zero, this.offset = 14});
+  const FadeSlideIn({super.key, required this.child, this.delay = Duration.zero, this.offset = 8});
   final Widget child;
   final Duration delay;
   final double offset;
 
-  /// Stagger helper: the nth item in a list, capped so long lists don't lag.
+  /// The nth item of a list: 28 ms apart, and from the 8th on they arrive
+  /// together, so a long list never takes long to build.
   factory FadeSlideIn.indexed(int i, {Key? key, required Widget child}) =>
-      FadeSlideIn(key: key, delay: Duration(milliseconds: 40 * math.min(i, 8)), child: child);
+      FadeSlideIn(key: key, delay: const Duration(milliseconds: 40) + Motion.stagger * math.min(i, Motion.maxStagger - 1), child: child);
 
   @override
   State<FadeSlideIn> createState() => _FadeSlideInState();
 }
 
 class _FadeSlideInState extends State<FadeSlideIn> with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(vsync: this, duration: Motion.slow);
+  late final AnimationController _c = AnimationController(vsync: this, duration: Motion.glide.duration);
   Timer? _t;
   bool _started = false;
+  bool _reduced = false;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (_started) return;
     _started = true;
-    if (reducedMotion(context)) {
-      _c.value = 1;
-    } else if (widget.delay == Duration.zero) {
+    _reduced = reducedMotion(context);
+    if (_reduced) _c.duration = Motion.reduced;
+    if (widget.delay == Duration.zero) {
       _c.forward();
     } else {
       _t = Timer(widget.delay, () {
@@ -483,17 +608,18 @@ class _FadeSlideInState extends State<FadeSlideIn> with SingleTickerProviderStat
   }
 
   @override
-  Widget build(BuildContext context) {
-    final a = CurvedAnimation(parent: _c, curve: Motion.curve);
-    return AnimatedBuilder(
-      animation: a,
-      builder: (_, child) => Opacity(
-        opacity: a.value,
-        child: Transform.translate(offset: Offset(0, widget.offset * (1 - a.value)), child: child),
-      ),
-      child: widget.child,
-    );
-  }
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _c,
+    builder: (_, child) {
+      if (_reduced) return Opacity(opacity: _c.value, child: child);
+      final v = Motion.glide.transform(_c.value);
+      return Opacity(
+        opacity: (_c.value * 2.5).clamp(0, 1),
+        child: Transform.translate(offset: Offset(0, widget.offset * (1 - v)), child: child),
+      );
+    },
+    child: widget.child,
+  );
 }
 
 /// Scales a child in with a small overshoot.
@@ -811,7 +937,8 @@ class _PressableState extends State<Pressable> {
     onTapCancel: () => setState(() => _down = false),
     onTapUp: (_) => setState(() => _down = false),
     onTap: widget.onTap,
-    child: AnimatedScale(scale: _down ? .97 : 1, duration: Motion.fast, curve: Motion.curve, child: widget.child),
+    // Engages at once, releases on the snap spring.
+    child: AnimatedScale(scale: _down ? .97 : 1, duration: _down ? Motion.instant : Motion.snap.duration, curve: _down ? Motion.out : Motion.snap, child: widget.child),
   );
 }
 
@@ -820,14 +947,20 @@ class _PressableState extends State<Pressable> {
 // ---------------------------------------------------------------------------
 
 /// Slide to confirm: a deliberate gesture for high-risk approvals, so a
-/// stray tap can never approve. The thumb springs back if released early.
-/// Also operable by screen readers as a button.
+/// stray tap can never approve. Track 56 tall, thumb 48. The label fades and
+/// drifts right as the thumb moves, with a light tick at half way and a
+/// firmer one at 92%, where a release confirms; released earlier, the thumb
+/// returns. While [locked] (the biometric prompt is up) the thumb stays at
+/// the end. When [failures] goes up, it slides back and the track shakes.
+/// Screen readers operate it as a button.
 class SlideToConfirm extends StatefulWidget {
-  const SlideToConfirm({super.key, required this.label, required this.onConfirmed, this.color, this.enabled = true});
+  const SlideToConfirm({super.key, required this.label, required this.onConfirmed, this.color, this.enabled = true, this.locked = false, this.failures = 0});
   final String label;
   final VoidCallback onConfirmed;
   final Color? color;
   final bool enabled;
+  final bool locked;
+  final int failures;
 
   @override
   State<SlideToConfirm> createState() => _SlideToConfirmState();
@@ -836,8 +969,21 @@ class SlideToConfirm extends StatefulWidget {
 class _SlideToConfirmState extends State<SlideToConfirm> with SingleTickerProviderStateMixin {
   late final AnimationController _c = AnimationController.unbounded(vsync: this);
   double _max = 1;
-  bool _hinted = false;
-  static const _thumb = 50.0;
+  bool _dragging = false;
+  bool _confirmed = false;
+  bool _ticked50 = false, _ticked92 = false;
+  static const _thumb = 48.0;
+
+  @override
+  void didUpdateWidget(SlideToConfirm old) {
+    super.didUpdateWidget(old);
+    if (widget.failures != old.failures) {
+      HapticFeedback.heavyImpact();
+      _release();
+    } else if (old.locked && !widget.locked && _confirmed) {
+      _release();
+    }
+  }
 
   @override
   void dispose() {
@@ -845,102 +991,138 @@ class _SlideToConfirmState extends State<SlideToConfirm> with SingleTickerProvid
     super.dispose();
   }
 
-  void _springTo(double target, double velocity) {
+  void _release() {
+    _confirmed = false;
+    _springTo(0, 0, Motion.sheetSpring);
+  }
+
+  void _springTo(double target, double velocity, SpringDescription spring) {
     if (reducedMotion(context)) {
       _c.value = target;
       return;
     }
-    _c.animateWith(SpringSimulation(const SpringDescription(mass: 1, stiffness: 420, damping: 26), _c.value, target, velocity));
+    _c.animateWith(SpringSimulation(spring, _c.value, target, velocity));
+  }
+
+  void _update(DragUpdateDetails d) {
+    _c.value = (_c.value + d.delta.dx).clamp(0, _max);
+    final p = _c.value / _max;
+    if (p >= .5 && !_ticked50) {
+      _ticked50 = true;
+      HapticFeedback.selectionClick();
+    } else if (p < .5) {
+      _ticked50 = false;
+    }
+    if (p >= .92 && !_ticked92) {
+      _ticked92 = true;
+      HapticFeedback.mediumImpact();
+    } else if (p < .92) {
+      _ticked92 = false;
+    }
   }
 
   void _end(DragEndDetails d) {
-    if (_c.value >= _max * .9) {
-      HapticFeedback.heavyImpact();
-      _c.value = _max;
-      widget.onConfirmed();
-      Future.delayed(const Duration(milliseconds: 400), () {
-        if (mounted) _springTo(0, 0);
-      });
+    setState(() => _dragging = false);
+    if (_c.value >= _max * .92) {
+      _confirm();
     } else {
-      _springTo(0, d.velocity.pixelsPerSecond.dx);
+      _springTo(0, d.velocity.pixelsPerSecond.dx, Motion.sheetSpring);
     }
+  }
+
+  void _confirm() {
+    setState(() => _confirmed = true);
+    _springTo(_max, 0, Motion.snapSpring);
+    widget.onConfirmed();
+    // If nothing takes over (no prompt, no result), let go again.
+    Future.delayed(const Duration(milliseconds: 700), () {
+      if (mounted && _confirmed && !widget.locked) _release();
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final g = context.g;
     final color = widget.color ?? g.brand;
+    final active = widget.enabled && !widget.locked && !_confirmed;
     return Semantics(
       button: true,
-      enabled: widget.enabled,
+      enabled: active,
       label: widget.label,
-      onTap: widget.enabled ? widget.onConfirmed : null,
-      child: LayoutBuilder(
-        builder: (context, c) {
-          _max = math.max(1, c.maxWidth - _thumb - 8);
-          return Container(
-            height: 58,
-            decoration: BoxDecoration(color: color.withValues(alpha: .10), borderRadius: BorderRadius.circular(12), border: Border.all(color: color.withValues(alpha: .45))),
-            child: AnimatedBuilder(
+      onTap: active ? _confirm : null,
+      child: Shake(
+        trigger: widget.failures,
+        child: LayoutBuilder(
+          builder: (context, c) {
+            // Inside the 1 px border, with 4 either side of the thumb.
+            _max = math.max(1, c.maxWidth - 2 - _thumb - 8);
+            return AnimatedBuilder(
               animation: _c,
               builder: (context, _) {
                 final x = _c.value.clamp(0.0, _max);
                 final p = x / _max;
-                return Stack(
-                  alignment: Alignment.centerLeft,
-                  children: [
-                    Positioned(
-                      left: 0,
-                      top: 0,
-                      bottom: 0,
-                      width: x + _thumb + 4,
-                      child: Container(decoration: BoxDecoration(color: color.withValues(alpha: .16), borderRadius: BorderRadius.circular(11))),
-                    ),
-                    Center(
-                      child: Opacity(
-                        opacity: (1 - p * 1.6).clamp(0, 1),
-                        child: ExcludeSemantics(
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const SizedBox(width: 40),
-                              Text(widget.label, style: TextStyle(color: color, fontWeight: FontWeight.w600, fontSize: 15)),
-                              const SizedBox(width: 6),
-                              Icon(Icons.keyboard_double_arrow_right_rounded, color: color.withValues(alpha: .7), size: 18),
-                            ],
+                final fade = ((p - .1) / .35).clamp(0.0, 1.0);
+                return Container(
+                  height: 56,
+                  decoration: BoxDecoration(
+                    color: color.withValues(alpha: .12),
+                    borderRadius: BorderRadius.circular(Radii.tile),
+                    border: Border.all(color: color.withValues(alpha: .40)),
+                  ),
+                  child: Stack(
+                    alignment: Alignment.centerLeft,
+                    children: [
+                      // The fill follows the thumb and deepens (to 32%).
+                      Positioned(
+                        left: 0,
+                        top: 0,
+                        bottom: 0,
+                        width: x + _thumb + 4,
+                        child: Container(decoration: BoxDecoration(color: color.withValues(alpha: .20 * p), borderRadius: BorderRadius.circular(Radii.md))),
+                      ),
+                      Positioned(
+                        left: 4 + _thumb + 14 + 12 * fade,
+                        child: Opacity(
+                          opacity: 1 - fade,
+                          child: ExcludeSemantics(
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(widget.label, style: Type.bodyStrong.copyWith(color: g.text)),
+                                const SizedBox(width: 14),
+                                ChevronShimmer(icon: LucideIcons.chevronRight, color: g.text, active: active && !_dragging && p == 0),
+                              ],
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                    Positioned(
-                      left: 4 + x,
-                      child: GestureDetector(
-                        onHorizontalDragStart: widget.enabled
-                            ? (_) {
-                                _c.stop();
-                                if (!_hinted) {
-                                  _hinted = true;
-                                  HapticFeedback.selectionClick();
+                      Positioned(
+                        left: 4 + x,
+                        child: GestureDetector(
+                          onHorizontalDragStart: active
+                              ? (_) {
+                                  _c.stop();
+                                  setState(() => _dragging = true);
                                 }
-                              }
-                            : null,
-                        onHorizontalDragUpdate: widget.enabled ? (d) => _c.value = (_c.value + d.delta.dx).clamp(0, _max) : null,
-                        onHorizontalDragEnd: widget.enabled ? _end : null,
-                        child: Container(
-                          key: const ValueKey('slide-thumb'),
-                          width: _thumb,
-                          height: _thumb,
-                          decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(9)),
-                          child: Icon(p > .9 ? Icons.check_rounded : Icons.fingerprint_rounded, color: Colors.white, size: 26),
+                              : null,
+                          onHorizontalDragUpdate: active ? _update : null,
+                          onHorizontalDragEnd: active ? _end : null,
+                          child: Container(
+                            key: const ValueKey('slide-thumb'),
+                            width: _thumb,
+                            height: _thumb,
+                            decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(Radii.md)),
+                            child: Icon(_confirmed || p > .92 ? LucideIcons.check : LucideIcons.fingerprint, color: Colors.white, size: 22),
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 );
               },
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
@@ -957,12 +1139,12 @@ String timeAgo(DateTime t) {
 }
 
 IconData toolIcon(String tool) => switch (tool) {
-  'run_terminal' || 'run_command' || 'shell' => Icons.terminal_rounded,
-  'write_file' || 'edit_file' || 'create_file' => Icons.edit_note_rounded,
-  'read_file' || 'list_files' || 'list_dir' => Icons.description_outlined,
-  'git_commit' || 'git_add' || 'git_push' => Icons.commit_rounded,
-  'web_search' || 'web_fetch' || 'research' => Icons.travel_explore_rounded,
-  'devops' => Icons.dns_outlined,
-  'skill_install' => Icons.menu_book_outlined,
-  _ => Icons.extension_outlined,
+  'run_terminal' || 'run_command' || 'shell' => LucideIcons.squareTerminal,
+  'write_file' || 'edit_file' || 'create_file' => LucideIcons.filePen,
+  'read_file' || 'list_files' || 'list_dir' => LucideIcons.fileText,
+  'git_commit' || 'git_add' || 'git_push' => LucideIcons.gitCommitHorizontal,
+  'web_search' || 'web_fetch' || 'research' => LucideIcons.globe,
+  'devops' => LucideIcons.server,
+  'skill_install' => LucideIcons.bookOpen,
+  _ => LucideIcons.puzzle,
 };

@@ -13,6 +13,23 @@ import (
 	"time"
 )
 
+// CI must exercise the adapter. Local runs can skip a missing prerequisite.
+func requireSandbox(t interface {
+	Helper()
+	Fatalf(string, ...any)
+	Skipf(string, ...any)
+}, available bool, reason string) {
+	t.Helper()
+	if available {
+		return
+	}
+	if os.Getenv("GUBERN_SANDBOX_REQUIRED") == "1" {
+		t.Fatalf("no sandbox: %s", reason)
+		return
+	}
+	t.Skipf("no sandbox: %s", reason)
+}
+
 // The tests run this test binary inside the sandbox as a helper, so they
 // don't depend on curl, python or a particular shell being installed.
 // GUBERN_SANDBOX_HELPER picks what the helper does.

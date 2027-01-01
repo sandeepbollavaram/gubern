@@ -20,6 +20,7 @@ func newTestSkillStore(t *testing.T) *SkillStore {
 
 func sampleSkill() *Skill {
 	return &Skill{
+		Owner:       "ana",
 		Name:        "Create FastAPI app",
 		Description: "Scaffold a FastAPI application with routes and tests",
 		Trigger:     []string{"fastapi", "python", "api"},
@@ -43,7 +44,7 @@ func TestSkillStoreSaveAndFind(t *testing.T) {
 	}
 
 	// Find via trigger keyword (FTS index).
-	got, err := store.Find("build me a fastapi service")
+	got, err := store.Find("ana", "build me a fastapi service")
 	if err != nil {
 		t.Fatalf("Find: %v", err)
 	}
@@ -66,7 +67,7 @@ func TestSkillStoreFindUnrelatedQueryEmpty(t *testing.T) {
 	if err := store.Save(sampleSkill()); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	got, err := store.Find("deploy kubernetes cluster")
+	got, err := store.Find("ana", "deploy kubernetes cluster")
 	if err != nil {
 		t.Fatalf("Find: %v", err)
 	}
@@ -77,7 +78,7 @@ func TestSkillStoreFindUnrelatedQueryEmpty(t *testing.T) {
 
 func TestSkillStoreFindEmptyQuery(t *testing.T) {
 	store := newTestSkillStore(t)
-	got, err := store.Find("   ")
+	got, err := store.Find("ana", "   ")
 	if err != nil || got != nil {
 		t.Fatalf("Find(blank) = %v, %v; want nil, nil", got, err)
 	}
@@ -119,6 +120,7 @@ func TestSkillStoreListAndDelete(t *testing.T) {
 	store := newTestSkillStore(t)
 	a := sampleSkill()
 	b := &Skill{
+		Owner:       "ana",
 		Name:        "Deploy with Docker",
 		Description: "Build image and run container",
 		Trigger:     []string{"docker", "deploy"},
@@ -146,9 +148,51 @@ func TestSkillStoreListAndDelete(t *testing.T) {
 		t.Fatalf("after Delete, List = %d skills, want only %s", len(skills), b.Name)
 	}
 	// FTS entry gone too: query that matched a no longer returns it.
-	got, _ := store.Find("fastapi")
+	got, _ := store.Find("ana", "fastapi")
 	if len(got) != 0 {
 		t.Error("deleted skill still findable via FTS")
+	}
+}
+
+// A procedure is recalled for its owner only. A store made before owners
+// existed opens, and its rows are used by nobody until they are assigned.
+func TestSkillStoreOwners(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "skills.db")
+	store, err := NewSkillStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, owner := range []string{"ana", "ben"} {
+		if err := store.Save(&Skill{Owner: owner, Name: "Deploy for " + owner, Trigger: []string{"deploy"}, SuccessRate: 1, UsedCount: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := store.Find("ana", "deploy")
+	if err != nil || len(got) != 1 || got[0].Owner != "ana" {
+		t.Fatalf("ana finds %+v, %v", got, err)
+	}
+	if got, _ := store.Find("", "deploy"); len(got) != 0 {
+		t.Fatalf("no owner finds %d", len(got))
+	}
+	// Back to the layout from before.
+	if _, err := store.db.Exec(`ALTER TABLE skills DROP COLUMN owner`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if store, err = NewSkillStore(path); err != nil {
+		t.Fatalf("opening an earlier store: %v", err)
+	}
+	defer store.Close()
+	if got, _ := store.Find("ana", "deploy"); len(got) != 0 {
+		t.Fatalf("unowned rows were recalled: %d", len(got))
+	}
+	if n, err := store.AdoptUnowned("ana"); err != nil || n != 2 {
+		t.Fatalf("adopted %d, %v", n, err)
+	}
+	if got, _ := store.Find("ana", "deploy"); len(got) != 2 {
+		t.Fatalf("after adoption ana finds %d, want 2", len(got))
 	}
 }
 
@@ -159,7 +203,7 @@ func TestSkillStoreStats(t *testing.T) {
 	}
 
 	a := sampleSkill()
-	b := &Skill{Name: "Other", Description: "other", Trigger: []string{"other"}}
+	b := &Skill{Owner: "ana", Name: "Other", Description: "other", Trigger: []string{"other"}}
 	for _, sk := range []*Skill{a, b} {
 		if err := store.Save(sk); err != nil {
 			t.Fatalf("Save: %v", err)
@@ -186,7 +230,7 @@ func TestSkillStoreSaveValidation(t *testing.T) {
 	if err := store.Save(nil); err == nil {
 		t.Error("Save(nil) should error")
 	}
-	if err := store.Save(&Skill{Name: "  "}); err == nil {
+	if err := store.Save(&Skill{Owner: "ana", Name: "  "}); err == nil {
 		t.Error("Save with blank name should error")
 	}
 }
@@ -204,6 +248,7 @@ func TestSkillStoreConcurrentAccess(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			_ = store.Save(&Skill{
+				Owner:       "ana",
 				Name:        fmt.Sprintf("Skill %d", i),
 				Description: "concurrent",
 				Trigger:     []string{"concurrent"},
@@ -215,7 +260,7 @@ func TestSkillStoreConcurrentAccess(t *testing.T) {
 		}()
 		go func() {
 			defer wg.Done()
-			_, _ = store.Find("concurrent fastapi")
+			_, _ = store.Find("ana", "concurrent fastapi")
 		}()
 	}
 	wg.Wait()

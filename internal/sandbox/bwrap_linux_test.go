@@ -42,12 +42,7 @@ func bwrapBox(t *testing.T, net Network, limits Limits) (Sandbox, Policy) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sb == nil {
-		if os.Getenv("GUBERN_SANDBOX_REQUIRED") == "1" {
-			t.Fatalf("no sandbox: %s", info.Reason)
-		}
-		t.Skipf("no sandbox: %s", info.Reason)
-	}
+	requireSandbox(t, sb != nil, info.Reason)
 	if info.Adapter != "bubblewrap" || info.Label() != "Isolated (Linux)" {
 		t.Errorf("info = %+v", info)
 	}

@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useStatus } from "../lib/hooks";
+import { authFetch } from "../data/auth";
 import { StatusDot } from "../components/ui/StatusDot";
 import { MetricCard } from "../components/ui/MetricCard";
 
@@ -10,7 +11,7 @@ interface SecretStatus {
 
 // fetchSecretStatus returns declared secret names + set state (never values).
 async function fetchSecretStatus(): Promise<SecretStatus[]> {
-  const res = await fetch("/api/secrets/status", { headers: { Accept: "application/json" } });
+  const res = await authFetch("/api/secrets/status");
   if (res.status === 404) return [];
   if (!res.ok) throw new Error(`/api/secrets/status returned ${res.status}`);
   const body = (await res.json()) as { secrets?: SecretStatus[] };
@@ -89,7 +90,7 @@ export function Security() {
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div className="rounded-lg border border-border bg-card p-5">
+    <div className="rounded-xl border border-border bg-card p-5">
       <div className="mb-3 text-sm font-medium text-muted-foreground">{title}</div>
       {children}
     </div>

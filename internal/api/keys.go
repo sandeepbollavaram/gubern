@@ -82,6 +82,11 @@ func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, status, map[string]string{"error": msg})
 		return
 	}
+	// Issuing a credential widens who can act: its audit record is written
+	// first, or nothing is issued (D19; E3 review F7).
+	if !s.requireAudit(w, r, "apikey.create.intent", "user:"+req.UserID, map[string]any{"roles": req.Roles, "description": req.Description}) {
+		return
+	}
 	ttl := time.Duration(req.TTLSeconds) * time.Second
 	key, secret, err := s.keys.Issue(req.UserID, req.OrgID, req.Roles, req.Description, ttl)
 	if err != nil {
@@ -122,6 +127,10 @@ func (s *Server) handleRevokeKey(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if id == "" {
 		s.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing key id"})
+		return
+	}
+	if _, ok := s.keys.Lookup(id); !ok {
+		s.writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such key"})
 		return
 	}
 	if err := s.keys.Revoke(id); err != nil {

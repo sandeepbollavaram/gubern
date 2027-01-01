@@ -6,8 +6,9 @@ import 'package:flutter/services.dart';
 import 'src/api.dart';
 import 'src/app_screens.dart';
 import 'src/credential_store.dart';
+import 'src/lock.dart';
 import 'src/stepup.dart';
-import 'src/ui/brand.dart';
+import 'src/ui/kit.dart';
 import 'src/ui/theme.dart';
 
 // Gubern mobile (docs/design/mobile-app.md): pair with a Gubern server, chat
@@ -31,7 +32,15 @@ class GubernApp extends StatefulWidget {
 class _GubernAppState extends State<GubernApp> {
   GubernApi? _api;
   bool _loading = true;
+  bool _onboarded = true;
+
+  /// The intro plays once, on the very first launch.
+  bool _intro = false;
+
+  /// The intro ended a moment ago: its mark flies into onboarding.
+  bool _fromIntro = false;
   final _themeMode = ValueNotifier(ThemeMode.dark);
+  late final LockController _lock = LockController(widget.store);
 
   @override
   void initState() {
@@ -40,21 +49,28 @@ class _GubernAppState extends State<GubernApp> {
   }
 
   Future<void> _load() async {
-    final started = DateTime.now();
     final c = await widget.store.load();
     final pref = await widget.store.pref('theme').catchError((_) => null);
     _themeMode.value = ThemeMode.values.where((m) => m.name == pref).firstOrNull ?? ThemeMode.dark;
-    // Let the mark finish drawing; never more than that.
-    final wait = const Duration(milliseconds: 900) - DateTime.now().difference(started);
-    if (!wait.isNegative) await Future<void>.delayed(wait);
+    _onboarded = c != null || (await widget.store.pref('onboarded').catchError((_) => null)) == '1';
+    await _lock.load();
     if (!mounted) return;
     setState(() {
       _api = c == null ? null : GubernApi(c, widget.store);
+      _intro = !_onboarded;
       _loading = false;
     });
   }
 
-  void _paired(GubernApi api) => setState(() => _api = api);
+  void _paired(GubernApi api) => setState(() {
+    _api = api;
+    _lock.unlock();
+  });
+
+  void _finishOnboarding() {
+    unawaited(widget.store.setPref('onboarded', '1'));
+    setState(() => _onboarded = true);
+  }
 
   void _unpaired() {
     if (mounted) setState(() => _api = null);
@@ -63,6 +79,7 @@ class _GubernAppState extends State<GubernApp> {
   @override
   void dispose() {
     _themeMode.dispose();
+    _lock.dispose();
     super.dispose();
   }
 
@@ -84,21 +101,40 @@ class _GubernAppState extends State<GubernApp> {
               statusBarColor: Colors.transparent,
               systemNavigationBarColor: context.g.rail,
             ),
-            child: child!,
+            // The app lock sits above every screen, so nothing behind it
+            // shows and nothing open is lost.
+            child: ListenableBuilder(
+              listenable: _lock,
+              builder: (context, _) => Stack(
+                children: [
+                  child!,
+                  if (_lock.locked && _api != null && !_loading)
+                    Positioned.fill(child: LockScreen(deviceKey: widget.deviceKey, onUnlocked: _lock.unlock)),
+                ],
+              ),
+            ),
           );
         },
         home: AnimatedSwitcher(
-          duration: Motion.slow,
+          // Later launches open with a short fade; the intro hands over more slowly.
+          duration: _intro || (!_onboarded && _api == null) ? Motion.slow : const Duration(milliseconds: 200),
           switchInCurve: Motion.curve,
           transitionBuilder: (child, a) => FadeTransition(
             opacity: a,
             child: ScaleTransition(scale: Tween(begin: .98, end: 1.0).animate(a), child: child),
           ),
           child: _loading
-              ? const Scaffold(key: ValueKey('splash'), body: Center(child: AnimatedGubernMark(size: 64)))
+              ? const Scaffold(key: ValueKey('blank'), body: Ambient(child: SizedBox.expand()))
+              : _intro
+              ? LaunchScreen(key: const ValueKey('intro'), onDone: () => setState(() {
+                  _intro = false;
+                  _fromIntro = true;
+                }))
+              : _api == null && !_onboarded
+              ? OnboardingScreen(key: const ValueKey('onboarding'), onDone: _finishOnboarding, fromIntro: _fromIntro)
               : _api == null
               ? PairScreen(key: const ValueKey('pair'), store: widget.store, deviceKey: widget.deviceKey, onPaired: _paired)
-              : AppShell(key: ValueKey(_api), api: _api!, deviceKey: widget.deviceKey, onUnpaired: _unpaired, themeMode: _themeMode),
+              : AppShell(key: ValueKey(_api), api: _api!, deviceKey: widget.deviceKey, onUnpaired: _unpaired, themeMode: _themeMode, lock: _lock),
         ),
       ),
     );

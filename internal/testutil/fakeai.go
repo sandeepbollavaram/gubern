@@ -27,7 +27,9 @@ import (
 //   - /api/chat (native tool calling): when the conversation ends with a tool
 //     result, replies "fake-ai: done" (the run finishes). Otherwise, when the
 //     latest user message has a [[tool:NAME {json args}]] directive, proposes
-//     exactly that tool call; else replies "fake-ai: ok".
+//     exactly that tool call; else replies "fake-ai: ok", or the text of a
+//     [[reply:...]] directive in that message (chat messages run on the
+//     agent loop, which uses this endpoint, since R3 G-5).
 //
 // FakeAI never echoes request bodies into test logs: they can hold workspace
 // content, and nothing here needs them beyond the counters.
@@ -158,12 +160,16 @@ func (f *FakeAI) handleChat(w http.ResponseWriter, r *http.Request) {
 		reply(map[string]any{"role": "assistant", "content": "fake-ai: done"}, "stop")
 		return
 	}
+	text := "fake-ai: ok"
 	for i := n - 1; i >= 0; i-- {
 		if req.Messages[i].Role != "user" {
 			continue
 		}
 		m := toolDirective.FindStringSubmatch(req.Messages[i].Content)
 		if m == nil {
+			if r := replyDirective.FindStringSubmatch(req.Messages[i].Content); r != nil {
+				text = r[1]
+			}
 			break
 		}
 		var args map[string]any
@@ -179,7 +185,7 @@ func (f *FakeAI) handleChat(w http.ResponseWriter, r *http.Request) {
 		}, "stop")
 		return
 	}
-	reply(map[string]any{"role": "assistant", "content": "fake-ai: ok"}, "stop")
+	reply(map[string]any{"role": "assistant", "content": text}, "stop")
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

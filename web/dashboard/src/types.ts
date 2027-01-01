@@ -1,11 +1,52 @@
 // TypeScript types mirroring Gubern's Go management API responses.
 
-// RouteHealth mirrors api.RouteHealth (GET /health routes[]).
+/** Measured requests over the last few minutes (api.TrafficSummary). The
+ * times are absent when there were no requests to measure. */
+export interface TrafficSummary {
+  window_seconds: number;
+  requests: number;
+  errors: number;
+  p50_ms?: number;
+  p95_ms?: number;
+}
+
+/** "142 ms", "2.1 s". */
+export function formatMs(ms: number): string {
+  return ms >= 1000 ? `${(ms / 1000).toFixed(ms >= 10000 ? 0 : 1)} s` : `${Math.round(ms)} ms`;
+}
+
+// RouteHealth mirrors api.RouteHealth (GET /api/routes).
 export interface RouteHealth {
   name: string;
   protocol: string;
   listen: string;
   active: number;
+  /** HTTP routes: each backend's state from the proxy's health tracking. */
+  backends?: BackendHealth[];
+  /** HTTP routes: measured traffic over the recent window. */
+  traffic?: TrafficSummary;
+}
+
+// BackendHealth mirrors api.BackendHealth.
+export interface BackendHealth {
+  addr: string;
+  state: "healthy" | "degraded" | "ejected" | "half-open" | "down";
+  consecutive_failures: number;
+  ejections?: number;
+  ejected_until?: string;
+  last_error?: string;
+  traffic?: TrafficSummary;
+}
+
+/** A route's overall health from its backends: all fine, some out, all out,
+ * or unknown (no backend data, e.g. tcp/udp routes). */
+export function routeHealthLevel(r: RouteHealth): "green" | "amber" | "red" | "gray" {
+  const bs = r.backends ?? [];
+  if (bs.length === 0) return "gray";
+  const out = bs.filter((b) => b.state === "ejected" || b.state === "down").length;
+  if (out === bs.length) return "red";
+  if (out > 0 || bs.some((b) => b.state !== "healthy")) return "amber";
+  return "green";
 }
 
 // HealthResponse mirrors api.healthResponse (GET /health).

@@ -131,6 +131,12 @@ jobs:
           go-version: "1.26"
           check-latest: true
 
+      - name: Required Windows sandbox tests
+        if: runner.os == 'Windows'
+        env:
+          GUBERN_SANDBOX_REQUIRED: "1"
+        run: go test -count=1 ./internal/sandbox/...
+
       - name: Test
         run: go test -count=1 -timeout 20m ./...
 
@@ -234,6 +240,13 @@ jobs:
         # but nothing ran them: the Go lint job covers Go only. It was failing
         # on a real react-hooks/purity violation that no check reported.
         run: npm run lint
+
+      - name: Test dashboard
+        working-directory: web/dashboard
+        # Unit tests for the data layer: every request carries the session
+        # guard, outputs never show invented times, and no backend-less
+        # surface is switched on (src/features.test.ts).
+        run: npm test
 
       - name: Build dashboard
         working-directory: web/dashboard

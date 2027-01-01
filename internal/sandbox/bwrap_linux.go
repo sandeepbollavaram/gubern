@@ -270,3 +270,15 @@ func firstLine(b []byte) string {
 	}
 	return string(b)
 }
+
+// Exposed reports a folder every sandboxed command can read, whatever its
+// workspace: the system folders mounted read-only.
+func Exposed(dir string) bool {
+	d := filepath.Clean(dir)
+	for _, s := range systemDirs {
+		if within(s, d) {
+			return true
+		}
+	}
+	return false
+}

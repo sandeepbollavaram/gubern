@@ -124,13 +124,29 @@ func TestRT_SetsXRealIPWhenAbsent(t *testing.T) {
 	}
 }
 
-func TestRT_DoesNotOverwriteXRealIP(t *testing.T) {
+// A caller can't tell a backend who it is, in any spelling.
+func TestRT_CallerCantClaimAnIdentity(t *testing.T) {
 	srv, got := captureBackend(t, "ok")
 	req := newReq(t, "app.example.com")
-	req.Header.Set("X-Real-IP", "9.9.9.9")
+	claims := []string{"X-Real-Ip", "X-Forwarded-Client-Cert", "Forwarded", "True-Client-Ip", "Cf-Connecting-Ip", "X-Client-Ip"}
+	for _, name := range claims {
+		req.Header.Set(name, "9.9.9.9")
+	}
+	req.Header["X_Real_IP"] = []string{"9.9.9.9"}
 	_, _ = forward(t, srv, req)
-	if v := got().Get("X-Real-Ip"); v != "9.9.9.9" {
-		t.Errorf("X-Real-IP = %q, want preserved 9.9.9.9", v)
+	for name, v := range got() {
+		if v[0] == "9.9.9.9" {
+			t.Errorf("the backend was told %s: %q", name, v)
+		}
+	}
+	if v := got().Get("X-Real-Ip"); v != "203.0.113.7" {
+		t.Errorf("X-Real-IP = %q, want the address Gubern saw", v)
+	}
+	// The edge may know better who is behind a trusted proxy.
+	req = newReq(t, "app.example.com")
+	_, _ = forward(t, srv, req.WithContext(security.WithClientIP(req.Context(), "198.51.100.4")))
+	if v := got().Get("X-Real-Ip"); v != "198.51.100.4" {
+		t.Errorf("X-Real-IP = %q, want the edge's verdict", v)
 	}
 }
 

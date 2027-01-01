@@ -1,6 +1,8 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   fetchHealth,
+  fetchRoutes,
+  fetchSpendHistory,
   fetchStatus,
   fetchAudit,
   fetchHealing,
@@ -40,10 +42,15 @@ export function useAudit(limit = 50) {
   });
 }
 
-// useRoutes derives the routes array from the polled health document.
+// useSpendHistory reads the last days of AI usage once a minute.
+export function useSpendHistory(days = 7) {
+  return useQuery({ queryKey: ["spend-history", days], queryFn: () => fetchSpendHistory(days), refetchInterval: 60000 });
+}
+
+// useRoutes polls the routes (GET /api/routes) every 5 seconds.
 export function useRoutes() {
-  const q = useHealth();
-  return { ...q, routes: q.data?.routes ?? [] };
+  const q = useQuery({ queryKey: ["routes"], queryFn: fetchRoutes, refetchInterval: 5000 });
+  return { ...q, routes: q.data ?? [] };
 }
 
 export function useHealing() {

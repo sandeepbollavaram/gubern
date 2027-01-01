@@ -108,7 +108,7 @@ func (d *Display) Ready(cfg ReadyConfig) {
 	fmt.Fprintf(d.out, "  Dashboard:    %s/dashboard\n", base)
 	fmt.Fprintln(d.out, "  Agent chat:   run: gubern ui")
 	fmt.Fprintln(d.out, "  Coding mode:  run: gubern code")
-	fmt.Fprintln(d.out, "  Docs:         https://vortex.run/docs")
+	fmt.Fprintln(d.out, "  Docs:         "+brand.DocsURL)
 	fmt.Fprintln(d.out)
 	var facts []string
 	if cfg.Cluster != "" {

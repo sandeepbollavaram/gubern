@@ -42,7 +42,7 @@ func startRun(t *testing.T, p *testutil.VortexProcess, key, path string, body an
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := (&http.Client{}).Do(req)
+	resp, err := (&http.Client{}).Do(req) //nolint:bodyclose // closed by the goroutine that drains it
 	if err != nil {
 		t.Fatal(err)
 	}

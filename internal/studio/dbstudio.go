@@ -155,7 +155,7 @@ func (d *DBStudio) audit(ctx context.Context, action, conn, query string) {
 	if d.cfg.AuditLog == nil {
 		return
 	}
-	_ = d.cfg.AuditLog.Append(ctx, "studio", action, conn, map[string]any{"query": query})
+	_ = d.cfg.AuditLog.Append(ctx, studioActor(ctx), action, conn, map[string]any{"query": query})
 }
 
 // readOnlyPrefixes are the SQL/command verbs considered non-mutating.

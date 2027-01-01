@@ -11,8 +11,8 @@ import (
 )
 
 func TestNewLSPClient_GracefulWhenServerAbsent(t *testing.T) {
-	// A language whose server is almost certainly not installed in CI.
-	c, err := NewLSPClient(LSPConfig{Language: "rust", ServerCmd: []string{"definitely-not-a-real-lsp-binary"}})
+	// A missing binary for a language that may start (E12 stage 2).
+	c, err := NewLSPClient(LSPConfig{Language: "go", ServerCmd: []string{"definitely-not-a-real-lsp-binary"}})
 	if err != nil {
 		t.Errorf("missing server should be a graceful nil,nil, got err: %v", err)
 	}

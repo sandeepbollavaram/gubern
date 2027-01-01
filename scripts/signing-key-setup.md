@@ -22,9 +22,9 @@ pending **Release** deployment in the Actions tab.
 
 ```powershell
 # From a machine that has the private key file (never commit it):
-gh secret set VORTEX_SIGNING_KEY --repo sandeepbollavaram/vortex --env release --body (Get-Content -Raw .secrets\VORTEX_SIGNING_KEY.txt)
+gh secret set VORTEX_SIGNING_KEY --repo sandeepbollavaram/gubern --env release --body (Get-Content -Raw .secrets\VORTEX_SIGNING_KEY.txt)
 # then remove the old repository-level copy:
-gh secret delete VORTEX_SIGNING_KEY --repo sandeepbollavaram/vortex
+gh secret delete VORTEX_SIGNING_KEY --repo sandeepbollavaram/gubern
 ```
 
 ## Rotate later

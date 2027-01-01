@@ -49,7 +49,10 @@ func newDiscordHarness(t *testing.T) *discordHarness {
 		t.Fatal(err)
 	}
 	bot.SetIdentity(h.fi.ci())
-	NewChannelApprovals(h.dec.fn()).WithDiscord(bot)
+	ca := NewChannelApprovals(h.dec.fn()).WithDiscord(bot)
+	// The card was shown here whole (a channel approves only such cards;
+	// doc 38 §13.20 R13-3).
+	ca.markShown("discord:chan1", id16) // shown in the approval channel (doc 38 §13.25 R18-4)
 	h.bot = bot
 	return h
 }
@@ -79,7 +82,7 @@ func content(out map[string]any) string {
 }
 
 func button(user, custom string) map[string]any {
-	return map[string]any{"type": 3, "member": map[string]any{"user": map[string]any{"id": user}}, "data": map[string]any{"custom_id": custom}}
+	return map[string]any{"type": 3, "channel_id": "chan1", "member": map[string]any{"user": map[string]any{"id": user}}, "data": map[string]any{"custom_id": custom}}
 }
 
 func command(user, name string, opts map[string]string) map[string]any {
@@ -87,7 +90,7 @@ func command(user, name string, opts map[string]string) map[string]any {
 	for k, v := range opts {
 		o = append(o, map[string]any{"name": k, "value": v})
 	}
-	return map[string]any{"type": 2, "user": map[string]any{"id": user}, "data": map[string]any{"name": name, "options": o}}
+	return map[string]any{"type": 2, "channel_id": "chan1", "user": map[string]any{"id": user}, "data": map[string]any{"name": name, "options": o}}
 }
 
 func TestDiscord_SignatureChecks(t *testing.T) {

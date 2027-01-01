@@ -87,10 +87,15 @@ Arbitrary code execution is contained, not made safe.
 | Toolchain | none needed under `Program Files`; elsewhere `RX` on the toolchain folder | E18 (Program Files), E6 (write denied) |
 | Anything else | none (denied) | E5–E5d |
 
-Grants are ACEs added to the folders' DACLs (`icacls` in the spike;
-`SetEntriesInAcl` in M.8). They persist until removed, so M.8 uses one
-profile per workspace, grants at first use and records them, and removes them
-when the workspace is removed. Traversal into a granted folder worked without
+Gubern uses one profile per workspace. It pins each folder without following
+a final link and records its volume serial number and file index before
+`icacls` grants access. On workspace removal it checks the identity and
+removes only explicit allow entries for that profile SID through the checked
+handle. Missing folders count as removed. Replacements are skipped and
+reported. The profile is deleted after cleanup. Older grants recorded only
+in the text log lack a file identity and need manual review.
+
+Traversal into a granted folder worked without
 granting its parents (the token keeps bypass-traverse checking), while
 listing an ungranted parent was denied (E5c). Symlinks and junctions resolve
 to their targets, whose own DACLs apply. Untested: reparse points created
@@ -152,10 +157,12 @@ Flutter allowances.
 
 ## 11. Failure handling
 
-Profile, token or grant failures fail the command closed (no fallback to a
-weaker box in `required` mode; `auto` falls back to the job and the Info
-says so). Launch failures return an error and leave no process (E17). A run
-that dies mid-way leaves its grants; M.8 reconciles grants at start-up.
+A failed journal write stops preparation before the corresponding grant.
+Each change starts with a flushed `pending` record followed by `applied`
+after permission is granted. At startup, reconciliation reads the ACL for
+each pending entry and records `applied` or `removed` without changing the
+ACL. Workspace deletion is retained even if cleanup fails. Check the API
+warning and the `grants_revoked` and `error` fields in the audit record.
 
 ## 12. Performance
 
@@ -247,7 +254,10 @@ run on Windows CI and on at least one real workstation with a VPN resolver.
   with `internetClient` only when the run's network is on;
 - grants: workspace and private home `M`, read paths and the program's folder
   `RX` (not needed under Program Files or System32), recorded in
-  `appcontainer-grants.log` next to the private home;
+  `appcontainer-grants.log` next to the private home or in the configured
+  grant log. The account-private journal appends `.jsonl` to that path.
+  Each record contains time, profile, SID, path, rights, folder identity
+  and state. The last transition for each grant determines its state.
 - `TEMP`, `TMP`, `USERPROFILE` and `HOME` point into the private home;
 - composed with the Job Object (tree kill, process and memory caps);
 - `CREATE_NO_WINDOW`: found in the live check. A server started without a
@@ -265,9 +275,8 @@ together, process cap, TEMP. Removing the token makes the file and network
 tests fail. Live on the real server: a `run_terminal` command wrote in the
 workspace and got "Access is denied" reading a file outside it.
 
-Still open: registry, named pipes and COM behaviour; grant removal when a
-workspace is removed; Flutter; LAN with `privateNetworkClientServer`; the
-default switch (rollout below).
+Still open: registry, named pipes and COM behaviour; Flutter; LAN with
+`privateNetworkClientServer`; the default switch (rollout below).
 
 ## 18. Test strategy
 

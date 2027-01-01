@@ -17,6 +17,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite" // database/sql driver "sqlite"
@@ -112,6 +114,15 @@ type Store struct {
 	// OnAudit, when set, also receives every audit event (the server wires
 	// its HMAC-chained audit log here).
 	OnAudit func(AuditEvent)
+
+	// Cluster mode (journal.go): rec records writes so they can be
+	// replicated; writeMu serialises recorded writes on this node.
+	rec       *recorder
+	writeMu   sync.Mutex
+	repMu     sync.Mutex
+	rep       Proposer
+	clustered bool
+	seeded    atomic.Bool
 }
 
 // migrations are applied in order; the database's PRAGMA user_version is the
@@ -219,13 +230,13 @@ func Open(path string) (*Store, error) {
 	}
 	_ = f.Close()
 	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)"
-	db, err := sql.Open("sqlite", dsn)
+	db, rec, err := openRecording(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("identity: open: %w", err)
 	}
 	// One writer keeps SQLite's locking simple; reads are fast enough.
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db, now: time.Now}
+	s := &Store{db: db, now: time.Now, rec: rec}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -306,8 +317,14 @@ func (s *Store) audit(tx *sql.Tx, actor, action, target, detail string) error {
 	return nil
 }
 
-// tx runs fn in a transaction.
+// tx runs fn in a transaction. In cluster mode the writes fn makes are
+// replicated through the cluster instead (journal.go).
 func (s *Store) tx(fn func(*sql.Tx) error) error {
+	if p, clustered := s.replication(); p != nil {
+		return s.txReplicated(p, fn)
+	} else if clustered {
+		return ErrClusterNotReady
+	}
 	tx, err := s.db.BeginTx(context.Background(), nil)
 	if err != nil {
 		return err
@@ -329,6 +346,7 @@ func validName(name string) bool {
 // CreatePrincipal adds a principal. id == "" generates one. Principal ids are
 // random, never an email or phone number.
 func (s *Store) CreatePrincipal(id string, kind authz.Kind, name, by string) (Principal, error) {
+	s.fresh()
 	if kind != authz.Person && kind != authz.Service {
 		return Principal{}, fmt.Errorf("%w: kind %q", ErrInvalid, kind)
 	}
@@ -400,6 +418,7 @@ func (s *Store) Principals() ([]Principal, error) {
 // SetStatus enables or disables a principal. Disabling stops every
 // credential it owns on the next request.
 func (s *Store) SetStatus(id, status, by string) error {
+	s.fresh()
 	if status != StatusActive && status != StatusDisabled {
 		return fmt.Errorf("%w: status %q", ErrInvalid, status)
 	}
@@ -420,6 +439,7 @@ func (s *Store) SetStatus(id, status, by string) error {
 // BindCredential binds API key keyID to principal. Rebinding an already bound
 // key moves it (an explicit, audited act, e.g. `gubern identity bind-key`).
 func (s *Store) BindCredential(keyID, principalID, by string) error {
+	s.fresh()
 	if keyID == "" {
 		return fmt.Errorf("%w: key id", ErrInvalid)
 	}
@@ -442,6 +462,7 @@ func (s *Store) BindCredential(keyID, principalID, by string) error {
 // UnbindCredential removes a key's binding (the key itself is revoked in the
 // key store; an unbound key authenticates as nobody).
 func (s *Store) UnbindCredential(keyID, by string) error {
+	s.fresh()
 	return s.tx(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`DELETE FROM credentials WHERE key_id = ?`, keyID); err != nil {
 			return err
@@ -485,6 +506,7 @@ func (s *Store) BoundKeys() (map[string]string, error) {
 
 // AddGrant gives principal scope on resource. expires == nil never expires.
 func (s *Store) AddGrant(principalID string, scope authz.Scope, resource, by string, expires *time.Time) (Grant, error) {
+	s.fresh()
 	p, err := s.Principal(principalID)
 	if err != nil {
 		return Grant{}, err
@@ -511,6 +533,10 @@ func (s *Store) addGrantTx(tx *sql.Tx, p Principal, scope authz.Scope, resource,
 	if authz.PersonOnly(scope) && p.Kind != authz.Person {
 		return Grant{}, fmt.Errorf("%w: %s can only be granted to a person", ErrInvalid, scope)
 	}
+	// A machine's scope on a person would lock them out of everything else.
+	if authz.MachineOnly(scope) && p.Kind != authz.Service {
+		return Grant{}, fmt.Errorf("%w: %s belongs to a machine's own service principal", ErrInvalid, scope)
+	}
 	g := Grant{PrincipalID: p.ID, Scope: scope, Resource: resource, GrantedBy: by, CreatedAt: s.now(), ExpiresAt: expires}
 	var exp any
 	if expires != nil {
@@ -529,6 +555,7 @@ func (s *Store) addGrantTx(tx *sql.Tx, p Principal, scope authz.Scope, resource,
 // (authz.Template) for the principal's kind. An unknown role adds nothing and
 // reports ErrInvalid.
 func (s *Store) ApplyTemplate(principalID, role, by string) error {
+	s.fresh()
 	p, err := s.Principal(principalID)
 	if err != nil {
 		return err
@@ -549,6 +576,7 @@ func (s *Store) ApplyTemplate(principalID, role, by string) error {
 
 // RevokeGrant revokes grant id. It takes effect on the next request.
 func (s *Store) RevokeGrant(id int64, by string) error {
+	s.fresh()
 	return s.tx(func(tx *sql.Tx) error {
 		var pid, scope, resource string
 		err := tx.QueryRow(`SELECT principal_id, scope, resource FROM grants WHERE id = ? AND revoked_at IS NULL`, id).Scan(&pid, &scope, &resource)
@@ -613,6 +641,7 @@ func (s *Store) Subject(id string) (*authz.Subject, error) {
 // verified the link (pairing, milestone F); this store never infers one from a
 // matching name or number. An active link to anyone is ErrAlreadyLinked.
 func (s *Store) LinkExternal(principalID, provider, subject, by string) (ExternalIdentity, error) {
+	s.fresh()
 	provider, subject = strings.ToLower(strings.TrimSpace(provider)), strings.TrimSpace(subject)
 	if provider == "" || subject == "" || len(subject) > 256 {
 		return ExternalIdentity{}, fmt.Errorf("%w: provider and subject are required", ErrInvalid)
@@ -641,6 +670,7 @@ func (s *Store) LinkExternal(principalID, provider, subject, by string) (Externa
 
 // RevokeExternal revokes the active link for (provider, subject).
 func (s *Store) RevokeExternal(provider, subject, by string) error {
+	s.fresh()
 	provider, subject = strings.ToLower(strings.TrimSpace(provider)), strings.TrimSpace(subject)
 	return s.tx(func(tx *sql.Tx) error {
 		var pid string
@@ -696,6 +726,7 @@ func (s *Store) ExternalRevoked(provider, subject string) bool {
 
 // AddDevice records a device for principal (pairing arrives in milestone F).
 func (s *Store) AddDevice(principalID, label, publicKey, by string) (Device, error) {
+	s.fresh()
 	if !validName(label) {
 		return Device{}, fmt.Errorf("%w: label", ErrInvalid)
 	}
@@ -722,6 +753,7 @@ func (s *Store) AddDevice(principalID, label, publicKey, by string) (Device, err
 
 // RevokeDevice revokes device id.
 func (s *Store) RevokeDevice(id, by string) error {
+	s.fresh()
 	return s.tx(func(tx *sql.Tx) error {
 		var pid string
 		err := tx.QueryRow(`SELECT principal_id FROM devices WHERE id = ? AND revoked_at IS NULL`, id).Scan(&pid)
@@ -765,6 +797,7 @@ func (s *Store) Devices(principalID string) ([]Device, error) {
 // owns it, atomically. It returns the owner after the call; owner ==
 // principalID means the caller owns it (newly or already).
 func (s *Store) Claim(kind, id, principalID string) (owner string, err error) {
+	s.fresh()
 	if kind == "" || id == "" {
 		return "", fmt.Errorf("%w: resource", ErrInvalid)
 	}

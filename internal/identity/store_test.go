@@ -388,3 +388,27 @@ func TestRecoverOwner(t *testing.T) {
 		t.Errorf("last audit = %+v", evs[0])
 	}
 }
+
+// A machine-only scope belongs to a service principal: granted to a person it
+// would lock them out of everything else.
+func TestAddGrant_MachineOnlyNeedsAService(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "identity.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	person, err := st.CreatePrincipal("", authz.Person, "p", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddGrant(person.ID, authz.NodesConnect, authz.AnyResource, "test", nil); err == nil {
+		t.Fatal("a person got nodes:connect")
+	}
+	machine, err := st.CreatePrincipal("", authz.Service, "m", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddGrant(machine.ID, authz.NodesConnect, authz.AnyResource, "test", nil); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -36,13 +36,18 @@ func localhostOnly(r *http.Request) bool {
 // can only add them, which only lowers its trust), so their presence means
 // the caller is not on the box (audit F-06).
 func loopbackTrusted(r *http.Request) bool {
+	// Only the plain loopback listener: the TLS listener exists for other
+	// devices, and a TCP forwarder in front of it (ssh -L, a port proxy)
+	// makes a remote caller look local without any relay header (pentest
+	// PT-2). atPC refuses TLS for the same reason.
+	if r.TLS != nil {
+		return false
+	}
 	if !localhostOnly(r) || !loopbackHost(r.Host) {
 		return false
 	}
-	for _, h := range relayHeaders {
-		if _, ok := r.Header[h]; ok {
-			return false
-		}
+	if relayed(r) {
+		return false
 	}
 	switch r.Header.Get("Sec-Fetch-Site") {
 	case "", "same-origin", "none":
@@ -62,6 +67,22 @@ func loopbackTrusted(r *http.Request) bool {
 var relayHeaders = []string{
 	"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
 	"Forwarded", "X-Real-Ip", "X-Vortex-Client-Ip",
+	// Headers some proxies and CDNs use for the client address (PT-2).
+	"X-Client-Ip", "True-Client-Ip", "Cf-Connecting-Ip",
+	// More of them, and Via, which any HTTP proxy may add (E10R2-6). Only
+	// ever stricter: a request carrying one loses the direct-peer trust.
+	"Via", "X-Forwarded-Port", "X-Original-Forwarded-For", "X-Cluster-Client-Ip",
+	"Fastly-Client-Ip", "X-Azure-Clientip", "X-Originating-Ip", "Client-Ip",
+}
+
+// relayed reports a request carrying a proxy's forwarding header.
+func relayed(r *http.Request) bool {
+	for _, h := range relayHeaders {
+		if _, ok := r.Header[h]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // loopbackHost reports whether a Host header value (host or host:port) names

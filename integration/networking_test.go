@@ -63,6 +63,9 @@ routes: [` + routes + `]
 security: {}
 secrets: {}
 observability: { log_level: "info", log_sink: "stderr" }
+// These tests drive approval flows, which need chats and channels that can
+// act. The shipped default is Assist (decision D17); its own tests cover it.
+agents: { default_mode: "operate", channel_mode: "operate" }
 `
 }
 

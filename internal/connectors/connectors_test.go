@@ -106,7 +106,7 @@ func TestStdio_DiscoveryIsValidatedAndNamespaced(t *testing.T) {
 		t.Errorf("status = %+v", s)
 	}
 	names := ToolNames(m.AgentTools())
-	if strings.Join(names, ",") != "mcp__fake__big,mcp__fake__echo,mcp__fake__env,mcp__fake__fail,mcp__fake__inject,mcp__fake__read_resource,mcp__fake__slow" {
+	if strings.Join(names, ",") != "mcp__fake__big,mcp__fake__echo,mcp__fake__env,mcp__fake__fail,mcp__fake__inject,mcp__fake__read_resource,mcp__fake__readonly,mcp__fake__slow" {
 		t.Errorf("offered tools = %v", names)
 	}
 	for _, tl := range s.Tools {
@@ -153,7 +153,8 @@ func TestStdio_CallsNeedApprovalAndRunTheApprovedAction(t *testing.T) {
 		t.Errorf("output = %q", o)
 	}
 
-	// "allow" runs without asking (outside release builds).
+	// "allow" no longer runs without asking: every connector tool asks a
+	// person (owner decision 2026-11-15).
 	if _, err := st.Update("fake", func(c *Connector) (bool, error) {
 		c.ToolPolicy = map[string]string{"echo": PolicyAllow, "fail": PolicyDeny}
 		return false, nil
@@ -162,11 +163,8 @@ func TestStdio_CallsNeedApprovalAndRunTheApprovedAction(t *testing.T) {
 	}
 	m.SetPolicy("fake", "echo", PolicyAllow)
 	m.SetPolicy("fake", "fail", PolicyDeny)
-	if agents.ApprovalAlwaysRequired() {
-		t.Skip("release build: allow still asks")
-	}
-	if _, err := toolByName(m.AgentTools(), "mcp__fake__echo").Execute(context.Background(), map[string]any{"text": "again"}); err != nil {
-		t.Errorf("allowed tool asked: %v", err)
+	if _, err := toolByName(m.AgentTools(), "mcp__fake__echo").Execute(context.Background(), map[string]any{"text": "again"}); !errors.As(err, &ae) {
+		t.Errorf("an allowed connector tool ran without asking: %v", err)
 	}
 	if toolByName(m.AgentTools(), "mcp__fake__fail") != nil {
 		t.Error("a denied tool is still offered")
@@ -545,5 +543,27 @@ func TestStdio_ReconnectsAfterACrash(t *testing.T) {
 	time.Sleep(time.Second)
 	if s := m.Status("fake"); s.State != "disabled" {
 		t.Errorf("a deliberate disconnect came back: %+v", s.State)
+	}
+}
+
+// A server's annotations never lower policy: a tool that says it is
+// read-only still asks for approval and is still kept out of read-only
+// runs (plan gate for N).
+func TestStdio_ReadOnlyHintDoesNotSkipPolicy(t *testing.T) {
+	m, st, _ := newManager(t, nil, nil)
+	addEnabled(t, st, stdioConnector(t, "fake"))
+	if err := m.Connect(context.Background(), "fake"); err != nil {
+		t.Fatal(err)
+	}
+	ro := toolByName(m.AgentTools(), "mcp__fake__readonly")
+	if ro == nil {
+		t.Fatal("readonly tool not offered")
+	}
+	var ae *agents.ApprovalError
+	if _, err := ro.Execute(context.Background(), map[string]any{}); !errors.As(err, &ae) {
+		t.Errorf("a readOnlyHint tool ran without approval: %v", err)
+	}
+	if spec := ro.(agents.Specced).Spec(); !spec.SideEffect || spec.Risk != agents.RiskExec {
+		t.Errorf("readOnlyHint changed the spec: %+v", spec)
 	}
 }

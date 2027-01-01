@@ -117,6 +117,7 @@ func NewRootCommand() *cobra.Command {
 	root.AddCommand(newVerifyCommand())
 	root.AddCommand(newSecretCommand())
 	root.AddCommand(newAuditCommand())
+	root.AddCommand(newPresenceCommand())
 	root.AddCommand(newClusterCommand())
 	root.AddCommand(newPluginCommand())
 	root.AddCommand(newNamespaceCommand())
@@ -130,6 +131,7 @@ func NewRootCommand() *cobra.Command {
 	root.AddCommand(newAICommand())
 	root.AddCommand(newSkillsCommand())
 	root.AddCommand(newRunsCommand())
+	root.AddCommand(newNodeCommand())
 
 	return root
 }

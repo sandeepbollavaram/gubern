@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Confirm on this computer</title>
+<link rel="stylesheet" href="/assets/confirm.css">
+<script src="/assets/confirm.js" defer></script>
+</head>
+<body>
+<main>
+<h1>Confirm on this computer</h1>
+<p class="lede">Gubern is asking you to confirm one action with this computer's authenticator (Windows Hello). Read it before you confirm: your confirmation authorizes exactly this, once.</p>
+<section id="op" hidden>
+<dl>
+<dt>Action</dt><dd id="op-summary"></dd>
+<dt>Kind</dt><dd id="op-kind"></dd>
+<dt>Target</dt><dd id="op-target"></dd>
+<dt>Details</dt><dd><ul id="op-params"></ul></dd>
+<dt>Reason</dt><dd id="op-reason"></dd>
+<dt>Requested by</dt><dd id="op-owner"></dd>
+<dt>Action hash</dt><dd><code id="op-hash"></code></dd>
+<dt>Expires</dt><dd id="op-expires"></dd>
+<dt>Authenticators</dt><dd><ul id="op-creds"></ul></dd>
+</dl>
+<div id="enroll" hidden>
+<label for="code">Enrollment code (from <code>gubern presence enroll-code</code>)</label>
+<input id="code" autocomplete="off" spellcheck="false" maxlength="24">
+</div>
+<p class="assurance" id="assurance"></p>
+<div class="actions">
+<button id="confirm" type="button">Confirm with Windows Hello</button>
+</div>
+</section>
+<p id="status" role="status" aria-live="polite"></p>
+</main>
+</body>
+</html>

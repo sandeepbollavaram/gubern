@@ -30,7 +30,7 @@ func identityStorePath(keyStorePath string) string {
 // openIdentityStore opens the identity store for the running server, mirrors
 // its lifecycle events into the HMAC-chained audit log, and binds every API
 // key not yet bound to a principal (legacy migration, design §9).
-func openIdentityStore(keyStore *auth.APIKeyStore, keyStorePath string, auditLog *audit.Log, log *slog.Logger) (*identity.Store, error) {
+func openIdentityStore(keyStore *auth.APIKeyStore, keyStorePath string, auditLog *audit.Log, log *slog.Logger, clustered bool) (*identity.Store, error) {
 	st, err := identity.Open(identityStorePath(keyStorePath))
 	if err != nil {
 		return nil, err
@@ -41,10 +41,24 @@ func openIdentityStore(keyStore *auth.APIKeyStore, keyStorePath string, auditLog
 				map[string]any{"detail": e.Detail})
 		}
 	}
+	if clustered {
+		// In a cluster the identity state comes from the replicated log;
+		// binding keys happens once the cluster is ready (clusterBootstrap).
+		st.Clustered()
+		return st, nil
+	}
+	if err := bindKeys(st, keyStore, log); err != nil {
+		_ = st.Close()
+		return nil, err
+	}
+	return st, nil
+}
+
+// bindKeys binds every unbound API key to a principal (idempotent).
+func bindKeys(st *identity.Store, keyStore *auth.APIKeyStore, log *slog.Logger) error {
 	rep, err := st.MigrateKeys(legacyKeys(keyStore))
 	if err != nil {
-		_ = st.Close()
-		return nil, fmt.Errorf("binding API keys to principals: %w", err)
+		return fmt.Errorf("binding API keys to principals: %w", err)
 	}
 	if !rep.Empty() {
 		log.Info("API keys bound to principals",
@@ -54,7 +68,30 @@ func openIdentityStore(keyStore *auth.APIKeyStore, keyStorePath string, auditLog
 		log.Warn("API keys with no known role were given no permissions; re-issue them with a role",
 			"key_ids", strings.Join(rep.NoGrants, ","))
 	}
-	return st, nil
+	return nil
+}
+
+// onlyPerson is the one person this install has ever had, or "" when there is
+// none or there are several, disabled ones included.
+func onlyPerson(ids *identity.Store) string {
+	if ids == nil {
+		return ""
+	}
+	ps, err := ids.Principals()
+	if err != nil {
+		return ""
+	}
+	person := ""
+	for _, p := range ps {
+		if p.Kind != authz.Person {
+			continue
+		}
+		if person != "" {
+			return ""
+		}
+		person = p.ID
+	}
+	return person
 }
 
 func legacyKeys(ks *auth.APIKeyStore) []identity.LegacyKey {

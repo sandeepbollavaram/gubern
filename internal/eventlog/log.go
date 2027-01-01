@@ -65,6 +65,14 @@ type Run struct {
 	StartedAt   time.Time  `json:"started_at"`
 	EndedAt     *time.Time `json:"ended_at,omitempty"`
 	LastSeq     int64      `json:"last_seq"`
+	// Title is a short, redacted line describing what the run was asked to
+	// do (empty for runs recorded before titles existed).
+	Title string `json:"title,omitempty"`
+	// ParentID is the run that started this one as a child run (an
+	// orchestration task); empty for a top-level run. Child runs stream
+	// their events in the top-level run's log; their own record holds
+	// their status, so the tree survives a restart.
+	ParentID string `json:"parent_id,omitempty"`
 }
 
 // Options configures a Log.
@@ -126,7 +134,10 @@ CREATE TABLE events (
 	UNIQUE (run_id, seq)
 );
 CREATE INDEX events_type_at ON events(type, at);
-`, checkpointMigration}
+`, checkpointMigration, `ALTER TABLE runs ADD COLUMN title TEXT NOT NULL DEFAULT '';`,
+	// The run tree (R3 G-2, durable): a child run's parent.
+	`ALTER TABLE runs ADD COLUMN parent_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX runs_parent ON runs(parent_id, started_at);`}
 
 // Open opens (creating if needed) the log at path. Runs a previous process
 // left running are marked interrupted, and expired events are pruned.
@@ -136,7 +147,9 @@ func Open(path string, opts Options) (*Log, error) {
 		return nil, fmt.Errorf("eventlog: open: %w", err)
 	}
 	_ = f.Close()
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)")
+	// secure_delete: content removed from the store (pruned runs, scrubbed
+	// events) is overwritten, not left in free pages.
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=secure_delete(1)")
 	if err != nil {
 		return nil, fmt.Errorf("eventlog: open: %w", err)
 	}
@@ -165,7 +178,75 @@ func Open(path string, opts Options) (*Log, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := l.scrubStored(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return l, nil
+}
+
+// scrubStored applies the storage rule (agentevents.ForStorage) to events
+// a previous version stored whole: observed content is replaced by its
+// size and hash (live-terminal chunks keep only their size). Idempotent;
+// only rows that still hold such content are read.
+func (l *Log) scrubStored() error {
+	rows, err := l.db.Query(`SELECT id, data FROM events WHERE (type = ? AND data LIKE '%"text":"%')
+		OR data LIKE '%"output":"%' OR data LIKE '%"image":"%'
+		OR type = ?
+		OR (type IN (?, ?) AND data LIKE '%"approval":%' AND data NOT LIKE '%"field":"approval.%')`,
+		string(agentevents.ToolOutput), string(agentevents.BrowserStep),
+		string(agentevents.ApprovalRequired), string(agentevents.ApprovalDecided))
+	if err != nil {
+		return fmt.Errorf("eventlog: scrub: %w", err)
+	}
+	type fix struct {
+		id   int64
+		data string
+		drop bool
+	}
+	var fixes []fix
+	for rows.Next() {
+		var id int64
+		var data string
+		if err := rows.Scan(&id, &data); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		var ev agentevents.Event
+		if json.Unmarshal([]byte(data), &ev) != nil {
+			continue
+		}
+		stored, keep := agentevents.ForStorage(agentevents.ScrubLegacyStep(ev))
+		if !keep {
+			fixes = append(fixes, fix{id: id, drop: true})
+			continue
+		}
+		b, err := json.Marshal(stored)
+		if err != nil || string(b) == data {
+			continue
+		}
+		fixes = append(fixes, fix{id: id, data: string(b)})
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, f := range fixes {
+		var err error
+		if f.drop {
+			_, err = l.db.Exec(`DELETE FROM events WHERE id = ?`, f.id)
+		} else {
+			_, err = l.db.Exec(`UPDATE events SET data = ? WHERE id = ?`, f.data, f.id)
+		}
+		if err != nil {
+			return fmt.Errorf("eventlog: scrub: %w", err)
+		}
+	}
+	if len(fixes) > 0 {
+		// Old page images in the write-ahead log still hold the content;
+		// secure_delete has zeroed it in the database. Best effort.
+		_, _ = l.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	}
+	return nil
 }
 
 // Close closes the store.
@@ -266,7 +347,9 @@ func (l *Log) armDetachLocked(lr *liveRun) {
 }
 
 // Append records ev for run (redacted first) and delivers it to live
-// subscribers. Events for a run that already finished are dropped.
+// subscribers. Events for a run that already finished are dropped. The store
+// keeps ev's storage form (agentevents.ForStorage: no observed content);
+// live subscribers get the whole event.
 func (l *Log) Append(runID string, ev agentevents.Event) (agentevents.Event, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -297,13 +380,15 @@ func (l *Log) appendLocked(lr *liveRun, ev agentevents.Event) (agentevents.Event
 		ev.At = l.now().UnixMilli()
 	}
 	ev.Seq = lr.run.LastSeq + 1
-	data, err := json.Marshal(ev)
-	if err != nil {
-		return ev, err
-	}
-	if _, err := l.db.Exec(`INSERT INTO events (run_id, seq, type, at, data) VALUES (?,?,?,?,?)`,
-		lr.run.ID, ev.Seq, string(ev.Type), ev.At, string(data)); err != nil {
-		return ev, fmt.Errorf("eventlog: append: %w", err)
+	if stored, keep := agentevents.ForStorage(ev); keep {
+		data, err := json.Marshal(stored)
+		if err != nil {
+			return ev, err
+		}
+		if _, err := l.db.Exec(`INSERT INTO events (run_id, seq, type, at, data) VALUES (?,?,?,?,?)`,
+			lr.run.ID, ev.Seq, string(ev.Type), ev.At, string(data)); err != nil {
+			return ev, fmt.Errorf("eventlog: append: %w", err)
+		}
 	}
 	if _, err := l.db.Exec(`UPDATE runs SET last_seq = ? WHERE id = ?`, ev.Seq, lr.run.ID); err != nil {
 		return ev, err
@@ -399,6 +484,23 @@ func (l *Log) Cancel(runID string) bool {
 	return ok
 }
 
+// CancelAll cancels every live run (emergency stop) and returns their ids.
+// Each run's caller then finishes it as cancelled.
+func (l *Log) CancelAll() []string {
+	l.mu.Lock()
+	ids := make([]string, 0, len(l.live))
+	cancels := make([]context.CancelFunc, 0, len(l.live))
+	for id, lr := range l.live {
+		ids = append(ids, id)
+		cancels = append(cancels, lr.cancel)
+	}
+	l.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	return ids
+}
+
 // Subscription is a replay of stored events followed by live ones.
 type Subscription struct {
 	// Replay holds the stored events after the requested sequence number.
@@ -471,7 +573,11 @@ func (l *Log) eventsLocked(runID string, afterSeq int64) ([]agentevents.Event, e
 		}
 		var ev agentevents.Event
 		if json.Unmarshal([]byte(data), &ev) == nil {
-			out = append(out, ev)
+			// Defence in depth (doc 38 §13.15 I1): a row that reached the
+			// store some other way still replays in its storage form.
+			if st, keep := agentevents.ForStorage(ev); keep {
+				out = append(out, st)
+			}
 		}
 	}
 	return out, rows.Err()
@@ -481,7 +587,7 @@ func scanRun(sc interface{ Scan(...any) error }) (Run, error) {
 	var r Run
 	var started int64
 	var ended sql.NullInt64
-	if err := sc.Scan(&r.ID, &r.SessionID, &r.PrincipalID, &r.Status, &started, &ended, &r.LastSeq); err != nil {
+	if err := sc.Scan(&r.ID, &r.SessionID, &r.PrincipalID, &r.Status, &started, &ended, &r.LastSeq, &r.Title, &r.ParentID); err != nil {
 		return Run{}, err
 	}
 	r.StartedAt = time.UnixMilli(started)
@@ -492,7 +598,7 @@ func scanRun(sc interface{ Scan(...any) error }) (Run, error) {
 	return r, nil
 }
 
-const runCols = `id, session_id, principal_id, status, started_at, ended_at, last_seq`
+const runCols = `id, session_id, principal_id, status, started_at, ended_at, last_seq, title, parent_id`
 
 func (l *Log) getLocked(id string) (Run, error) {
 	r, err := scanRun(l.db.QueryRow(`SELECT `+runCols+` FROM runs WHERE id = ?`, id))
@@ -500,6 +606,21 @@ func (l *Log) getLocked(id string) (Run, error) {
 		return Run{}, ErrNotFound
 	}
 	return r, err
+}
+
+// SetTitle records what run id was asked to do, as a short title made from
+// message (see RunTitle). Secrets in it are redacted first.
+func (l *Log) SetTitle(id, message string) error {
+	title := RunTitle(message)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, err := l.db.Exec(`UPDATE runs SET title = ? WHERE id = ?`, title, id); err != nil {
+		return fmt.Errorf("eventlog: set title: %w", err)
+	}
+	if lr := l.live[id]; lr != nil {
+		lr.run.Title = title
+	}
+	return nil
 }
 
 // Get returns run id.
@@ -514,9 +635,11 @@ func (l *Log) Runs(sessionID string, limit int) ([]Run, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
-	q, args := `SELECT `+runCols+` FROM runs`, []any{}
+	// Top-level runs only: child runs are listed under their parent
+	// (Children), so a list never offers to resume a child on its own.
+	q, args := `SELECT `+runCols+` FROM runs WHERE parent_id = ''`, []any{}
 	if sessionID != "" {
-		q += ` WHERE session_id = ?`
+		q += ` AND session_id = ?`
 		args = append(args, sessionID)
 	}
 	q += ` ORDER BY started_at DESC LIMIT ?`
@@ -535,6 +658,52 @@ func (l *Log) Runs(sessionID string, limit int) ([]Run, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// Children lists the child runs of parentID, oldest first.
+func (l *Log) Children(parentID string) ([]Run, error) {
+	rows, err := l.db.Query(`SELECT `+runCols+` FROM runs WHERE parent_id = ? ORDER BY started_at, id`, parentID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// StartChild records child run id under parentID (R3 G-2): same session and
+// principal as the parent, status running. Its events stay in the parent's
+// stream; this record is its status. A child left running when the server
+// stops is marked interrupted at the next start, like any run.
+func (l *Log) StartChild(id, parentID, title string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	parent, err := l.getLocked(parentID)
+	if err != nil {
+		return fmt.Errorf("eventlog: child run of %s: %w", parentID, err)
+	}
+	if _, err := l.db.Exec(`INSERT INTO runs (id, session_id, principal_id, status, started_at, title, parent_id) VALUES (?,?,?,?,?,?,?)`,
+		id, parent.SessionID, parent.PrincipalID, StatusRunning, l.now().UnixMilli(), RunTitle(title), parentID); err != nil {
+		return fmt.Errorf("eventlog: start child run: %w", err)
+	}
+	return nil
+}
+
+// FinishChild records a child run's final status. Only a child that is
+// still running changes, so a late report can't rewrite an interrupted one.
+func (l *Log) FinishChild(id, status string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, err := l.db.Exec(`UPDATE runs SET status = ?, ended_at = ? WHERE id = ? AND parent_id != '' AND status = ?`,
+		status, l.now().UnixMilli(), id, StatusRunning)
+	return err
 }
 
 // Activity returns the latest timeline events (everything except streamed
@@ -564,7 +733,11 @@ func (l *Log) Activity(sessionID string, limit int) ([]agentevents.Event, error)
 		}
 		var ev agentevents.Event
 		if json.Unmarshal([]byte(data), &ev) == nil {
-			out = append(out, ev)
+			// Defence in depth (doc 38 §13.15 I1): a row that reached the
+			// store some other way still replays in its storage form.
+			if st, keep := agentevents.ForStorage(ev); keep {
+				out = append(out, st)
+			}
 		}
 	}
 	return out, rows.Err()

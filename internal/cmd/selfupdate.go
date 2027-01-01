@@ -20,7 +20,7 @@ import (
 )
 
 // githubRepo is the source repository for Gubern releases.
-const githubRepo = "sandeepbollavaram/vortex"
+const githubRepo = "sandeepbollavaram/gubern"
 
 // errSelfUpdate signals a self-update failure whose detail was already printed.
 var errSelfUpdate = errors.New("self-update failed")
@@ -31,22 +31,39 @@ func newSelfUpdateCommand() *cobra.Command {
 		checkOnly      bool
 		assumeYes      bool
 		allowDowngrade bool
+		allowUnsigned  bool
 	)
 	c := &cobra.Command{
 		Use:   "self-update",
 		Short: "Update Gubern to the latest release",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runSelfUpdate(cmd, checkOnly, assumeYes, allowDowngrade)
+			return runSelfUpdate(cmd, checkOnly, assumeYes, allowDowngrade, allowUnsigned)
 		},
 	}
 	c.Flags().BoolVar(&checkOnly, "check", false, "check for updates without downloading")
 	c.Flags().BoolVar(&assumeYes, "yes", false, "skip the confirmation prompt")
 	c.Flags().BoolVar(&allowDowngrade, "allow-downgrade", false, "install the latest release even when it is not newer than this binary")
+	c.Flags().BoolVar(&allowUnsigned, "allow-unsigned", false, "install even though this build pins no release-signing key (SHA-256 integrity only, no authenticity)")
 	return c
 }
 
-func runSelfUpdate(cmd *cobra.Command, checkOnly, assumeYes, allowDowngrade bool) error {
+// errUnsignedUpdate: updates stay blocked until the owner's release-signing
+// key (the trust anchor) is pinned in the build.
+var errUnsignedUpdate = errors.New("this build pins no release-signing key, so a release can't be authenticated " +
+	"(its checksum comes from the same release); updates stay blocked until the owner pins the key. " +
+	"Pass --allow-unsigned to install with integrity checking only")
+
+// unsignedRefusal decides whether an update may proceed without a pinned
+// signing key.
+func unsignedRefusal(signing, allowUnsigned bool) error {
+	if signing || allowUnsigned {
+		return nil
+	}
+	return errUnsignedUpdate
+}
+
+func runSelfUpdate(cmd *cobra.Command, checkOnly, assumeYes, allowDowngrade, allowUnsigned bool) error {
 	out := cmd.OutOrStdout()
 	update.SetUserAgent("vortex/" + version)
 	ctx := cmd.Context()
@@ -80,6 +97,11 @@ func runSelfUpdate(cmd *cobra.Command, checkOnly, assumeYes, allowDowngrade bool
 		fmt.Fprintf(out, "Update available: %s → %s\n", version, rel.Tag)
 		fmt.Fprintf(out, "Run 'gubern self-update' to install it.\n")
 		return nil
+	}
+
+	if err := unsignedRefusal(update.SigningEnabled(), allowUnsigned); err != nil {
+		fmt.Fprintf(cmd.OutOrStderr(), "error: %v\n", err)
+		return errSelfUpdate
 	}
 
 	asset, err := update.AssetForPlatform(rel, runtime.GOOS, runtime.GOARCH)

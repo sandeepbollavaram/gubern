@@ -4,8 +4,13 @@ import { Bell, Bot, Cpu, KeyRound, MessagesSquare, Palette, Search, Shield, Slid
 import type { LucideIcon } from "lucide-react";
 import { useStatus, useHealth } from "../lib/hooks";
 import { reloadConfig } from "../lib/api";
+import { authFetch } from "../data/auth";
+import { FEATURES } from "../features";
 import { AuditLog } from "../pages/AuditLog";
 import { Secrets } from "../pages/Secrets";
+import { ConfigMaintenance } from "../features/maintenance/ConfigMaintenance";
+import { AuditKeyPanel } from "../features/maintenance/AuditKeyPanel";
+import { PresencePanel } from "../features/maintenance/PresencePanel";
 import { useUIStore, type SettingsSection } from "../store";
 import { Button, Dialog, Segmented, SettingRow, Toggle } from "../ui/primitives";
 import { cx, relative } from "../ui/util";
@@ -22,6 +27,16 @@ const NAV: { id: SettingsSection; label: string; icon: LucideIcon; group: number
   { id: "advanced", label: "Advanced", icon: SlidersHorizontal, group: 2 },
 ];
 
+// Pages whose every section is preview data (no API yet). They stay hidden
+// until FEATURES.settingsPreviewSections is turned on with their backend.
+const PREVIEW_ONLY = new Set<SettingsSection>(["access", "models", "channels", "notifications", "budget"]);
+
+/** The settings pages shown: preview-only pages are left out while their
+ * backend doesn't exist. */
+function visibleSettingsNav() {
+  return NAV.filter((n) => FEATURES.settingsPreviewSections || !PREVIEW_ONLY.has(n.id));
+}
+
 function Preview() {
   return (
     <span
@@ -34,6 +49,8 @@ function Preview() {
 }
 
 function Section({ title, preview, children }: { title: string; preview?: boolean; children: ReactNode }) {
+  // A section with only simulated data is not shown until its API exists.
+  if (preview && !FEATURES.settingsPreviewSections) return null;
   return (
     <section className="mb-8">
       <h3 className="mb-1 text-[15px] font-semibold">
@@ -370,6 +387,9 @@ function AdvancedSection() {
           />
         </SettingRow>
       </Section>
+      <ConfigMaintenance />
+      <PresencePanel />
+      <AuditKeyPanel />
       <section className="rounded-lg border border-danger/40 p-4">
         <h3 className="text-[15px] font-semibold text-danger">Danger zone</h3>
         <p className="mt-1 text-[13px] text-muted">
@@ -386,7 +406,7 @@ function AdvancedSection() {
             variant="danger"
             disabled={typed !== node}
             onClick={async () => {
-              const res = await fetch("/internal/shutdown", { method: "POST" });
+              const res = await authFetch("/internal/shutdown", { method: "POST" });
               toast({ text: res.ok ? "Shutdown started." : `Shutdown failed (${res.status}).`, tone: res.ok ? "success" : "error" });
               setTyped("");
             }}
@@ -412,11 +432,13 @@ const CONTENT: Record<SettingsSection, () => ReactNode> = {
 };
 
 export function SettingsModal() {
-  const section = useUIStore((s) => s.settings);
+  const requested = useUIStore((s) => s.settings);
+  // A link to a hidden page opens Appearance instead.
+  const section = requested && visibleSettingsNav().some((n) => n.id === requested) ? requested : requested ? "general" : requested;
   const open = useUIStore((s) => s.openSettings);
   const close = useUIStore((s) => s.closeSettings);
   const [filter, setFilter] = useState("");
-  const nav = useMemo(() => NAV.filter((n) => n.label.toLowerCase().includes(filter.toLowerCase())), [filter]);
+  const nav = useMemo(() => visibleSettingsNav().filter((n) => n.label.toLowerCase().includes(filter.toLowerCase())), [filter]);
   if (!section) return null;
   const Body = CONTENT[section];
   return (

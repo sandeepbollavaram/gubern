@@ -1,6 +1,7 @@
 @import "@fontsource/fira-sans/400.css";
 @import "@fontsource/fira-sans/500.css";
 @import "@fontsource/fira-sans/600.css";
+@import "@fontsource/fira-sans/700.css";
 @import "@fontsource/fira-code/400.css";
 @import "@fontsource/fira-code/500.css";
 
@@ -8,59 +9,85 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Gubern design tokens (docs/design/dashboard-ux-spec.md §6, brand colours
-   from internal/tui/brand). HSL triples consumed by tailwind.config.ts.
-   Contrast: foreground and muted text clear 4.5:1 on background and surface
-   in both themes. Status colours are always paired with an icon and a word,
-   never used alone. Fonts are bundled: the dashboard makes no third-party
-   requests. */
+/* Gubern design tokens: the same values as the phone app and the Figma file
+   "Gubern · Visual foundations" (mobile/lib/src/ui/theme.dart). Four stepped
+   surfaces, four text levels, one brand blue, and risk colours that always
+   come with an icon and a word. HSL triples consumed by tailwind.config.ts.
+   Contrast: text, secondary and muted text clear 4.5:1 on the canvas and
+   cards in both themes. Fonts are bundled: no third-party requests. */
 :root,
 :root.dark {
   color-scheme: dark;
-  --background: 0 0% 5%; /* #0D0D0D canvas */
-  --rail: 0 0% 4%; /* rail sits a step darker */
-  --surface: 0 0% 8%; /* #141414 raised: cards, composer, menus */
-  --surface-2: 0 0% 11%; /* hover / nested */
-  --card: 0 0% 8%;
-  --card-foreground: 0 0% 91%;
-  --foreground: 0 0% 91%; /* #E8E8E8 */
-  --muted: 0 0% 56%; /* #8F8F8F secondary text (5.9:1) */
-  --muted-foreground: 0 0% 56%;
-  --border: 0 0% 16%; /* #2A2A2A */
-  --accent: 0 0% 12%; /* hover background */
-  --selected: 210 38% 16%; /* #1A2A3A */
-  --primary: 210 71% 54%; /* #378ADD */
+  --background: 228 17% 5%; /* surface/0 #0A0B0E canvas */
+  --rail: 228 17% 5%;
+  --surface: 225 14% 8%; /* surface/1 #121418 cards */
+  --surface-2: 220 16% 11%; /* surface/2 #181B21 insets, code, chips */
+  --surface-3: 220 16% 15%; /* surface/3 #20242C raised: avatars, counts, selected segment */
+  --card: 225 14% 8%;
+  --card-foreground: 240 4% 95%;
+  --foreground: 240 4% 95%; /* text/primary #F2F2F3 */
+  --secondary-foreground: 225 9% 74%; /* text/secondary #B7BAC3 */
+  --muted: 223 7% 57%; /* text/tertiary #8B8F99 */
+  --muted-foreground: 223 7% 57%;
+  --disabled: 221 7% 38%; /* text/disabled #5B5F69 */
+  --border: 222 10% 15%; /* the 6% white hairline over a card */
+  --accent: 220 16% 11%; /* hover */
+  --selected: 211 47% 13%; /* brand at 16% over the canvas */
+  --primary: 210 71% 54%; /* brand/500 #378ADD */
   --primary-foreground: 0 0% 100%;
-  --success: 162 69% 37%; /* #1D9E75 */
-  --warning: 36 86% 55%; /* #EF9F27 */
-  --danger: 15 68% 52%; /* #D85A30 */
-  --ai: 245 43% 50%; /* #534AB7 agent activity */
+  --brand-text: 210 81% 69%; /* brand/300 #6FB0F0: links, selected labels */
+  --success: 150 50% 50%; /* risk/low #3FBF7F */
+  --warning: 36 79% 57%; /* risk/medium #E8A33D */
+  --warning-text: 37 84% 65%; /* #F0B55A */
+  --danger: 4 83% 62%; /* risk/high #EF5B4F */
+  --ai: 245 43% 50%;
   --ai-foreground: 245 70% 78%;
-  --ring: 210 71% 60%;
+  --ring: 210 81% 69%;
+  --code-path: 44 38% 66%; /* #C9B98A */
 }
 
 :root.light {
   color-scheme: light;
-  --background: 60 9% 98%; /* #FAFAF9 */
-  --rail: 60 5% 95%;
+  --background: 216 33% 96%; /* #F3F5F8 */
+  --rail: 216 33% 96%;
   --surface: 0 0% 100%;
-  --surface-2: 60 5% 96%;
+  --surface-2: 220 20% 97%; /* #F7F8FA */
+  --surface-3: 216 26% 95%; /* #EEF1F5 */
   --card: 0 0% 100%;
-  --card-foreground: 0 0% 7%;
-  --foreground: 0 0% 7%;
-  --muted: 0 0% 37%; /* #5F5F5F (6.4:1) */
-  --muted-foreground: 0 0% 37%;
-  --border: 60 4% 88%;
-  --accent: 60 5% 93%;
-  --selected: 210 70% 93%;
-  --primary: 211 73% 45%; /* darker blue for contrast on white */
+  --card-foreground: 222 23% 8%;
+  --foreground: 222 23% 8%; /* #0F1218 */
+  --secondary-foreground: 221 13% 28%; /* #3D434F */
+  --muted: 217 11% 45%; /* #667080 */
+  --muted-foreground: 217 11% 45%;
+  --disabled: 218 11% 67%; /* #A0A7B4 */
+  --border: 218 17% 90%;
+  --accent: 220 20% 97%;
+  --selected: 211 62% 92%;
+  --primary: 211 62% 46%; /* #2C74BD, darker for contrast on white */
   --primary-foreground: 0 0% 100%;
-  --success: 162 76% 28%;
-  --warning: 32 90% 38%;
-  --danger: 15 72% 42%;
+  --brand-text: 211 62% 46%;
+  --success: 152 65% 34%; /* #1E8F5A */
+  --warning: 36 71% 42%; /* #B7791F */
+  --warning-text: 37 78% 32%; /* #8F5E12 */
+  --danger: 4 63% 51%; /* #D23F34 */
   --ai: 245 45% 48%;
   --ai-foreground: 245 45% 42%;
-  --ring: 211 73% 45%;
+  --ring: 211 62% 46%;
+  --code-path: 42 74% 27%; /* #7A5B12 */
+}
+
+/* Motion tokens (design brief, Part 3; the phone uses the same values).
+   Springs are approximated with these curves: CSS has no springs. */
+:root {
+  --dur-instant: 90ms;
+  --dur-quick: 160ms;
+  --dur-base: 220ms;
+  --dur-slow: 360ms;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  /* glide spring (300/30/1), as a curve with a whisper of overshoot */
+  --ease-glide: cubic-bezier(0.22, 1.12, 0.36, 1);
 }
 
 html,
@@ -68,6 +95,16 @@ body,
 #root {
   height: 100%;
   margin: 0;
+}
+
+/* The canvas: two soft ambient lights in dark mode, as on the phone (the
+   "instrument panel"): brand blue from the top left, a faint green from the
+   bottom right. Fixed, so content scrolls over them. */
+:root.dark body,
+:root:not(.light) body {
+  background-image: radial-gradient(500px circle at 0 0, hsl(210 71% 54% / 0.1), transparent 70%),
+    radial-gradient(440px circle at 100% 92%, hsl(150 62% 44% / 0.04), transparent 70%);
+  background-attachment: fixed;
 }
 
 body {
@@ -98,4 +135,81 @@ body {
 * {
   scrollbar-width: thin;
   scrollbar-color: hsl(var(--border)) transparent;
+}
+
+/* Entrances: rise 8px and fade in on the glide curve. Children of .stagger
+   arrive 28 ms apart; from the 8th they arrive together. */
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.rise {
+  animation: rise var(--dur-slow) var(--ease-glide) both;
+}
+.stagger > * {
+  animation: rise var(--dur-slow) var(--ease-glide) both;
+}
+.stagger > *:nth-child(2) { animation-delay: 28ms; }
+.stagger > *:nth-child(3) { animation-delay: 56ms; }
+.stagger > *:nth-child(4) { animation-delay: 84ms; }
+.stagger > *:nth-child(5) { animation-delay: 112ms; }
+.stagger > *:nth-child(6) { animation-delay: 140ms; }
+.stagger > *:nth-child(7) { animation-delay: 168ms; }
+.stagger > *:nth-child(n + 8) { animation-delay: 196ms; }
+
+/* The running dot: scale 1 → 1.35 and opacity 1 → 0.5 and back, 1.6 s. */
+@keyframes running {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.35);
+    opacity: 0.5;
+  }
+}
+.running-dot {
+  animation: running 1.6s var(--ease-in-out) infinite;
+}
+
+/* A short horizontal shake: a failed or refused action. */
+@keyframes shake {
+  0%, 100% { transform: none; }
+  20% { transform: translateX(-6px); }
+  40% { transform: translateX(6px); }
+  60% { transform: translateX(-3px); }
+  80% { transform: translateX(3px); }
+}
+.shake {
+  animation: shake 320ms var(--ease-out);
+}
+
+/* A check that draws itself (stroke-dasharray on an SVG path). */
+@keyframes draw {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.draw {
+  stroke-dasharray: 24;
+  animation: draw var(--dur-slow) var(--ease-out) both;
+}
+
+/* Press feedback: dips while held, returns on a quick curve. */
+.pressable {
+  transition: transform var(--dur-quick) var(--ease-glide);
+}
+.pressable:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: var(--dur-instant);
 }

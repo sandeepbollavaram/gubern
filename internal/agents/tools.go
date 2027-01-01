@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sandeepbollavaram/vortex/internal/agentevents"
 	"github.com/sandeepbollavaram/vortex/internal/sandbox"
 	"github.com/sandeepbollavaram/vortex/pkg/safedial"
 )
@@ -247,15 +248,16 @@ func sandboxResolve(sandboxDir, rel string) (string, error) {
 		return "", fmt.Errorf("%w: path %q escapes sandbox", ErrSandboxEscape, rel)
 	}
 
-	realBase, err := filepath.EvalSymlinks(base)
+	realBase, err := evalLinks(base)
 	if err != nil {
 		return "", fmt.Errorf("agents: resolve sandbox base: %w", err)
 	}
 
-	// Step 2: if the path already exists, resolve symlinks and re-check. This
-	// catches a symlink inside the sandbox that points outside it.
+	// Step 2: if the path already exists, resolve symlinks (and Windows
+	// junctions, which EvalSymlinks no longer follows) and re-check. This
+	// catches a link inside the sandbox that points outside it.
 	if _, lerr := os.Lstat(joined); lerr == nil {
-		resolved, rerr := filepath.EvalSymlinks(joined)
+		resolved, rerr := evalLinks(joined)
 		if rerr != nil {
 			return "", fmt.Errorf("agents: resolve symlink: %w", rerr)
 		}
@@ -270,7 +272,7 @@ func sandboxResolve(sandboxDir, rel string) (string, error) {
 	// sandbox, so a symlinked directory cannot redirect the write outside.
 	// Checking only the immediate parent missed link/new/file.txt: "new"
 	// doesn't exist, the check was skipped, and MkdirAll followed "link".
-	if realAnc := resolveExistingPrefix(filepath.Dir(joined)); !containedIn(realAnc, realBase) {
+	if realAnc, rerr := resolvePrefix(filepath.Dir(joined)); rerr != nil || !containedIn(realAnc, realBase) {
 		return "", fmt.Errorf("%w: parent of %q resolves outside sandbox", ErrSandboxEscape, rel)
 	}
 	return joined, nil
@@ -374,6 +376,12 @@ type ApprovalRequest struct {
 	Preview     string         // diff / content / command preview to show
 	Params      map[string]any // the parameters to re-run with on approval
 	RiskLevel   string         // brand risk level (see RiskFor); "" → derive from Tool
+	// HumanRequired: only a person may decide this approval, never the
+	// owner's auto-approve (the mandatory escalation, R3 G-18).
+	HumanRequired bool
+	// AuditDescription, when set, is what records say instead of
+	// Description (which may show a person the exact text to be typed).
+	AuditDescription string
 }
 
 // Risk levels for tool approvals (brand redesign part 6). They mirror
@@ -395,6 +403,7 @@ var toolRisk = map[string]string{
 	"read_local":     RiskLow,
 	"search_files":   RiskLow,
 	"find_files":     RiskLow,
+	"lsp_navigate":   RiskLow,
 	"git_status":     RiskLow,
 	"git_diff":       RiskLow,
 
@@ -402,6 +411,9 @@ var toolRisk = map[string]string{
 	"write_local": RiskMedium,
 	"edit_file":   RiskMedium,
 	"git_add":     RiskMedium,
+	"move_file":   RiskMedium,
+	"rename_file": RiskMedium,
+	"apply_patch": RiskMedium,
 
 	"run_command":    RiskHigh,
 	"run_terminal":   RiskHigh,
@@ -414,6 +426,16 @@ var toolRisk = map[string]string{
 	"network_access": RiskHigh,
 
 	"ssh_command": RiskCritical,
+
+	// Typed specialist tools (R3 G-1).
+	"research":               RiskMedium,
+	"run_pipeline":           RiskMedium,
+	"build_app":              RiskHigh,
+	"devops_restart_service": RiskHigh,
+	"devops_install_package": RiskHigh,
+	"devops_add_nginx_site":  RiskHigh,
+	"devops_enable_ssl":      RiskHigh,
+	"devops_run_command":     RiskCritical,
 }
 
 // RiskFor returns the approval risk level for a tool name, defaulting to
@@ -572,8 +594,14 @@ func (t RunCommandTool) Execute(ctx context.Context, params map[string]any) (any
 	stdout, stderr := newCommandBuffer(), newCommandBuffer()
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
+	// Live terminal: the clients see the output while it runs.
+	if live := agentevents.LiveWriter(ctx); live != nil {
+		cmd.Stdout = io.MultiWriter(stdout, live)
+		cmd.Stderr = io.MultiWriter(stderr, live)
+		defer func() { _ = live.Close() }()
+	}
 	runErr := runContained(ctx, cmd, t.Sandbox, sandbox.Policy{
-		Writable: t.SandboxDir, Dir: t.SandboxDir, Network: t.SandboxConfig.Network, Limits: t.SandboxConfig.Limits,
+		Writable: t.SandboxDir, Dir: t.SandboxDir, Network: t.SandboxConfig.Network, Limits: t.SandboxConfig.Limits.ForWorkspace(t.SandboxDir),
 	})
 	exit := 0
 	if runErr != nil {

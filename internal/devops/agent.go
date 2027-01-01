@@ -126,74 +126,152 @@ func (a *DevOpsAgent) Handle(ctx context.Context, msg string, progressFn func(st
 	case strings.Contains(low, "server status"), strings.Contains(low, "system info"),
 		strings.Contains(low, "disk space"), strings.Contains(low, "memory"):
 		emit("📊 Gathering system info…")
-		info, err := a.server.SystemInfo()
-		if err != nil {
-			return "", err
-		}
-		return formatSystemInfo(info), nil
+		return a.SystemInfoText(ctx)
 
 	case strings.Contains(low, "docker ps"), strings.Contains(low, "list containers"):
 		emit("🐳 Listing containers…")
-		cs, err := a.docker.ListContainers(ctx)
-		if err != nil {
-			return "", err
-		}
-		return formatContainers(cs), nil
+		return a.ContainersText(ctx)
 
 	case strings.HasPrefix(low, "docker logs "):
-		name := strings.TrimSpace(msg[len("docker logs "):])
-		return a.docker.Logs(ctx, name, 100)
+		return a.ContainerLogs(ctx, strings.TrimSpace(msg[len("docker logs "):]), 100)
 
 	case strings.HasPrefix(low, "restart "):
-		service := strings.TrimSpace(msg[len("restart "):])
-		return a.fence(ctx, "restart:"+service, func() (string, error) {
-			emit("🔄 Restarting " + service + "…")
-			if err := a.server.ServiceRestart(ctx, service); err != nil {
-				return "", err
-			}
-			return "✓ Restarted " + service, nil
-		})
+		return a.RestartService(ctx, strings.TrimSpace(msg[len("restart "):]), emit)
 
 	case strings.HasPrefix(low, "install "):
-		pkg := strings.TrimSpace(msg[len("install "):])
-		return a.fence(ctx, "install:"+pkg, func() (string, error) {
-			emit("📦 Installing " + pkg + "…")
-			if err := a.server.InstallPackage(ctx, pkg); err != nil {
-				return "", err
-			}
-			return "✓ Installed " + pkg, nil
-		})
+		return a.InstallPackage(ctx, strings.TrimSpace(msg[len("install "):]), emit)
 
 	case strings.HasPrefix(low, "add nginx site "):
-		domain := strings.TrimSpace(msg[len("add nginx site "):])
-		return a.fence(ctx, "nginx-site:"+domain, func() (string, error) {
-			emit("🌐 Adding nginx site " + domain + "…")
-			// Default upstream localhost:3000 unless the message names a port.
-			upstream := "http://localhost:3000"
-			if err := a.nginx.AddSite(ctx, domain, upstream, false); err != nil {
-				return "", err
-			}
-			return "✓ Added nginx site " + domain, nil
-		})
+		// Default upstream localhost:3000 unless the message names a port.
+		return a.AddNginxSite(ctx, strings.TrimSpace(msg[len("add nginx site "):]), "http://localhost:3000", emit)
 
 	case strings.HasPrefix(low, "enable ssl "):
 		domain := strings.TrimSpace(msg[len("enable ssl "):])
-		return a.fence(ctx, "enable-ssl:"+domain, func() (string, error) {
-			emit("🔒 Enabling SSL for " + domain + "…")
-			if err := a.nginx.EnableSSL(ctx, domain, "admin@"+domain); err != nil {
-				return "", err
-			}
-			return "✓ SSL enabled for " + domain, nil
-		})
+		return a.EnableSSL(ctx, domain, "admin@"+domain, emit)
 
 	default:
-		// General command — run via the approval gate, streaming output. This
-		// is the branch the audit's H3 scenario names explicitly (a devops
-		// command re-executing after a crash), so it is fenced too.
-		return a.fence(ctx, "command:"+msg, func() (string, error) {
-			emit("$ " + msg)
-			return a.server.RunCommand(ctx, msg, progressFn)
-		})
+		// General command, run via the approval gate with streamed output.
+		emit("$ " + msg)
+		return a.RunCommand(ctx, msg, progressFn)
+	}
+}
+
+// ErrNoServer: no server is connected, so no DevOps operation can run.
+var ErrNoServer = fmt.Errorf("devops: no server connected")
+
+// The typed DevOps operations (R3 G-1). Handle maps chat words onto them; the
+// coordinator's typed tools call them directly (through internal/cmd), each
+// with its own ToolSpec, so every operation passes the decision point. The
+// mutating ones are fenced (at most once per effect scope) and approval-gated:
+// by the server's approver, or by the decision point's approval carried in
+// ctx (WithPreApproval).
+
+// SystemInfoText reports hostname, CPU, memory, disk, uptime and load.
+func (a *DevOpsAgent) SystemInfoText(_ context.Context) (string, error) {
+	if a.server == nil {
+		return "", ErrNoServer
+	}
+	info, err := a.server.SystemInfo()
+	if err != nil {
+		return "", err
+	}
+	return formatSystemInfo(info), nil
+}
+
+// ContainersText lists the server's containers.
+func (a *DevOpsAgent) ContainersText(ctx context.Context) (string, error) {
+	if a.server == nil {
+		return "", ErrNoServer
+	}
+	cs, err := a.docker.ListContainers(ctx)
+	if err != nil {
+		return "", err
+	}
+	return formatContainers(cs), nil
+}
+
+// ContainerLogs returns the last lines of a container's log.
+func (a *DevOpsAgent) ContainerLogs(ctx context.Context, name string, lines int) (string, error) {
+	if a.server == nil {
+		return "", ErrNoServer
+	}
+	return a.docker.Logs(ctx, name, lines)
+}
+
+// RestartService restarts a systemd service (approval-gated, fenced).
+func (a *DevOpsAgent) RestartService(ctx context.Context, service string, emit func(string)) (string, error) {
+	if a.server == nil {
+		return "", ErrNoServer
+	}
+	return a.fence(ctx, "restart:"+service, func() (string, error) {
+		say(emit, "🔄 Restarting "+service+"…")
+		if err := a.server.ServiceRestart(ctx, service); err != nil {
+			return "", err
+		}
+		return "✓ Restarted " + service, nil
+	})
+}
+
+// InstallPackage installs package(s) with the server's package manager
+// (validated, approval-gated, fenced).
+func (a *DevOpsAgent) InstallPackage(ctx context.Context, pkg string, emit func(string)) (string, error) {
+	if a.server == nil {
+		return "", ErrNoServer
+	}
+	return a.fence(ctx, "install:"+pkg, func() (string, error) {
+		say(emit, "📦 Installing "+pkg+"…")
+		if err := a.server.InstallPackage(ctx, pkg); err != nil {
+			return "", err
+		}
+		return "✓ Installed " + pkg, nil
+	})
+}
+
+// AddNginxSite adds an nginx reverse-proxy site (validated, approval-gated,
+// fenced).
+func (a *DevOpsAgent) AddNginxSite(ctx context.Context, domain, upstream string, emit func(string)) (string, error) {
+	if a.server == nil {
+		return "", ErrNoServer
+	}
+	return a.fence(ctx, "nginx-site:"+domain, func() (string, error) {
+		say(emit, "🌐 Adding nginx site "+domain+"…")
+		if err := a.nginx.AddSite(ctx, domain, upstream, false); err != nil {
+			return "", err
+		}
+		return "✓ Added nginx site " + domain, nil
+	})
+}
+
+// EnableSSL requests a certificate for an nginx site (validated,
+// approval-gated, fenced).
+func (a *DevOpsAgent) EnableSSL(ctx context.Context, domain, email string, emit func(string)) (string, error) {
+	if a.server == nil {
+		return "", ErrNoServer
+	}
+	return a.fence(ctx, "enable-ssl:"+domain, func() (string, error) {
+		say(emit, "🔒 Enabling SSL for "+domain+"…")
+		if err := a.nginx.EnableSSL(ctx, domain, email); err != nil {
+			return "", err
+		}
+		return "✓ SSL enabled for " + domain, nil
+	})
+}
+
+// RunCommand runs a shell command on the server with streamed output
+// (approval-gated, fenced: the audit's H3 scenario is a devops command
+// re-executing after a crash).
+func (a *DevOpsAgent) RunCommand(ctx context.Context, command string, stream func(string)) (string, error) {
+	if a.server == nil {
+		return "", ErrNoServer
+	}
+	return a.fence(ctx, "command:"+command, func() (string, error) {
+		return a.server.RunCommand(ctx, command, stream)
+	})
+}
+
+func say(emit func(string), s string) {
+	if emit != nil {
+		emit(s)
 	}
 }
 

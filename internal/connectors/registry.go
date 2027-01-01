@@ -52,6 +52,8 @@ type Connector struct {
 	Trust   string `json:"trust"` // "untrusted" (default) or "trusted"
 	// ToolPolicy is per tool: "ask" (default), "allow" or "deny".
 	ToolPolicy map[string]string `json:"tool_policy,omitempty"`
+	// RatePerMinute caps calls to this connector (0: 60 a minute).
+	RatePerMinute int `json:"rate_per_minute,omitempty"`
 
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
@@ -90,7 +92,23 @@ func envDenied(name string) bool {
 	case strings.HasPrefix(up, "GUBERN_"), strings.HasPrefix(up, "VORTEX_"),
 		strings.HasPrefix(up, "LD_"), strings.HasPrefix(up, "DYLD_"),
 		up == "PATH", up == "NODE_OPTIONS", up == "PYTHONPATH", up == "PYTHONSTARTUP",
-		up == "COMSPEC", up == "SYSTEMROOT", up == "PATHEXT":
+		up == "COMSPEC", up == "SYSTEMROOT", up == "PATHEXT",
+		// Variables that load code or turn off checks in common runtimes
+		// (doc 38 §13.24 R17-6).
+		up == "JAVA_TOOL_OPTIONS", up == "_JAVA_OPTIONS", up == "JDK_JAVA_OPTIONS",
+		up == "NODE_PATH", up == "NODE_TLS_REJECT_UNAUTHORIZED", up == "NODE_EXTRA_CA_CERTS",
+		up == "PERL5OPT", up == "PERL5LIB", up == "PERLLIB", up == "RUBYOPT", up == "RUBYLIB",
+		up == "BASH_ENV", up == "ENV", up == "PYTHONHOME", up == "PYTHONINSPECT",
+		up == "SSL_CERT_FILE", up == "SSL_CERT_DIR", up == "REQUESTS_CA_BUNDLE", up == "CURL_CA_BUNDLE",
+		strings.HasPrefix(up, "GIT_"),
+		// .NET profilers and startup hooks, package registries a launcher
+		// downloads code from, and others that load code or leak keys
+		// (doc 38 §13.25 R18-7).
+		strings.HasPrefix(up, "DOTNET_"), strings.HasPrefix(up, "COR_"), strings.HasPrefix(up, "CORECLR_"),
+		strings.HasPrefix(up, "COMPLUS_"), strings.HasPrefix(up, "NPM_CONFIG_"), strings.HasPrefix(up, "PIP_"),
+		strings.HasPrefix(up, "UV_"), strings.HasPrefix(up, "YARN_"), strings.HasPrefix(up, "PNPM_"),
+		up == "PYTHONWARNINGS", up == "PYTHONUSERBASE", up == "PSMODULEPATH",
+		up == "ELECTRON_RUN_AS_NODE", up == "SSLKEYLOGFILE":
 		return true
 	}
 	return false
@@ -119,6 +137,9 @@ func (c *Connector) Validate() error {
 	}
 	if c.Trust == "" {
 		c.Trust = "untrusted"
+	}
+	if c.RatePerMinute < 0 || c.RatePerMinute > 10000 {
+		return bad("rate_per_minute must be between 0 and 10000")
 	}
 	if c.Trust != "untrusted" && c.Trust != "trusted" {
 		return bad("trust must be untrusted or trusted")

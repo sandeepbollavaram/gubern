@@ -27,6 +27,11 @@ func keystorePath() string {
 	return filepath.Join(userdir.App(cacheDir), "keyslots.db")
 }
 
+// keystoreMarkPath is beside the master key, not beside the database.
+func keystoreMarkPath() string {
+	return filepath.Join(userdir.App(userdir.Config()), "keyslots.sealed")
+}
+
 // openKeyStore opens the key-slot store under the master-derived "keystore"
 // key. The caller is responsible for closing it.
 func openKeyStore() (*gateway.KeyStore, error) {
@@ -34,7 +39,7 @@ func openKeyStore() (*gateway.KeyStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	return gateway.NewKeyStore(keystorePath(), encKey)
+	return gateway.NewKeyStoreWithMark(keystorePath(), encKey, keystoreMarkPath())
 }
 
 // nextSlotID returns the lowest free "slot-N" id (1-4), or "" when full.

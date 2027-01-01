@@ -11,6 +11,7 @@ import (
 
 	"github.com/sandeepbollavaram/vortex/internal/api"
 	"github.com/sandeepbollavaram/vortex/internal/approvals"
+	"github.com/sandeepbollavaram/vortex/internal/audit"
 	agentskills "github.com/sandeepbollavaram/vortex/internal/skills"
 )
 
@@ -168,5 +169,64 @@ func TestSkillsBackend_Sidecar(t *testing.T) {
 	}
 	if s := list[0]; s.DisplayName != "Meeting notes" || s.Evals != "evals.json" || len(s.Tags) != 1 || s.SidecarError != "" {
 		t.Errorf("info = %+v", s)
+	}
+}
+
+// An approved install doesn't run while the audit log can't be written
+// (decision D19, ninth E3 review R9-2): the intent is written first, and
+// when it can't be, nothing lands in the workspace and the quarantine copy
+// is discarded. With the audit log up, the intent precedes the outcome and
+// the approval is used once.
+func TestSkillsBackend_InstallRefusedWithAuditDown(t *testing.T) {
+	ws, cfg := t.TempDir(), t.TempDir()
+	srcRoot := t.TempDir()
+	writeSkill(t, srcRoot, "notes", "Take notes.")
+	src := filepath.Join(srcRoot, ".agents", "skills", "notes")
+	svc := openTestApprovals(t)
+	b := newSkillsBackend(ws, cfg, svc, e3r9BrokenAudit(t), nil)
+	res, err := b.PrepareInstall(context.Background(), src, "skill-install-d19", "p-owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := svc.Get(res.ApprovalID)
+	if _, err := svc.Decide(context.Background(), a.ID, approvals.Decision{Approve: true, ActionHash: a.ActionHash, Decider: approvals.Decider{PrincipalID: "p-owner", Channel: "dashboard"}}); err != nil {
+		t.Fatal(err)
+	}
+	q := agentskills.QuarantineDir(cfg)
+	waitFor(t, "quarantine cleanup", func() bool { e, _ := os.ReadDir(q); return len(e) == 0 })
+	if _, err := os.Stat(filepath.Join(ws, ".agents", "skills", "notes")); !os.IsNotExist(err) {
+		t.Error("an approved skill was installed while the audit log could not be written")
+	}
+	if got, _ := svc.Get(a.ID); got.Status != approvals.Approved || got.ConsumedBy != "" {
+		t.Errorf("approval after the refused install = %s used by %q, want approved and unused", got.Status, got.ConsumedBy)
+	}
+
+	// Control: the same install with a working audit log.
+	ws2, cfg2 := t.TempDir(), t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "audit.log")
+	al, err := audit.NewLog(logPath, []byte("disposable-test-audit-key-skill"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2 := newSkillsBackend(ws2, cfg2, svc, al, nil)
+	res2, err := b2.PrepareInstall(context.Background(), src, "skill-install-d19b", "p-owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a2, _ := svc.Get(res2.ApprovalID)
+	if _, err := svc.Decide(context.Background(), a2.ID, approvals.Decision{Approve: true, ActionHash: a2.ActionHash, Decider: approvals.Decider{PrincipalID: "p-owner", Channel: "dashboard"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the install", func() bool {
+		_, err := os.Stat(filepath.Join(ws2, ".agents", "skills", "notes", "SKILL.md"))
+		return err == nil
+	})
+	waitFor(t, "the outcome record", func() bool { raw, _ := os.ReadFile(logPath); return strings.Contains(string(raw), "skill.installed") })
+	raw, _ := os.ReadFile(logPath)
+	if i, j := strings.Index(string(raw), "skill.install.intent"), strings.Index(string(raw), "skill.installed"); i < 0 || i > j {
+		t.Errorf("audit log: intent at %d, outcome at %d; want the intent first", i, j)
+	}
+	if got, _ := svc.Get(a2.ID); got.ConsumedBy == "" {
+		t.Errorf("approval after the install = %+v, want it used", got)
 	}
 }

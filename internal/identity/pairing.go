@@ -127,6 +127,7 @@ func splitScopes(s string) []authz.Scope {
 // For a device, scopes is the ceiling of the device's credential (required).
 // It returns the record and the code, which is shown once.
 func (s *Store) CreatePairing(principalID, purpose, label string, scopes []authz.Scope, by string, ttl time.Duration) (Pairing, string, error) {
+	s.fresh()
 	switch purpose {
 	case PairDevice, PairTelegram, PairWhatsApp, PairDiscord:
 	default:
@@ -329,6 +330,7 @@ type IssueFunc func(principalID string) (keyID string, err error)
 // device with its public key, issues its credential with issue, and binds
 // the credential to the device with the code's scope ceiling.
 func (s *Store) RedeemDevice(code, label, publicKey string, issue IssueFunc) (Device, Pairing, string, error) {
+	s.fresh()
 	if !ValidPublicKey(publicKey) {
 		return Device{}, Pairing{}, "", fmt.Errorf("%w: public key must be a base64 Ed25519 key", ErrInvalid)
 	}
@@ -377,6 +379,7 @@ func (s *Store) RedeemDevice(code, label, publicKey string, issue IssueFunc) (De
 // kept for its owner); one already linked to the same person reports
 // ErrAlreadyPaired.
 func (s *Store) RedeemExternal(code, provider, subject string) (Pairing, error) {
+	s.fresh()
 	provider, subject = strings.ToLower(strings.TrimSpace(provider)), strings.TrimSpace(subject)
 	if subject == "" {
 		return Pairing{}, fmt.Errorf("%w: no account", ErrInvalid)
@@ -520,6 +523,7 @@ func (s *Store) DeviceKeys(id string) ([]string, error) {
 // RebindDeviceKey replaces device id's credential with newKeyID (rotation),
 // keeping its principal and ceiling, and returns the old key ids.
 func (s *Store) RebindDeviceKey(id, newKeyID, by string) ([]string, error) {
+	s.fresh()
 	old, err := s.DeviceKeys(id)
 	if err != nil || len(old) == 0 {
 		return nil, ErrNotFound

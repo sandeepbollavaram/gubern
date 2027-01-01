@@ -56,6 +56,14 @@ type Runtime struct {
 
 	messages atomic.Int64
 	queue    atomic.Int64
+
+	// Per-channel autonomy (decision D17): see channel_mode.go.
+	chanMu  sync.RWMutex
+	chanDef string
+	chanPer map[string]string
+	// chanPerson reports the own level of the person a channel account is
+	// linked to (ok false: not linked); see SetChannelPersonLevel.
+	chanPerson func(channel, subject string) (level string, ok bool)
 }
 
 // NewRuntime constructs a runtime. It requires a Bus and a Coordinator.
@@ -177,7 +185,7 @@ func (r *Runtime) Submit(ctx context.Context, userMsg, sessionID string) (<-chan
 		}
 		_, err := r.cfg.Coordinator.HandleMessageStream(mctx, userMsg, sessionID, send)
 		if err != nil {
-			send("error: " + err.Error())
+			send(streamSafe("error: " + err.Error())) // the stream's rule (doc 38 §13.22 R15-3)
 		}
 		// On success all content has already been delivered as deltas.
 	}()
@@ -270,6 +278,16 @@ func (r *Runtime) ListSessions() []SessionInfo { return r.cfg.Coordinator.ListSe
 // SessionHistory returns the persisted messages for a session.
 func (r *Runtime) SessionHistory(sessionID string) []MemoryMessage {
 	return r.cfg.Coordinator.SessionHistory(sessionID)
+}
+
+// SearchMessages full-text searches every stored message (newest first, at
+// most 100). Without the SQLite store there is nothing to search.
+func (r *Runtime) SearchMessages(query string) ([]SearchResult, error) {
+	st := r.cfg.Coordinator.memoryStore()
+	if st == nil {
+		return nil, nil
+	}
+	return st.SearchMessages(query)
 }
 
 // Stats returns a snapshot of runtime activity.

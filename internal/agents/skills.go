@@ -23,10 +23,13 @@ type Skill struct {
 	Trigger     []string    `json:"trigger"`      // keywords that activate it
 	Steps       []SkillStep `json:"steps"`        // the procedure
 	CreatedFrom string      `json:"created_from"` // task ID that created it
-	UsedCount   int         `json:"used_count"`
-	SuccessRate float64     `json:"success_rate"`
-	CreatedAt   time.Time   `json:"created_at"`
-	UpdatedAt   time.Time   `json:"updated_at"`
+	// Owner is who taught it: a person's principal, or one conversation when
+	// nobody is signed in. It is recalled for that owner only.
+	Owner       string    `json:"owner"`
+	UsedCount   int       `json:"used_count"`
+	SuccessRate float64   `json:"success_rate"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // SkillStep is one step of a skill's procedure.
@@ -94,6 +97,19 @@ func NewSkillStore(dbPath string) (*SkillStore, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("agents: applying skills schema: %w", err)
 	}
+	// Stores made before procedures had owners. Their rows stay unowned, and
+	// so unused, until AdoptUnowned.
+	var owned int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('skills') WHERE name='owner'`).Scan(&owned); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("agents: reading skills schema: %w", err)
+	}
+	if owned == 0 {
+		if _, err := db.Exec(`ALTER TABLE skills ADD COLUMN owner TEXT NOT NULL DEFAULT ''`); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("agents: adding skill owners: %w", err)
+		}
+	}
 	return &SkillStore{db: db, path: dbPath}, nil
 }
 
@@ -140,16 +156,17 @@ func (s *SkillStore) Save(skill *Skill) error {
 
 	if _, err := tx.Exec(
 		`INSERT INTO skills(id, name, description, trigger_keywords, steps_json,
-		   created_from, used_count, success_rate, created_at, updated_at)
-		 VALUES(?,?,?,?,?,?,?,?,?,?)
+		   created_from, used_count, success_rate, created_at, updated_at, owner)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET
 		   name=excluded.name, description=excluded.description,
 		   trigger_keywords=excluded.trigger_keywords, steps_json=excluded.steps_json,
 		   created_from=excluded.created_from, used_count=excluded.used_count,
-		   success_rate=excluded.success_rate, updated_at=excluded.updated_at`,
+		   success_rate=excluded.success_rate, updated_at=excluded.updated_at,
+		   owner=excluded.owner`,
 		skill.ID, skill.Name, skill.Description, string(triggersJSON), string(stepsJSON),
 		skill.CreatedFrom, skill.UsedCount, skill.SuccessRate,
-		skill.CreatedAt.UnixMilli(), skill.UpdatedAt.UnixMilli()); err != nil {
+		skill.CreatedAt.UnixMilli(), skill.UpdatedAt.UnixMilli(), skill.Owner); err != nil {
 		return fmt.Errorf("agents: saving skill: %w", err)
 	}
 	if _, err := tx.Exec(`DELETE FROM skills_fts WHERE skill_id=?`, skill.ID); err != nil {
@@ -163,12 +180,27 @@ func (s *SkillStore) Save(skill *Skill) error {
 	return tx.Commit()
 }
 
-// Find full-text searches name, description and trigger keywords for skills
-// relevant to query, ranked by proven usefulness (success_rate * used_count,
-// then recency). An empty query returns nothing.
-func (s *SkillStore) Find(query string) ([]*Skill, error) {
+// AdoptUnowned gives rows written before procedures had owners to owner, and
+// reports how many. Only right when owner is the one person who can have
+// taught them.
+func (s *SkillStore) AdoptUnowned(owner string) (int64, error) {
+	if owner == "" {
+		return 0, nil
+	}
+	res, err := s.db.Exec(`UPDATE skills SET owner=? WHERE owner=''`, owner)
+	if err != nil {
+		return 0, fmt.Errorf("agents: assigning skill owners: %w", err)
+	}
+	return res.RowsAffected()
+}
+
+// Find full-text searches name, description and trigger keywords for owner's
+// skills relevant to query, ranked by proven usefulness (success_rate *
+// used_count, then recency). An empty query or owner returns nothing: one
+// person's procedures never reach another's run.
+func (s *SkillStore) Find(owner, query string) ([]*Skill, error) {
 	q := strings.TrimSpace(query)
-	if q == "" {
+	if q == "" || owner == "" {
 		return nil, nil
 	}
 	// OR the individual terms so a long task description still matches a skill
@@ -179,12 +211,12 @@ func (s *SkillStore) Find(query string) ([]*Skill, error) {
 	}
 	rows, err := s.db.Query(
 		`SELECT s.id, s.name, s.description, s.trigger_keywords, s.steps_json,
-		        s.created_from, s.used_count, s.success_rate, s.created_at, s.updated_at
+		        s.created_from, s.used_count, s.success_rate, s.created_at, s.updated_at, s.owner
 		 FROM skills_fts f JOIN skills s ON s.id = f.skill_id
-		 WHERE skills_fts MATCH ?
+		 WHERE skills_fts MATCH ? AND s.owner = ?
 		 ORDER BY s.success_rate * s.used_count DESC, s.updated_at DESC
 		 LIMIT 20`,
-		strings.Join(terms, " OR "))
+		strings.Join(terms, " OR "), owner)
 	if err != nil {
 		return nil, fmt.Errorf("agents: searching skills: %w", err)
 	}
@@ -219,7 +251,7 @@ func (s *SkillStore) MarkUsed(id string, success bool) error {
 func (s *SkillStore) List() ([]*Skill, error) {
 	rows, err := s.db.Query(
 		`SELECT id, name, description, trigger_keywords, steps_json,
-		        created_from, used_count, success_rate, created_at, updated_at
+		        created_from, used_count, success_rate, created_at, updated_at, owner
 		 FROM skills ORDER BY updated_at DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("agents: listing skills: %w", err)
@@ -263,7 +295,7 @@ func scanSkills(rows *sql.Rows) ([]*Skill, error) {
 		var triggers, steps string
 		var created, updated int64
 		if err := rows.Scan(&sk.ID, &sk.Name, &sk.Description, &triggers, &steps,
-			&sk.CreatedFrom, &sk.UsedCount, &sk.SuccessRate, &created, &updated); err != nil {
+			&sk.CreatedFrom, &sk.UsedCount, &sk.SuccessRate, &created, &updated, &sk.Owner); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(triggers), &sk.Trigger)

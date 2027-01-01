@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 )
@@ -49,6 +51,17 @@ func (s *Server) handleDevOpsCommand(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Command == "" {
 		http.Error(w, "command is required", http.StatusBadRequest)
+		return
+	}
+	if !s.requireStartable(w, r, "", "A command on a managed server") {
+		return
+	}
+	// D19: a command on a managed server is consequential, so its intent is
+	// recorded first (E3 round 3, R3-5). The record names the server and a
+	// hash of the command, never its text (it may carry a secret).
+	sum := sha256.Sum256([]byte(req.Command))
+	if !s.requireAudit(w, r, "devops.command.intent", "server:"+req.Server,
+		map[string]any{"command_sha256": hex.EncodeToString(sum[:]), "command_bytes": len(req.Command)}) {
 		return
 	}
 	out, err := s.devopsRun(r.Context(), req.Server, req.Command)

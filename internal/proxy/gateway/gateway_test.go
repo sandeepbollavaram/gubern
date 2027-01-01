@@ -51,7 +51,7 @@ func (h *recordingHandler) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 
 func TestGateway_GRPCRouted(t *testing.T) {
 	httpH := &recordingHandler{marker: "http"}
-	be := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	be := h2cServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/grpc")
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -180,7 +180,7 @@ func TestGateway_StatsHTTP(t *testing.T) {
 }
 
 func TestGateway_StatsGRPC(t *testing.T) {
-	be := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	be := h2cServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer be.Close()

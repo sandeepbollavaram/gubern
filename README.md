@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/brand/gubern-mark-on-dark.svg" width="112" alt="The Gubern mark: a hexagon G with a ship's helm inside"></p>
+
 # Gubern
 
 *An open source project by [Sandeep Kumar Bollavaram](https://github.com/sandeepbollavaram).*
@@ -17,7 +19,7 @@ for are the exception; see the limitations below). Control it from a terminal
 dashboard, a browser, or Telegram on your phone.
 
 ```
-$ curl -fsSL https://vortex.run/install | sh
+$ curl -fsSL https://raw.githubusercontent.com/sandeepbollavaram/gubern/main/scripts/install.sh | sh
 $ gubern setup        # pick an AI provider, optional Telegram
 $ gubern start        # edge + security + agent runtime, one process
 ```
@@ -32,8 +34,8 @@ Opens a throwaway cluster with live backends, TLS routes, and the dashboard at
 http://127.0.0.1:9090/dashboard/ — isolated from your real install. Details:
 [scripts/demo/README.md](scripts/demo/README.md).
 
-[![CI](https://github.com/sandeepbollavaram/vortex/actions/workflows/ci.yml/badge.svg)](https://github.com/sandeepbollavaram/vortex/actions/workflows/ci.yml)
-[![Security Scan](https://github.com/sandeepbollavaram/vortex/actions/workflows/security.yml/badge.svg)](https://github.com/sandeepbollavaram/vortex/actions/workflows/security.yml)
+[![CI](https://github.com/sandeepbollavaram/gubern/actions/workflows/ci.yml/badge.svg)](https://github.com/sandeepbollavaram/gubern/actions/workflows/ci.yml)
+[![Security Scan](https://github.com/sandeepbollavaram/gubern/actions/workflows/security.yml/badge.svg)](https://github.com/sandeepbollavaram/gubern/actions/workflows/security.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 ---
@@ -57,16 +59,19 @@ it stores its own state, and nothing phones home.
 |---|---|
 | 🤖 **AI Agent** | Claude, DeepSeek, OpenAI, Gemini, Groq, AWS Bedrock, Azure OpenAI, OpenRouter, Ollama |
 | 🌐 **Reverse Proxy** | HTTP/HTTPS/TCP/UDP/QUIC with load balancing and health checks |
-| 🔒 **Access Control** | mTLS, API keys with roles, OPA policy engine, edge rate limiting |
+| 🔒 **Access Control** | mTLS, API keys bound to people and services with enforced roles, OPA policy engine, edge rate limiting |
 | ✋ **Approval Gate** | Agent shell commands wait for your approval; release builds can't turn it off |
-| 📱 **Telegram Control** | Drive the agent, approve its commands, and get alerts from your phone |
+| 📱 **Phone Approvals** | An Android app (`mobile/`) and Telegram: drive the agent, approve its commands, get alerts |
+| 🧱 **Command Sandbox** | Agent commands run fenced in (bubblewrap on Linux, Job Objects on Windows), network on or off |
+| 🔌 **MCP Connectors** | Plug in MCP servers; every tool call asks first unless you allow it, with a circuit breaker and rate limit per connector |
+| 🧭 **Browser Tool** | The agent can open web pages in a fresh, locked-down Chrome profile, after your approval |
 | 🏗️ **App Builds** | Gubern Forge builds apps (and Android APKs, with the Flutter SDK installed) from a prompt |
 | 🔍 **Research Agent** | Web search + summarize into reports (SSRF-hardened) |
 | 🖥️ **DevOps Agent** | SSH, Docker, Nginx management on your servers |
 | 📊 **Data Pipelines** | CSV/JSON analysis + chart generation |
 | 🏥 **Self-Healing** | Auto-detect failures and recover, with SLO tracking |
 | 🤝 **Multi-Agent** | Orchestrate tasks across specialised agents; runs resume after a crash |
-| 📟 **Terminal UI** | Full dashboard in your terminal (optional vim keybindings) |
+| 📟 **Terminal UI** | Full dashboard in your terminal (`j`/`k` move through lists) |
 | 🌐 **Web Dashboard** | Browser-based management at `/dashboard/` |
 | 🔐 **Encrypted Secrets** | XChaCha20-Poly1305 at rest, keyed by a random master key |
 | 📋 **Tamper-Evident Audit** | HMAC hash-chained, verified at startup, compliance-report exportable |
@@ -77,7 +82,7 @@ it stores its own state, and nothing phones home.
 ## Quick Start (30 seconds)
 
 ```bash
-curl -fsSL https://vortex.run/install | sh
+curl -fsSL https://raw.githubusercontent.com/sandeepbollavaram/gubern/main/scripts/install.sh | sh
 gubern setup
 gubern start
 ```
@@ -95,24 +100,31 @@ runs (tool calling) before you rely on it.
 Gubern is young (first commit June 2026) and maintained by one person. Know
 these before you deploy it:
 
-- **Single node.** Clustering code exists, but state is node-local; there is
-  no high-availability setup yet.
-- **No container sandbox for agent tools.** Containment is the approval gate,
-  a command allow-list, Auto Mode limits inside a trusted workspace, and a
-  scrubbed environment for child processes. Don't point the agent at
-  untrusted input unattended.
-- **API key roles below admin aren't enforced yet.** Only admin-only routes
-  check a role; any valid key can use the other routes. Issue keys only to
-  people you'd trust with the agent.
+- **Clustering is new and only partly tested.** In a cluster, approvals,
+  identity, API keys and the run registry are replicated through Raft, and a
+  run whose node dies resumes on a surviving node. That is verified by an
+  in-process three-node test, not yet by a cluster of real `gubern`
+  processes. Event and audit logs stay on the node that wrote them. A single
+  node remains the tested, recommended setup.
+- **The command sandbox is strongest on Linux.** On Linux, bubblewrap runs
+  each agent command where only the workspace is writable, the home folder
+  and server state are hidden, and the network can be switched off. On
+  Windows, a Job Object caps processes and memory and kills the whole tree
+  with the command, but files and network are not fenced unless you opt in
+  to AppContainer (`agents.local_tools.sandbox.windows: "appcontainer"`).
+  macOS has no sandbox adapter yet. Approval stays the primary control
+  everywhere; don't point the agent at untrusted input unattended.
 - **Forge builds run generated code without a per-command prompt.** When you
-  ask Forge for an app, it compiles the generated project (`go build`, or
-  `flutter build apk`, which runs the generated Gradle scripts) in a temporary
-  directory with secrets removed from the environment, but not in a sandbox.
-- **WhatsApp and Slack are webhook adapters**, not full channels; Telegram is
-  the primary phone interface.
+  ask Forge for an app, it compiles the generated project in a temporary
+  directory with secrets removed from the environment, inside the command
+  sandbox. Flutter builds on Linux are the exception: Flutter writes into its
+  own SDK folder, so they run unsandboxed (and say so).
+- **WhatsApp and Slack are webhook adapters**, not full channels; the Android
+  app and Telegram are the phone interfaces. The app has an iOS project but
+  has only been built and tested on Android.
 
 The self-assessment audit, with every open finding, is in
-[GUBERN_PRODUCTION_AUDIT.md](GUBERN_PRODUCTION_AUDIT.md).
+[GUBERN_PRODUCTION_AUDIT.md](GUBERN_PRODUCTION_AUDIT.md) (written before the rename).
 
 ---
 
@@ -124,11 +136,11 @@ In short:
 
 **Linux / macOS:**
 ```bash
-curl -fsSL https://vortex.run/install | sh
+curl -fsSL https://raw.githubusercontent.com/sandeepbollavaram/gubern/main/scripts/install.sh | sh
 ```
 
 **Windows:** download `gubern_windows_amd64.zip` from the
-[Releases](https://github.com/sandeepbollavaram/vortex/releases) page, extract
+[Releases](https://github.com/sandeepbollavaram/gubern/releases) page, extract
 `gubern.exe`, and run `gubern service install`.
 
 **Build from source? Add `gubern` to your PATH** so `gubern code` works from
@@ -269,7 +281,7 @@ and its limits — is explained in [docs/security.md](docs/security.md).
 ## Building from Source
 
 ```bash
-git clone https://github.com/sandeepbollavaram/vortex
+git clone https://github.com/sandeepbollavaram/gubern
 cd vortex
 task build      # produces ./bin/gubern
 task test       # unit tests
@@ -300,8 +312,9 @@ you touch `web/dashboard`) before opening a PR.
 
 Gubern is an open source project by Sandeep Kumar Bollavaram
 ([@sandeepbollavaram](https://github.com/sandeepbollavaram)). It was first
-published under the `vortex-run` GitHub organization; old
-`github.com/vortex-run/vortex` links redirect here.
+published as `vortex-run/vortex`, then `sandeepbollavaram/vortex`; both old
+addresses redirect here. The Go module path is still
+`github.com/sandeepbollavaram/vortex` for now.
 
 ---
 

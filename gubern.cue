@@ -64,9 +64,8 @@ security: {
 }
 
 secrets: {
-	store:      "local" // or "vault", "aws-ssm", "gcp-sm"
-	keys:       ["db_password", "jwt_secret", "redis_password"]
-	inject_env: true
+	store: "local" // or "vault", "aws-ssm", "gcp-sm"
+	keys:  ["db_password", "jwt_secret", "redis_password"]
 }
 
 observability: {

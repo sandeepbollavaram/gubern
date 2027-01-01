@@ -697,7 +697,7 @@ func setupComplete(out io.Writer, cfg *AIProviderConfig) {
 		"  export OPENAI_BASE_URL=http://localhost:9090/v1",
 		"  export OPENAI_API_KEY=<your-vortex-key>",
 		"",
-		"Docs: https://vortex.run/docs",
+		"Docs: "+brand.DocsURL,
 		"",
 	)
 	if cfg.TelegramToken != "" {
@@ -811,7 +811,7 @@ func verifyOpenRouter(key string) string {
 	return httpVerify(http.MethodPost, "https://openrouter.ai/api/v1/chat/completions",
 		map[string]string{
 			"Authorization": "Bearer " + key,
-			"HTTP-Referer":  "https://github.com/sandeepbollavaram/vortex",
+			"HTTP-Referer":  "https://github.com/sandeepbollavaram/gubern",
 			"X-Title":       "Gubern",
 		},
 		map[string]any{"model": "openai/gpt-4o", "max_tokens": 5,

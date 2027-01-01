@@ -3,7 +3,7 @@
 // disable while in flight, status never shown by colour alone.
 import { forwardRef, useEffect, useId, useRef, useState } from "react";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
-import { AlertTriangle, CheckCircle2, Loader2, OctagonAlert, ShieldAlert, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, CircleAlert, Loader2, OctagonAlert, ShieldCheck, XCircle } from "lucide-react";
 import type { Risk, RunStatus } from "../data/model";
 import { cx, relative, statusMeta } from "./util";
 
@@ -11,9 +11,9 @@ type Variant = "primary" | "secondary" | "ghost" | "danger";
 
 const variants: Record<Variant, string> = {
   primary: "bg-primary text-primary-foreground hover:bg-primary/90",
-  secondary: "bg-surface-2 text-foreground border border-border hover:bg-accent",
-  ghost: "text-foreground hover:bg-accent",
-  danger: "bg-danger/15 text-danger border border-danger/40 hover:bg-danger/25",
+  secondary: "bg-surface-2 text-foreground border border-foreground/[0.14] hover:bg-surface-3",
+  ghost: "text-foreground hover:bg-surface-2",
+  danger: "bg-danger/[0.14] text-danger border border-danger/[0.35] hover:bg-danger/25",
 };
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -34,9 +34,9 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       disabled={disabled || busy}
       aria-busy={busy || undefined}
       className={cx(
-        "inline-flex cursor-pointer select-none items-center justify-center gap-1.5 rounded font-medium transition-colors duration-150",
+        "pressable inline-flex cursor-pointer select-none items-center justify-center gap-1.5 rounded-lg font-semibold transition-colors duration-quick",
         "disabled:cursor-not-allowed disabled:opacity-50",
-        size === "sm" ? "h-8 px-2.5 text-[13px]" : "h-9 px-3.5 text-sm",
+        size === "sm" ? "h-8 px-3 text-[13px]" : "h-10 px-4 text-sm",
         variants[variant],
         className,
       )}
@@ -83,15 +83,15 @@ export function Kbd({ children }: { children: ReactNode }) {
 
 // RiskBadge: colour + icon + word, so risk reads without colour vision.
 export function RiskBadge({ risk }: { risk: Risk }) {
-  const map: Record<Risk, { cls: string; Icon: typeof ShieldAlert; text: string }> = {
-    "LOW RISK": { cls: "text-success border-success/40 bg-success/10", Icon: CheckCircle2, text: "Low risk" },
-    "MEDIUM RISK": { cls: "text-warning border-warning/40 bg-warning/10", Icon: AlertTriangle, text: "Medium risk" },
-    "HIGH RISK": { cls: "text-danger border-danger/40 bg-danger/10", Icon: ShieldAlert, text: "High risk" },
+  const map: Record<Risk, { cls: string; Icon: typeof ShieldCheck; text: string }> = {
+    "LOW RISK": { cls: "text-success border-success/[0.35] bg-success/[0.14]", Icon: ShieldCheck, text: "Low risk" },
+    "MEDIUM RISK": { cls: "text-warning-text border-warning/[0.35] bg-warning/[0.14]", Icon: CircleAlert, text: "Medium risk" },
+    "HIGH RISK": { cls: "text-danger border-danger/[0.35] bg-danger/[0.14]", Icon: AlertTriangle, text: "High risk" },
     CRITICAL: { cls: "text-danger border-danger bg-danger/20", Icon: OctagonAlert, text: "Critical" },
   };
   const { cls, Icon, text } = map[risk];
   return (
-    <span className={cx("inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide", cls)}>
+    <span className={cx("inline-flex h-6 items-center gap-1.5 rounded-full border px-2.5 text-xs font-semibold tracking-[0.2px]", cls)}>
       <Icon className="h-3.5 w-3.5" aria-hidden />
       {text}
     </span>
@@ -102,7 +102,14 @@ export function StatusIcon({ status, className }: { status: RunStatus; className
   const m = statusMeta[status];
   return (
     <span title={m.label} className={cx("inline-flex", m.cls, className)}>
-      <m.Icon className={cx("h-4 w-4", m.spin && "animate-spin")} aria-hidden />
+      {/* Work in progress pulses as a dot, never a spinner in a row. */}
+      {m.spin ? (
+        <span className="flex h-4 w-4 items-center justify-center" aria-hidden>
+          <span className="running-dot h-2 w-2 rounded-full bg-current" />
+        </span>
+      ) : (
+        <m.Icon className="h-4 w-4" aria-hidden />
+      )}
       <span className="sr-only">{m.label}</span>
     </span>
   );
@@ -118,14 +125,14 @@ export function Toggle({ checked, onChange, label, disabled }: { checked: boolea
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cx(
-        "relative inline-flex h-6 w-10 shrink-0 cursor-pointer items-center rounded-full transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50",
-        checked ? "bg-primary" : "bg-border",
+        "relative inline-flex h-[30px] w-[52px] shrink-0 cursor-pointer items-center rounded-full transition-colors duration-quick disabled:cursor-not-allowed disabled:opacity-50",
+        checked ? "bg-primary" : "bg-surface-3",
       )}
     >
       <span
         className={cx(
-          "inline-block h-5 w-5 rounded-full bg-white shadow transition-transform duration-150",
-          checked ? "translate-x-[18px]" : "translate-x-0.5",
+          "inline-block h-[26px] w-[26px] rounded-full bg-white shadow transition-transform duration-base ease-glide",
+          checked ? "translate-x-[24px]" : "translate-x-0.5",
         )}
       />
     </button>
@@ -144,7 +151,7 @@ export function Segmented<T extends string>({
   label: string;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex rounded border border-border bg-surface-2 p-0.5">
+    <div role="radiogroup" aria-label={label} className="inline-flex rounded-md border border-border bg-surface-2 p-[3px]">
       {options.map((o) => (
         <button
           key={o.value}
@@ -153,8 +160,8 @@ export function Segmented<T extends string>({
           aria-checked={value === o.value}
           onClick={() => onChange(o.value)}
           className={cx(
-            "cursor-pointer rounded px-3 py-1 text-[13px] transition-colors duration-150",
-            value === o.value ? "bg-surface text-foreground shadow-sm" : "text-muted hover:text-foreground",
+            "cursor-pointer rounded px-3 py-1 text-[13px] transition-colors duration-quick",
+            value === o.value ? "bg-surface-3 font-semibold text-foreground" : "text-muted hover:text-foreground",
           )}
         >
           {o.label}
@@ -265,7 +272,7 @@ export function Popover({
           role="menu"
           aria-label={label}
           className={cx(
-            "absolute z-overlay animate-fade-in rounded-lg border border-border bg-surface p-1 shadow-xl",
+            "absolute z-overlay animate-fade-in rounded-xl border border-border bg-surface p-1 shadow-xl",
             width,
             side === "bottom" ? "top-full mt-1" : "bottom-full mb-1",
             align === "start" ? "left-0" : "right-0",

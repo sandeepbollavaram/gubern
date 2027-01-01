@@ -1,12 +1,16 @@
 import { Suspense, useEffect, useRef } from "react";
 import { Outlet, useNavigate } from "react-router";
-import { X } from "lucide-react";
+import { Menu, X } from "lucide-react";
 import { useLiveInvalidation } from "../data/client";
 import { RunPanel } from "../features/chat/RunPanel";
+import { AutoApproveBanner } from "../features/inbox/AutoApprove";
+import { EmergencyStopBanner } from "../features/inbox/EmergencyStop";
+import { FilesBanner } from "../features/library/FilesBanner";
 import { applyTheme, useUIStore } from "../store";
 import { Toaster } from "../ui/Toaster";
 import { Skeleton } from "../ui/primitives";
 import { CommandPalette } from "./CommandPalette";
+import { GubernMark } from "./GubernMark";
 import { Rail } from "./Rail";
 import { SettingsModal } from "./SettingsModal";
 import { ShortcutsSheet } from "./ShortcutsSheet";
@@ -93,8 +97,9 @@ export function Shell() {
     return () => mq.removeEventListener("change", on);
   }, [theme]);
 
+  const setDrawer = useUIStore((s) => s.setDrawer);
   return (
-    <div className="flex h-screen overflow-hidden bg-background text-foreground">
+    <div className="flex h-screen overflow-hidden text-foreground">
       <a
         href="#main"
         className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-toast focus:rounded focus:bg-primary focus:px-3 focus:py-2 focus:text-primary-foreground"
@@ -102,7 +107,24 @@ export function Shell() {
         Skip to content
       </a>
       <Rail />
-      <main id="main" className="min-w-0 flex-1">
+      <main id="main" className="flex min-w-0 flex-1 flex-col">
+        {/* Narrow screens: the rail is a drawer behind this bar. */}
+        <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-2 md:hidden">
+          <button
+            type="button"
+            onClick={() => setDrawer(true)}
+            aria-label="Open menu"
+            className="flex h-11 w-11 cursor-pointer items-center justify-center rounded text-secondary-foreground hover:bg-surface-2"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+          <GubernMark className="h-5 w-5" />
+          <span className="text-[15px] font-semibold">Gubern</span>
+        </div>
+        <EmergencyStopBanner />
+        <AutoApproveBanner />
+        <FilesBanner />
+        <div className="min-h-0 flex-1 overflow-y-auto">
         <Suspense
           fallback={
             <div className="space-y-3 p-8" role="status" aria-live="polite">
@@ -115,6 +137,7 @@ export function Shell() {
         >
           <Outlet />
         </Suspense>
+        </div>
       </main>
       <SidePanel />
       <CommandPalette />

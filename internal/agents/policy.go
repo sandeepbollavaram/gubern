@@ -27,6 +27,10 @@ var ErrToolDenied = errors.New("agents: tool disabled by agents.policy.deny_tool
 // policy entry for those covers both.
 var subAgentToolNames = []string{"http_get", "run_command", "vortex_api", "send_message", "lsp_diagnostics"}
 
+// addOnToolNames are tools other packages add to runs when their feature is
+// on (execution nodes, E10); a policy may name them either way.
+var addOnToolNames = []string{"node_run"}
+
 // KnownToolNames lists the tool names a policy may refer to: the local tools
 // and the sub-agent tools.
 func KnownToolNames() []string {
@@ -35,6 +39,12 @@ func KnownToolNames() []string {
 		seen[n] = true
 	}
 	for _, n := range subAgentToolNames {
+		seen[n] = true
+	}
+	for _, n := range addOnToolNames {
+		seen[n] = true
+	}
+	for _, n := range specialistToolNames() {
 		seen[n] = true
 	}
 	names := make([]string, 0, len(seen))
@@ -143,7 +153,9 @@ func (p policyTool) Execute(ctx context.Context, params map[string]any) (any, er
 		return nil, &ApprovalError{Request: ApprovalRequest{
 			Tool:        p.inner.Name(),
 			Description: "agents.policy requires approval to run " + p.inner.Name() + describeParams(params),
-			Params:      params,
+			// Every argument in full (doc 38 §13.18 R11-2).
+			Preview: fullArgs(params),
+			Params:  params,
 		}}
 	}
 	return p.inner.Execute(ctx, params)

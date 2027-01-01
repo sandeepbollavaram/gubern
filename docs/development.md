@@ -29,6 +29,26 @@ Run a single package's tests directly:
 go test -count=1 ./internal/agents/...
 ```
 
+### Tests never touch your own Gubern
+
+Tests must not read or write the developer's real state (audit log, keys,
+databases) or talk to a server you are running:
+
+- **Unit tests** in a package whose code resolves user directories run under
+  `testenv.RunIsolated` (from `TestMain`), which points the user config and
+  cache directories at a temporary home. Each such package has a
+  `TestUserDirsAreIsolated` test; add both to any new package that reaches
+  `internal/userdir`.
+- **Integration tests** start every server on its own free loopback port
+  (never the default `:9090`) with its own home. Server-less commands run
+  with `testutil.RunBinaryIsolated`, in an empty directory. Routes in test
+  configs listen on `testutil.FreePort`, not on fixed ports.
+  `TestHarness_NeverTalksToAServerOnTheDefaultPort` keeps it that way.
+
+The dashboard's unit tests run with `npm test` in `web/dashboard`. On Windows,
+start them from a path with an upper-case drive letter (`S:\…`); from `s:\…`
+Vitest sees the files twice and every suite fails.
+
 ### Windows Firewall and `*.test.exe` prompts
 
 `go test` builds ephemeral binaries under `%TEMP%\go-build*\*\<pkg>.test.exe`
@@ -38,7 +58,7 @@ even when tests only bind **127.0.0.1**.
 
 | Cause | Evidence | Inbound needed? |
 |-------|----------|-----------------|
-| `internal/cmd` `runStart` default listen `:9090` (all interfaces) | `api.DefaultAddr`; fixed in tests via `GUBERN_API_LISTEN=127.0.0.1:0` | No for unit tests |
+| `internal/cmd` `runStart` listen address | `api.DefaultAddr` is `127.0.0.1:9090` (loopback); tests use `GUBERN_API_LISTEN=127.0.0.1:0` | No |
 | Package tests that call `net.Listen` / `Server.Start` / `httptest.NewServer` | Many `*_test.go` files use `127.0.0.1:0` | No (loopback) |
 | New temp binary path after cache churn | `%TEMP%\go-build…\*.test.exe` | No |
 | Production `gubern start` on `:9090` | Intentional management API | Only if you need LAN access |
@@ -51,7 +71,7 @@ go test -c -o %TEMP%\vortex-cmd.test.exe ./internal/cmd
 ```
 
 Override the management listen address for local smoke tests with
-`GUBERN_API_LISTEN=127.0.0.1:0` (empty = default `:9090`).
+`GUBERN_API_LISTEN=127.0.0.1:0` (empty = default `127.0.0.1:9090`).
 
 ## Project layout
 
@@ -73,7 +93,7 @@ internal/
   secrets/         encrypted store + rotation
   security/        rate limiting, blocklists, edge
   tls/             cert manager, mTLS mesh
-  tui/             terminal dashboard (+ vim editor)
+  tui/             terminal dashboard (views/editor.go, a vim-style editor, is not wired in yet)
   update/          self-update + release signature verification
 pkg/
   atomicfile/      atomic temp-file+rename writes

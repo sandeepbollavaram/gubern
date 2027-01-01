@@ -151,7 +151,11 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	case <-ctx.Done():
 		shutCtx, cancel := context.WithTimeout(context.Background(), serverDrainTimeout)
 		defer cancel()
-		_ = s.srv.Shutdown(shutCtx)
+		if err := s.srv.Shutdown(shutCtx); err != nil {
+			// Streams still open after the drain period are closed, so a
+			// stopped route keeps no connection alive.
+			_ = s.srv.Close()
+		}
 		return nil
 	case err := <-errCh:
 		if err == http.ErrServerClosed {
@@ -214,6 +218,10 @@ func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	}
 	return hj.Hijack()
 }
+
+// Unwrap lets http.ResponseController reach the connection, so a gRPC route
+// can lift the server's deadlines for a long stream.
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // Flush forwards to the underlying Flusher so streaming responses still flush.
 func (w *statusWriter) Flush() {

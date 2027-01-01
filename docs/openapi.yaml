@@ -1,222 +1,2129 @@
+# Generated from the server's route table (internal/api/authorize.go: routeScopes,
+# publicRoutes, loopbackRoutes) by TestOpenAPI_MatchesRoutes. Don't edit routes by hand:
+#   GUBERN_UPDATE_OPENAPI=1 go test -run TestOpenAPI_MatchesRoutes ./internal/api/
+# Summaries and descriptions are kept when the file is regenerated.
 openapi: 3.0.3
 info:
   title: Gubern Management API
   description: |
-    HTTP/JSON control and data plane for a self-hosted Gubern node.
-    Default listen address is `:9090`. See docs/api.md for narrative detail.
-  version: "0.2.0"
+    HTTP/JSON control and data plane for a self-hosted Gubern node. Default listen
+    address :9090. Every operation lists the authorization scope the server enforces
+    (x-gubern-scope; deny by default, ownership checked on the server) and whether a
+    trusted loopback caller may use it without a credential (x-gubern-loopback).
+    Request and response bodies are described in docs/api.md, not here.
+  version: "0.3.0"
   license:
     name: Apache-2.0
     url: https://www.apache.org/licenses/LICENSE-2.0.html
-
 servers:
   - url: http://localhost:9090
     description: Local management listener
-
-tags:
-  - name: health
-  - name: agents
-  - name: admin
-  - name: openai
-
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: "An API key (Authorization: Bearer <key>)."
+    session:
+      type: apiKey
+      in: cookie
+      name: gubern_session
+      description: "The dashboard's session (with the X-Gubern-Request header)."
 paths:
-  /health:
+  "/a2a/":
     get:
-      tags: [health]
-      summary: Liveness
+      summary: "GET /a2a/"
+      operationId: "get_a2a"
       security: []
+      x-gubern-public: "agent-to-agent; verifies the calling agent itself"
+      x-gubern-prefix: true
       responses:
-        "200":
-          description: Process is up
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  status: { type: string, example: ok }
-                  version: { type: string }
-                  config_hash: { type: string }
-                  uptime: { type: string }
-
-  /ready:
-    get:
-      tags: [health]
-      summary: Readiness aggregate
-      security: []
-      responses:
-        "200":
-          description: Ready
-        "503":
-          description: Not ready
-
-  /metrics:
-    get:
-      tags: [health]
-      summary: Prometheus exposition
-      security:
-        - ApiKeyAuth: []
-        - BearerAuth: []
-      responses:
-        "200":
-          description: Prometheus text
-          content:
-            text/plain:
-              schema: { type: string }
-
-  /api/status:
-    get:
-      tags: [admin]
-      summary: Extended node status
-      security:
-        - ApiKeyAuth: []
-        - BearerAuth: []
-      responses:
-        "200":
-          description: Status document
-
-  /api/agents/submit:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
     post:
-      tags: [agents]
-      summary: Submit a message to the agent coordinator
-      security:
-        - ApiKeyAuth: []
-        - BearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [message]
-              properties:
-                message: { type: string }
-                session_id:
-                  type: string
-                  pattern: '^[A-Za-z0-9_.-]{1,64}$'
+      summary: "POST /a2a/"
+      operationId: "post_a2a"
+      security: []
+      x-gubern-public: "agent-to-agent; verifies the calling agent itself"
+      x-gubern-prefix: true
       responses:
-        "200":
-          description: Buffered or SSE response
-
-  /api/agents/status:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/activity":
     get:
-      tags: [agents]
-      summary: Agent runtime status
+      summary: "GET /api/activity"
+      operationId: "get_api_activity"
       security:
-        - ApiKeyAuth: []
-        - BearerAuth: []
+        - bearer: []
+        - session: []
+      x-gubern-scope: "sessions:read"
       responses:
-        "200":
-          description: Queue and agent counters
-
-  /api/agents/history:
-    get:
-      tags: [agents]
-      summary: List conversation sessions
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/agents/approve":
+    post:
+      summary: "Resolve an approval gate prompt"
+      operationId: "post_api_agents_approve"
       security:
-        - ApiKeyAuth: []
-        - BearerAuth: []
+        - bearer: []
+        - session: []
+      x-gubern-scope: "approvals:decide"
+      x-gubern-person-only: true
       responses:
-        "200":
-          description: Session list
-
-  /api/agents/history/{id}:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/agents/catalog":
     get:
-      tags: [agents]
-      summary: Messages for a session
+      summary: "GET /api/agents/catalog"
+      operationId: "get_api_agents_catalog"
       security:
-        - ApiKeyAuth: []
-        - BearerAuth: []
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/agents/comms":
+    get:
+      summary: "GET /api/agents/comms"
+      operationId: "get_api_agents_comms"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "sessions:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/agents/comms/stream":
+    get:
+      summary: "GET /api/agents/comms/stream"
+      operationId: "get_api_agents_comms_stream"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "sessions:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/agents/history":
+    get:
+      summary: "List conversation sessions"
+      operationId: "get_api_agents_history"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "sessions:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/agents/history/{id}":
+    get:
+      summary: "Messages for a session"
+      operationId: "get_api_agents_history_id"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "sessions:read"
       parameters:
         - name: id
           in: path
           required: true
-          schema: { type: string }
+          schema: {type: string}
       responses:
-        "200":
-          description: Session messages
-
-  /api/agents/approve:
-    post:
-      tags: [agents]
-      summary: Resolve an approval gate prompt
-      security:
-        - ApiKeyAuth: []
-        - BearerAuth: []
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                session_id: { type: string }
-                approved: { type: boolean }
-      responses:
-        "200":
-          description: Approval recorded
-
-  /api/keys:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/agents/pending":
     get:
-      tags: [admin]
-      summary: List API keys (admin)
+      summary: "GET /api/agents/pending"
+      operationId: "get_api_agents_pending"
       security:
-        - ApiKeyAuth: []
-        - BearerAuth: []
+        - bearer: []
+        - session: []
+      x-gubern-scope: "approvals:read"
       responses:
-        "200":
-          description: Key metadata (no secrets)
-    post:
-      tags: [admin]
-      summary: Issue an API key (admin)
-      security:
-        - ApiKeyAuth: []
-        - BearerAuth: []
-      responses:
-        "201":
-          description: Key created (plaintext shown once)
-
-  /api/audit:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/agents/status":
     get:
-      tags: [admin]
-      summary: Audit log entries
+      summary: "Agent runtime status"
+      operationId: "get_api_agents_status"
       security:
-        - ApiKeyAuth: []
-        - BearerAuth: []
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:read"
       responses:
-        "200":
-          description: Recent audit entries
-
-  /v1/models:
-    get:
-      tags: [openai]
-      summary: OpenAI-compatible model list
-      security:
-        - ApiKeyAuth: []
-        - BearerAuth: []
-      responses:
-        "200":
-          description: Model IDs
-
-  /v1/chat/completions:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/agents/submit":
     post:
-      tags: [openai]
-      summary: OpenAI-compatible chat completions (optional stream)
+      summary: "Submit a message to the agent coordinator"
+      operationId: "post_api_agents_submit"
       security:
-        - ApiKeyAuth: []
-        - BearerAuth: []
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:run"
       responses:
-        "200":
-          description: Completion or SSE stream
-
-components:
-  securitySchemes:
-    ApiKeyAuth:
-      type: apiKey
-      in: header
-      name: X-API-Key
-    BearerAuth:
-      type: http
-      scheme: bearer
-
-security:
-  - ApiKeyAuth: []
-  - BearerAuth: []
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/agents/team/status":
+    get:
+      summary: "GET /api/agents/team/status"
+      operationId: "get_api_agents_team_status"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/agents/team/{id}/messages":
+    get:
+      summary: "GET /api/agents/team/{id}/messages"
+      operationId: "get_api_agents_team_id_messages"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "sessions:read"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/agents/{id}/chat":
+    post:
+      summary: "POST /api/agents/{id}/chat"
+      operationId: "post_api_agents_id_chat"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:run"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/ai/cost":
+    get:
+      summary: "GET /api/ai/cost"
+      operationId: "get_api_ai_cost"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/ai/cost/history":
+    get:
+      summary: "GET /api/ai/cost/history"
+      operationId: "get_api_ai_cost_history"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/approvals":
+    get:
+      summary: "GET /api/approvals"
+      operationId: "get_api_approvals"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "approvals:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/approvals/auto":
+    get:
+      summary: "GET /api/approvals/auto"
+      operationId: "get_api_approvals_auto"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "approvals:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+    put:
+      summary: "PUT /api/approvals/auto"
+      operationId: "put_api_approvals_auto"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "approvals:decide"
+      x-gubern-person-only: true
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/approvals/{id}":
+    get:
+      summary: "GET /api/approvals/{id}"
+      operationId: "get_api_approvals_id"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "approvals:read"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/approvals/{id}/decision":
+    post:
+      summary: "POST /api/approvals/{id}/decision"
+      operationId: "post_api_approvals_id_decision"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "approvals:decide"
+      x-gubern-person-only: true
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/attention":
+    get:
+      summary: "GET /api/attention"
+      operationId: "get_api_attention"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "approvals:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/audit":
+    get:
+      summary: "Audit log entries"
+      operationId: "get_api_audit"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "audit:read"
+      x-gubern-loopback: true
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/audit/verify":
+    post:
+      summary: "POST /api/audit/verify"
+      operationId: "post_api_audit_verify"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "audit:read"
+      x-gubern-loopback: true
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/autonomy":
+    get:
+      summary: "GET /api/autonomy"
+      operationId: "get_api_autonomy"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "sessions:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+    put:
+      summary: "PUT /api/autonomy"
+      operationId: "put_api_autonomy"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:run"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/autonomy/grants":
+    get:
+      summary: "GET /api/autonomy/grants"
+      operationId: "get_api_autonomy_grants"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:run"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+    post:
+      summary: "POST /api/autonomy/grants"
+      operationId: "post_api_autonomy_grants"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:run"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/autonomy/grants/{id}":
+    delete:
+      summary: "DELETE /api/autonomy/grants/{id}"
+      operationId: "delete_api_autonomy_grants_id"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:run"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/autonomy/grants/{id}/renew":
+    post:
+      summary: "POST /api/autonomy/grants/{id}/renew"
+      operationId: "post_api_autonomy_grants_id_renew"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:run"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/autonomy/hooks/{grant}":
+    post:
+      summary: "POST /api/autonomy/hooks/{grant}"
+      operationId: "post_api_autonomy_hooks_grant"
+      security: []
+      x-gubern-public: "an L4 automation's trigger; the grant's own token"
+      parameters:
+        - name: grant
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/browser/sessions":
+    get:
+      summary: "GET /api/browser/sessions"
+      operationId: "get_api_browser_sessions"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "runs:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/browser/sessions/{id}":
+    get:
+      summary: "GET /api/browser/sessions/{id}"
+      operationId: "get_api_browser_sessions_id"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "runs:read"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/browser/sessions/{id}/close":
+    post:
+      summary: "POST /api/browser/sessions/{id}/close"
+      operationId: "post_api_browser_sessions_id_close"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "runs:write"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/browser/sessions/{id}/view":
+    get:
+      summary: "GET /api/browser/sessions/{id}/view"
+      operationId: "get_api_browser_sessions_id_view"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "runs:read"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/checkpoints":
+    get:
+      summary: "GET /api/checkpoints"
+      operationId: "get_api_checkpoints"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "approvals:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/checkpoints/{id}/approve":
+    post:
+      summary: "POST /api/checkpoints/{id}/approve"
+      operationId: "post_api_checkpoints_id_approve"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "approvals:decide"
+      x-gubern-person-only: true
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/checkpoints/{id}/edit":
+    post:
+      summary: "POST /api/checkpoints/{id}/edit"
+      operationId: "post_api_checkpoints_id_edit"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "approvals:decide"
+      x-gubern-person-only: true
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/checkpoints/{id}/reject":
+    post:
+      summary: "POST /api/checkpoints/{id}/reject"
+      operationId: "post_api_checkpoints_id_reject"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "approvals:decide"
+      x-gubern-person-only: true
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/devices":
+    get:
+      summary: "GET /api/devices"
+      operationId: "get_api_devices"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "devices:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/devices/{id}":
+    delete:
+      summary: "DELETE /api/devices/{id}"
+      operationId: "delete_api_devices_id"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "devices:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/devices/{id}/rotate":
+    post:
+      summary: "POST /api/devices/{id}/rotate"
+      operationId: "post_api_devices_id_rotate"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "devices:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/devops/command":
+    post:
+      summary: "POST /api/devops/command"
+      operationId: "post_api_devops_command"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "devops:run"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/devops/servers":
+    get:
+      summary: "GET /api/devops/servers"
+      operationId: "get_api_devops_servers"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "devops:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/emergency-stop":
+    get:
+      summary: "GET /api/emergency-stop"
+      operationId: "get_api_emergency_stop"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "approvals:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+    post:
+      summary: "POST /api/emergency-stop"
+      operationId: "post_api_emergency_stop"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "approvals:decide"
+      x-gubern-person-only: true
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/emergency-stop/release":
+    post:
+      summary: "POST /api/emergency-stop/release"
+      operationId: "post_api_emergency_stop_release"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/files/access":
+    get:
+      summary: "GET /api/files/access"
+      operationId: "get_api_files_access"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "files:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+    put:
+      summary: "PUT /api/files/access"
+      operationId: "put_api_files_access"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "files:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/files/content":
+    get:
+      summary: "GET /api/files/content"
+      operationId: "get_api_files_content"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "files:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+    put:
+      summary: "PUT /api/files/content"
+      operationId: "put_api_files_content"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "files:write"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+    delete:
+      summary: "DELETE /api/files/content"
+      operationId: "delete_api_files_content"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "files:write"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/files/list":
+    get:
+      summary: "GET /api/files/list"
+      operationId: "get_api_files_list"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "files:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/files/mkdir":
+    post:
+      summary: "POST /api/files/mkdir"
+      operationId: "post_api_files_mkdir"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "files:write"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/files/rename":
+    post:
+      summary: "POST /api/files/rename"
+      operationId: "post_api_files_rename"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "files:write"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/files/roots":
+    get:
+      summary: "GET /api/files/roots"
+      operationId: "get_api_files_roots"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "files:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/files/search":
+    get:
+      summary: "GET /api/files/search"
+      operationId: "get_api_files_search"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "files:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/files/workspace":
+    post:
+      summary: "POST /api/files/workspace"
+      operationId: "post_api_files_workspace"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "files:write"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/forge/build":
+    post:
+      summary: "POST /api/forge/build"
+      operationId: "post_api_forge_build"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "runs:write"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/forge/jobs":
+    get:
+      summary: "GET /api/forge/jobs"
+      operationId: "get_api_forge_jobs"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "runs:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/forge/status/{id}":
+    get:
+      summary: "GET /api/forge/status/{id}"
+      operationId: "get_api_forge_status_id"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "runs:read"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/healing/events":
+    get:
+      summary: "GET /api/healing/events"
+      operationId: "get_api_healing_events"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/healing/status":
+    get:
+      summary: "GET /api/healing/status"
+      operationId: "get_api_healing_status"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/keys":
+    get:
+      summary: "List API keys (admin)"
+      operationId: "get_api_keys"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "identity:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+    post:
+      summary: "Issue an API key (admin)"
+      operationId: "post_api_keys"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "identity:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/keys/status":
+    get:
+      summary: "GET /api/keys/status"
+      operationId: "get_api_keys_status"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/keys/{id}":
+    delete:
+      summary: "DELETE /api/keys/{id}"
+      operationId: "delete_api_keys_id"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "identity:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/links":
+    get:
+      summary: "GET /api/links"
+      operationId: "get_api_links"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "devices:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/links/{provider}/{subject}":
+    delete:
+      summary: "DELETE /api/links/{provider}/{subject}"
+      operationId: "delete_api_links_provider_subject"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "devices:manage"
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema: {type: string}
+        - name: subject
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/logs":
+    get:
+      summary: "GET /api/logs"
+      operationId: "get_api_logs"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "security:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/maintenance/audit-key":
+    get:
+      summary: "GET /api/maintenance/audit-key"
+      operationId: "get_api_maintenance_audit_key"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+    post:
+      summary: "POST /api/maintenance/audit-key"
+      operationId: "post_api_maintenance_audit_key"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/maintenance/config":
+    get:
+      summary: "GET /api/maintenance/config"
+      operationId: "get_api_maintenance_config"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+    post:
+      summary: "POST /api/maintenance/config"
+      operationId: "post_api_maintenance_config"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/mcp/connectors":
+    get:
+      summary: "GET /api/mcp/connectors"
+      operationId: "get_api_mcp_connectors"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+    post:
+      summary: "POST /api/mcp/connectors"
+      operationId: "post_api_mcp_connectors"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/mcp/connectors/{id}":
+    get:
+      summary: "GET /api/mcp/connectors/{id}"
+      operationId: "get_api_mcp_connectors_id"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:read"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+    patch:
+      summary: "PATCH /api/mcp/connectors/{id}"
+      operationId: "patch_api_mcp_connectors_id"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+    delete:
+      summary: "DELETE /api/mcp/connectors/{id}"
+      operationId: "delete_api_mcp_connectors_id"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/mcp/connectors/{id}/disable":
+    post:
+      summary: "POST /api/mcp/connectors/{id}/disable"
+      operationId: "post_api_mcp_connectors_id_disable"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/mcp/connectors/{id}/enable":
+    post:
+      summary: "POST /api/mcp/connectors/{id}/enable"
+      operationId: "post_api_mcp_connectors_id_enable"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/mcp/connectors/{id}/reconnect":
+    post:
+      summary: "POST /api/mcp/connectors/{id}/reconnect"
+      operationId: "post_api_mcp_connectors_id_reconnect"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/mcp/connectors/{id}/secrets/{name}":
+    put:
+      summary: "PUT /api/mcp/connectors/{id}/secrets/{name}"
+      operationId: "put_api_mcp_connectors_id_secrets_name"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/mcp/connectors/{id}/tools/{tool}/policy":
+    put:
+      summary: "PUT /api/mcp/connectors/{id}/tools/{tool}/policy"
+      operationId: "put_api_mcp_connectors_id_tools_tool_policy"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+        - name: tool
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/me":
+    get:
+      summary: "GET /api/me"
+      operationId: "get_api_me"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: ""
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/models":
+    get:
+      summary: "GET /api/models"
+      operationId: "get_api_models"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/models/evaluate":
+    post:
+      summary: "POST /api/models/evaluate"
+      operationId: "post_api_models_evaluate"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/models/hardware":
+    get:
+      summary: "GET /api/models/hardware"
+      operationId: "get_api_models_hardware"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/models/local":
+    get:
+      summary: "GET /api/models/local"
+      operationId: "get_api_models_local"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/models/local/pull":
+    post:
+      summary: "POST /api/models/local/pull"
+      operationId: "post_api_models_local_pull"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/models/local/remove":
+    post:
+      summary: "POST /api/models/local/remove"
+      operationId: "post_api_models_local_remove"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/models/offline":
+    put:
+      summary: "PUT /api/models/offline"
+      operationId: "put_api_models_offline"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/models/probe":
+    post:
+      summary: "POST /api/models/probe"
+      operationId: "post_api_models_probe"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/models/roles":
+    put:
+      summary: "PUT /api/models/roles"
+      operationId: "put_api_models_roles"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/namespaces":
+    get:
+      summary: "GET /api/namespaces"
+      operationId: "get_api_namespaces"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "workspaces:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+    post:
+      summary: "POST /api/namespaces"
+      operationId: "post_api_namespaces"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "workspaces:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/namespaces/{id}":
+    delete:
+      summary: "DELETE /api/namespaces/{id}"
+      operationId: "delete_api_namespaces_id"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "workspaces:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/namespaces/{id}/stats":
+    get:
+      summary: "GET /api/namespaces/{id}/stats"
+      operationId: "get_api_namespaces_id_stats"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "workspaces:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/node/poll":
+    post:
+      summary: "POST /api/node/poll"
+      operationId: "post_api_node_poll"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "nodes:connect"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/node/result":
+    post:
+      summary: "POST /api/node/result"
+      operationId: "post_api_node_result"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "nodes:connect"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/nodes":
+    get:
+      summary: "GET /api/nodes"
+      operationId: "get_api_nodes"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/nodes/codes":
+    post:
+      summary: "POST /api/nodes/codes"
+      operationId: "post_api_nodes_codes"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/nodes/enroll":
+    post:
+      summary: "POST /api/nodes/enroll"
+      operationId: "post_api_nodes_enroll"
+      security: []
+      x-gubern-public: "an execution node redeems a one-time code made at the PC; the code is the credential (404 while nodes are off)"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/nodes/{id}":
+    delete:
+      summary: "DELETE /api/nodes/{id}"
+      operationId: "delete_api_nodes_id"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/notify":
+    post:
+      summary: "POST /api/notify"
+      operationId: "post_api_notify"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "notify:send"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/orchestrate":
+    post:
+      summary: "POST /api/orchestrate"
+      operationId: "post_api_orchestrate"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "runs:write"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/orchestration/runs":
+    get:
+      summary: "GET /api/orchestration/runs"
+      operationId: "get_api_orchestration_runs"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "runs:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/orchestration/runs/{id}/tasks":
+    get:
+      summary: "GET /api/orchestration/runs/{id}/tasks"
+      operationId: "get_api_orchestration_runs_id_tasks"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "runs:read"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/pairing":
+    post:
+      summary: "POST /api/pairing"
+      operationId: "post_api_pairing"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "devices:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/pairing/redeem":
+    post:
+      summary: "POST /api/pairing/redeem"
+      operationId: "post_api_pairing_redeem"
+      security: []
+      x-gubern-public: "redeems a one-time pairing code; the code is the credential"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/pipeline/analyze":
+    post:
+      summary: "POST /api/pipeline/analyze"
+      operationId: "post_api_pipeline_analyze"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "runs:write"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/plugins":
+    get:
+      summary: "GET /api/plugins"
+      operationId: "get_api_plugins"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:read"
+      x-gubern-loopback: true
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/presence":
+    get:
+      summary: "GET /api/presence"
+      operationId: "get_api_presence"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/presence/credentials/{id}/revoke":
+    post:
+      summary: "POST /api/presence/credentials/{id}/revoke"
+      operationId: "post_api_presence_credentials_id_revoke"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/presence/enroll":
+    post:
+      summary: "POST /api/presence/enroll"
+      operationId: "post_api_presence_enroll"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/presence/requests/{id}":
+    get:
+      summary: "GET /api/presence/requests/{id}"
+      operationId: "get_api_presence_requests_id"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/research/reports":
+    get:
+      summary: "GET /api/research/reports"
+      operationId: "get_api_research_reports"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "runs:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/research/reports/{name}":
+    get:
+      summary: "GET /api/research/reports/{name}"
+      operationId: "get_api_research_reports_name"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "runs:read"
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/routes":
+    get:
+      summary: "GET /api/routes"
+      operationId: "get_api_routes"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:read"
+      x-gubern-loopback: true
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/runs":
+    get:
+      summary: "GET /api/runs"
+      operationId: "get_api_runs"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "sessions:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/runs/{id}":
+    get:
+      summary: "GET /api/runs/{id}"
+      operationId: "get_api_runs_id"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "sessions:read"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/runs/{id}/cancel":
+    post:
+      summary: "POST /api/runs/{id}/cancel"
+      operationId: "post_api_runs_id_cancel"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:run"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/runs/{id}/changes":
+    get:
+      summary: "GET /api/runs/{id}/changes"
+      operationId: "get_api_runs_id_changes"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "sessions:read"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/runs/{id}/changes/{step}":
+    get:
+      summary: "GET /api/runs/{id}/changes/{step}"
+      operationId: "get_api_runs_id_changes_step"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "sessions:read"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+        - name: step
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/runs/{id}/children":
+    get:
+      summary: "GET /api/runs/{id}/children"
+      operationId: "get_api_runs_id_children"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "sessions:read"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/runs/{id}/events":
+    get:
+      summary: "GET /api/runs/{id}/events"
+      operationId: "get_api_runs_id_events"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "sessions:read"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/runs/{id}/restore":
+    post:
+      summary: "POST /api/runs/{id}/restore"
+      operationId: "post_api_runs_id_restore"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:run"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/runs/{id}/resume":
+    post:
+      summary: "POST /api/runs/{id}/resume"
+      operationId: "post_api_runs_id_resume"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:run"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/runs/{id}/tree":
+    get:
+      summary: "GET /api/runs/{id}/tree"
+      operationId: "get_api_runs_id_tree"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "sessions:read"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/search":
+    get:
+      summary: "GET /api/search"
+      operationId: "get_api_search"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "sessions:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/secrets/status":
+    get:
+      summary: "GET /api/secrets/status"
+      operationId: "get_api_secrets_status"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "security:read"
+      x-gubern-loopback: true
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/session":
+    post:
+      summary: "POST /api/session"
+      operationId: "post_api_session"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: ""
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+    delete:
+      summary: "DELETE /api/session"
+      operationId: "delete_api_session"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: ""
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/session/step-up":
+    post:
+      summary: "POST /api/session/step-up"
+      operationId: "post_api_session_step_up"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: ""
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/skills":
+    get:
+      summary: "GET /api/skills"
+      operationId: "get_api_skills"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/skills/install":
+    post:
+      summary: "POST /api/skills/install"
+      operationId: "post_api_skills_install"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/skills/{name}":
+    get:
+      summary: "GET /api/skills/{name}"
+      operationId: "get_api_skills_name"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:read"
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/skills/{name}/disable":
+    post:
+      summary: "POST /api/skills/{name}/disable"
+      operationId: "post_api_skills_name_disable"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/skills/{name}/enable":
+    post:
+      summary: "POST /api/skills/{name}/enable"
+      operationId: "post_api_skills_name_enable"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/status":
+    get:
+      summary: "Extended node status"
+      operationId: "get_api_status"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:read"
+      x-gubern-loopback: true
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/stepup/challenge":
+    post:
+      summary: "POST /api/stepup/challenge"
+      operationId: "post_api_stepup_challenge"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "approvals:decide"
+      x-gubern-person-only: true
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/team/agents":
+    get:
+      summary: "GET /api/team/agents"
+      operationId: "get_api_team_agents"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/team/status":
+    get:
+      summary: "GET /api/team/status"
+      operationId: "get_api_team_status"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/workspaces":
+    get:
+      summary: "GET /api/workspaces"
+      operationId: "get_api_workspaces"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:read"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+    post:
+      summary: "POST /api/workspaces"
+      operationId: "post_api_workspaces"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "workspaces:manage"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/workspaces/{name}":
+    delete:
+      summary: "DELETE /api/workspaces/{name}"
+      operationId: "delete_api_workspaces_name"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "workspaces:manage"
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/workspaces/{name}/diagnostics":
+    get:
+      summary: "GET /api/workspaces/{name}/diagnostics"
+      operationId: "get_api_workspaces_name_diagnostics"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:read"
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/workspaces/{name}/git":
+    get:
+      summary: "GET /api/workspaces/{name}/git"
+      operationId: "get_api_workspaces_name_git"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:read"
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/workspaces/{name}/git/commit":
+    post:
+      summary: "POST /api/workspaces/{name}/git/commit"
+      operationId: "post_api_workspaces_name_git_commit"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:run"
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/workspaces/{name}/git/diff":
+    get:
+      summary: "GET /api/workspaces/{name}/git/diff"
+      operationId: "get_api_workspaces_name_git_diff"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:read"
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/workspaces/{name}/git/push":
+    post:
+      summary: "POST /api/workspaces/{name}/git/push"
+      operationId: "post_api_workspaces_name_git_push"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:run"
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/api/workspaces/{name}/symbol":
+    get:
+      summary: "GET /api/workspaces/{name}/symbol"
+      operationId: "get_api_workspaces_name_symbol"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "agents:read"
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/dashboard/":
+    get:
+      summary: "GET /dashboard/"
+      operationId: "get_dashboard"
+      security: []
+      x-gubern-public: "the dashboard's static files; every API call it makes is authorized"
+      x-gubern-prefix: true
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/health":
+    get:
+      summary: "Liveness"
+      operationId: "get_health"
+      security: []
+      x-gubern-public: "liveness; no data"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/internal/cluster/apply":
+    post:
+      summary: "POST /internal/cluster/apply"
+      operationId: "post_internal_cluster_apply"
+      security: []
+      x-gubern-public: "cluster replication; HMAC keyed by the cluster secret"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/internal/reload":
+    post:
+      summary: "POST /internal/reload"
+      operationId: "post_internal_reload"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      x-gubern-loopback: true
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/internal/shutdown":
+    post:
+      summary: "POST /internal/shutdown"
+      operationId: "post_internal_shutdown"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:manage"
+      x-gubern-loopback: true
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/metrics":
+    get:
+      summary: "Prometheus exposition"
+      operationId: "get_metrics"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "system:read"
+      x-gubern-loopback: true
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/ready":
+    get:
+      summary: "Readiness aggregate"
+      operationId: "get_ready"
+      security: []
+      x-gubern-public: "readiness; no data"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/studio/":
+    get:
+      summary: "GET /studio/"
+      operationId: "get_studio"
+      security: []
+      x-gubern-public: "Studio (opt-in); its handlers authorize each request"
+      x-gubern-prefix: true
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+    post:
+      summary: "POST /studio/"
+      operationId: "post_studio"
+      security: []
+      x-gubern-public: "Studio (opt-in); its handlers authorize each request"
+      x-gubern-prefix: true
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/v1/chat/completions":
+    post:
+      summary: "OpenAI-compatible chat completions (optional stream)"
+      operationId: "post_v1_chat_completions"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "models:use"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/v1/models":
+    get:
+      summary: "OpenAI-compatible model list"
+      operationId: "get_v1_models"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "models:use"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/v1/responses":
+    post:
+      summary: "POST /v1/responses"
+      operationId: "post_v1_responses"
+      security:
+        - bearer: []
+        - session: []
+      x-gubern-scope: "models:use"
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+  "/webhook/":
+    get:
+      summary: "GET /webhook/"
+      operationId: "get_webhook"
+      security: []
+      x-gubern-public: "proxy webhooks; each route verifies its own signature"
+      x-gubern-prefix: true
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."
+    post:
+      summary: "POST /webhook/"
+      operationId: "post_webhook"
+      security: []
+      x-gubern-public: "proxy webhooks; each route verifies its own signature"
+      x-gubern-prefix: true
+      responses:
+        default:
+          description: "See docs/api.md. Refusals are 401 (no credential), 403 (scope or ownership) or 503 (audit unavailable)."

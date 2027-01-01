@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { KeyRound } from "lucide-react";
-import { setApiKey } from "../data/auth";
+import { signIn } from "../data/auth";
 import { GubernMark } from "./GubernMark";
 
-// SignIn asks for a Gubern API key. It is checked against GET /api/me before
-// it is kept, and stays in this tab only unless "remember" is ticked. The key
-// is never shown again and is sent only to this server.
+// SignIn asks for a Gubern API key once and trades it for a session cookie
+// (12 hours, or 30 days with "remember"). The key itself is not kept in the
+// browser and is sent only to this server.
 export function SignIn() {
   const [key, setKey] = useState("");
   const [remember, setRemember] = useState(false);
@@ -17,16 +17,15 @@ export function SignIn() {
     setError("");
     setBusy(true);
     try {
-      const res = await fetch("/api/me", { headers: { Authorization: `Bearer ${key.trim()}`, Accept: "application/json" } });
-      if (res.status === 401) {
+      const r = await signIn(key, remember);
+      if (!r.ok && r.status === 401) {
         setError("That key was not accepted. Check it, or create a new one with gubern setup.");
         return;
       }
-      if (!res.ok) {
-        setError(`The server answered ${res.status}. Try again in a moment.`);
+      if (!r.ok) {
+        setError(r.message || `The server answered ${r.status}. Try again in a moment.`);
         return;
       }
-      setApiKey(key, remember);
     } catch {
       setError("The server could not be reached.");
     } finally {

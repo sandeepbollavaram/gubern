@@ -2,6 +2,7 @@ package healing
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -206,3 +207,38 @@ func TestRecovery_UnmatchedEventNoOp(t *testing.T) {
 }
 
 func contains(s, sub string) bool { return strings.Contains(s, sub) }
+
+type silentNotifier struct{}
+
+func (silentNotifier) Send(context.Context, string, string, string) error { return ErrNotDelivered }
+
+type resultAudit struct{ results []string }
+
+func (a *resultAudit) Append(_ context.Context, _, _, _ string, detail map[string]any) error {
+	a.results = append(a.results, fmt.Sprint(detail["result"]))
+	return nil
+}
+
+// The record says what happened: an alert that reached nobody wasn't a
+// notification, and an action this server can't do is a failure.
+func TestRecovery_RecordsAreHonest(t *testing.T) {
+	for name, n := range map[string]Notifier{"no notifier": nil, "no channel": silentNotifier{}} {
+		a := &resultAudit{}
+		m := NewRecoveryManager([]RecoveryRule{{CheckName: "api", Action: ActionNotify}}, n, a, RecoveryDeps{})
+		if err := m.Handle(context.Background(), failEvent("api")); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if len(a.results) != 1 || !strings.HasPrefix(a.results[0], "recorded only") {
+			t.Errorf("%s: recorded %q", name, a.results)
+		}
+	}
+	for _, action := range []RecoveryAction{ActionReloadConfig, ActionRestartRoute, ActionRunScript, ActionScaleUp, "other"} {
+		m := NewRecoveryManager([]RecoveryRule{{CheckName: "api", Action: action}}, nil, nil, RecoveryDeps{})
+		if err := m.Handle(context.Background(), failEvent("api")); !errors.Is(err, ErrNotAvailable) {
+			t.Errorf("%s: %v, want ErrNotAvailable", action, err)
+		}
+		if st := m.Stats(); st.ActionsFailed != 1 {
+			t.Errorf("%s: %d failures counted", action, st.ActionsFailed)
+		}
+	}
+}

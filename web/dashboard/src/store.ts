@@ -25,6 +25,8 @@ interface Prefs {
   effort: "low" | "medium" | "high" | "max";
   mode: Mode;
   workspace: string;
+  /** The chat mode sent with messages (R3): "" lets the server decide. */
+  access: "" | "ask" | "assist" | "operate";
 }
 
 const PREFS_KEY = "gubern.prefs.v1";
@@ -36,6 +38,7 @@ const DEFAULT_PREFS: Prefs = {
   effort: "medium",
   mode: "agent",
   workspace: "~/gubern",
+  access: "",
 };
 
 function loadPrefs(): Prefs {
@@ -65,6 +68,10 @@ export function applyTheme(theme: ThemePref) {
 interface UIState extends Prefs {
   setPref: <K extends keyof Prefs>(key: K, value: Prefs[K]) => void;
   toggleRail: () => void;
+
+  /** On narrow screens the rail is a drawer; this is whether it's open. */
+  drawerOpen: boolean;
+  setDrawer: (open: boolean) => void;
 
   panel: PanelContent | null;
   openPanel: (p: PanelContent) => void;
@@ -99,10 +106,14 @@ export const useUIStore = create<UIState>((set, get) => ({
       effort: s.effort,
       mode: s.mode,
       workspace: s.workspace,
+      access: s.access,
     });
     if (key === "theme") applyTheme(value as ThemePref);
   },
   toggleRail: () => get().setPref("railCollapsed", !get().railCollapsed),
+
+  drawerOpen: false,
+  setDrawer: (open) => set({ drawerOpen: open }),
 
   panel: null,
   openPanel: (p) => set({ panel: p }),

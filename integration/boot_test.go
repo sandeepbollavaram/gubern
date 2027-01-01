@@ -83,7 +83,7 @@ func TestBoot_RejectsInvalidConfig(t *testing.T) {
 	bin := testutil.BuildBinary(t)
 	cfg := testutil.WriteTestConfig(t, testutil.InvalidConfig)
 
-	out, code := testutil.RunBinary(t, bin, "start", "--config", cfg)
+	out, code, apiAddr := testutil.RunBinaryIsolated(t, bin, "start", "--config", cfg)
 	if code != 1 {
 		t.Errorf("exit code = %d, want 1\n%s", code, out)
 	}
@@ -91,11 +91,13 @@ func TestBoot_RejectsInvalidConfig(t *testing.T) {
 		t.Errorf("output should mention invalid field 'name':\n%s", out)
 	}
 
-	// After a failed start, nothing should be listening on the API port.
+	// After a failed start, nothing should be listening on the API port this
+	// run was given (never the default :9090, which a developer's own server
+	// may hold).
 	// Uses a bounded client: this call is the one that took the whole suite
 	// down with `panic: test timed out` when the port behaved unexpectedly,
 	// because http.Get has no timeout.
-	if resp, err := testutil.Client().Get("http://127.0.0.1:9090/health"); err == nil {
+	if resp, err := testutil.Client().Get(apiAddr + "/health"); err == nil {
 		_ = resp.Body.Close()
 		t.Error("server should not be listening after invalid-config failure")
 	}

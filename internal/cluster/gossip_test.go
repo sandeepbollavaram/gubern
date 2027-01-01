@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"io"
+	"math/rand/v2"
 	"net"
 	"strconv"
 	"testing"
@@ -16,28 +17,51 @@ import (
 // another port is tried when it fails.
 func freeUDPPort(t *testing.T) int {
 	t.Helper()
-	// Ask for the UDP port first: the OS only hands out UDP ports it will let
-	// us bind. Starting from TCP failed 50 times in a row on Windows under
-	// load, because consecutive ephemeral TCP ports fell inside one of the
-	// UDP ranges Hyper-V reserves.
-	var lastErr error
-	for range 50 {
-		u, err := net.ListenPacket("udp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		port := u.LocalAddr().(*net.UDPAddr).Port
-		l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-		_ = u.Close()
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		_ = l.Close()
+	// First ask the OS for an ephemeral UDP port: it only hands out UDP ports
+	// it will let us bind, and on Linux and macOS the TCP side is then free
+	// too.
+	u, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := u.LocalAddr().(*net.UDPAddr).Port
+	_ = u.Close()
+	if bothFree(port) == nil {
 		return port
 	}
-	t.Fatalf("no port free for both TCP and UDP after 50 tries: %v", lastErr)
+	// Windows hands out ephemeral ports sequentially, and the reserved TCP and
+	// UDP ranges differ and are hundreds of ports wide (for example TCP
+	// 63655-64254 while UDP has none there). Once the UDP sequence is inside
+	// a reserved TCP range, every next ephemeral port is too, so retrying the
+	// OS (in either order) can fail 50 times in a row. Random candidates
+	// across the dynamic range escape any single reserved block.
+	var lastErr error
+	for range 100 {
+		port := 49152 + rand.IntN(65535-49152+1)
+		if lastErr = bothFree(port); lastErr == nil {
+			return port
+		}
+	}
+	t.Fatalf("no port free for both TCP and UDP after 100 random tries: %v", lastErr)
 	return 0
+}
+
+// bothFree reports whether port can be bound on loopback for both UDP and
+// TCP right now. Any bind error counts as "not free", including WSAEACCES
+// ("forbidden by its access permissions") for ports in a Windows excluded
+// range.
+func bothFree(port int) error {
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	u, err := net.ListenPacket("udp", addr)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = u.Close() }()
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	return l.Close()
 }
 
 // newGossipNode builds a single gossip node bound to loopback on a free port.

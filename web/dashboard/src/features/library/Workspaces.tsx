@@ -1,4 +1,7 @@
 import { useState } from "react";
+import { Code2, GitBranch } from "lucide-react";
+import { Link } from "react-router";
+import { GitPanel } from "./GitPanel";
 import {
   Check,
   Folder,
@@ -32,6 +35,7 @@ import { PageHeader } from "./PageHeader";
 // word for word, so the page never claims more than the platform does.
 
 export function Workspaces() {
+  const [gitOpen, setGitOpen] = useState<string | undefined>();
   const { data, isLoading, error, refetch } = useWorkspaceList();
   const canManage = useCan("workspaces:manage");
   const [adding, setAdding] = useState(false);
@@ -94,10 +98,8 @@ export function Workspaces() {
               ) : (
                 <ul className="divide-y divide-border rounded-xl border border-border bg-surface">
                   {data.workspaces.map((w) => (
-                    <li
-                      key={w.name}
-                      className="flex items-center gap-3 px-4 py-3"
-                    >
+                    <li key={w.name}>
+                    <div className="flex items-center gap-3 px-4 py-3">
                       <Folder
                         className={cx(
                           "h-4 w-4 shrink-0",
@@ -122,6 +124,26 @@ export function Workspaces() {
                           {w.path}
                         </p>
                       </div>
+                      {w.exists && (
+                        <Link
+                          to={`/workspaces/${encodeURIComponent(w.name)}`}
+                          className="flex h-8 items-center gap-1.5 rounded px-2 text-[12px] text-muted hover:bg-accent hover:text-foreground"
+                        >
+                          <Code2 className="h-4 w-4" aria-hidden />
+                          Open in Studio
+                        </Link>
+                      )}
+                      {w.exists && (
+                        <button
+                          type="button"
+                          onClick={() => setGitOpen(gitOpen === w.name ? undefined : w.name)}
+                          aria-expanded={gitOpen === w.name}
+                          className="flex h-8 cursor-pointer items-center gap-1.5 rounded px-2 text-[12px] text-muted hover:bg-accent hover:text-foreground"
+                        >
+                          <GitBranch className="h-4 w-4" aria-hidden />
+                          Git
+                        </button>
+                      )}
                       {canManage && !w.isDefault && (
                         <IconButton
                           label={`Remove ${w.name}`}
@@ -130,6 +152,12 @@ export function Workspaces() {
                           <Trash2 className="h-4 w-4" />
                         </IconButton>
                       )}
+                    </div>
+                    {gitOpen === w.name && (
+                      <div className="px-4 pb-3">
+                        <GitPanel workspace={w.name} />
+                      </div>
+                    )}
                     </li>
                   ))}
                 </ul>

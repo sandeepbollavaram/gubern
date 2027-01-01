@@ -31,7 +31,30 @@ func Handler() http.Handler {
 	}
 
 	fileServer := http.FileServer(http.FS(sub))
-	return http.StripPrefix("/dashboard/", spaHandler(sub, fileServer))
+	return withSecurityHeaders(http.StripPrefix("/dashboard/", spaHandler(sub, fileServer)))
+}
+
+// contentSecurityPolicy allows only this origin's own scripts, styles,
+// fonts and API, and images from here or inline data (agent browser
+// screenshots). No page may frame the dashboard. Styles allow inline
+// attributes, which charts set; scripts never run inline.
+const contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+	"img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; " +
+	"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
+// withSecurityHeaders sets the browser protections on every dashboard
+// response.
+func withSecurityHeaders(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hd := w.Header()
+		hd.Set("Content-Security-Policy", contentSecurityPolicy)
+		hd.Set("X-Content-Type-Options", "nosniff")
+		hd.Set("X-Frame-Options", "DENY")
+		hd.Set("Referrer-Policy", "no-referrer")
+		hd.Set("Cross-Origin-Opener-Policy", "same-origin")
+		hd.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		h.ServeHTTP(w, r)
+	})
 }
 
 // spaHandler serves a file when it exists, otherwise falls back to index.html.

@@ -185,7 +185,9 @@ the files. A paired phone can decide it with step-up. The restore puts back
 only the files the run's checkpoints changed after that step, as they were
 then; files the run created are removed. Edits made after the run are left
 alone, as are files the run never touched. The result is recorded as a new
-checkpoint. Audit actions: `run.restore_requested` and `run.restored`.
+checkpoint. Audit actions: `run.restore_requested`, `run.restore.intent`,
+`run.restored`, `run.restore_failed` and `run.restore_refused` (the workspace was
+removed meanwhile).
 
 ## OpenAI-compatible API
 

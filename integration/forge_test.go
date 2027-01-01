@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -50,9 +51,23 @@ func TestForge_DisabledWithoutAIGateway(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET /api/forge/jobs: %v", err)
 	}
+	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusServiceUnavailable {
-		t.Errorf("forge disabled (no AI key) should return 503, got %d", resp.StatusCode)
+	// Listing with Forge disabled: no builds, and it says so (M-8).
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"configured":false`) {
+		t.Errorf("forge disabled list = %d %s, want 200 with configured false", resp.StatusCode, body)
+	}
+	// Starting a build with Forge disabled is refused.
+	breq, _ := http.NewRequest(http.MethodPost, p.APIAddr+"/api/forge/build", strings.NewReader(`{"prompt":"x"}`))
+	breq.Header.Set("X-API-Key", secret)
+	breq.Header.Set("Content-Type", "application/json")
+	bresp, err := http.DefaultClient.Do(breq)
+	if err != nil {
+		t.Fatalf("POST /api/forge/build: %v", err)
+	}
+	_ = bresp.Body.Close()
+	if bresp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("forge disabled build = %d, want 503", bresp.StatusCode)
 	}
 
 	// The server must remain healthy despite forge being disabled.

@@ -25,7 +25,21 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	s.reloadMu.Lock()
 	info.LastReload = s.lastReload
 	s.reloadMu.Unlock()
+	info.Machine = s.Machine()
 	s.writeJSON(w, http.StatusOK, info)
+}
+
+// handleRoutes returns each route's live health (GET /api/routes): the same
+// list /health shows loopback callers, for authenticated clients such as the
+// phone, which /health keeps it from.
+func (s *Server) handleRoutes(w http.ResponseWriter, _ *http.Request) {
+	routes := []RouteHealth{}
+	if s.routeStats != nil {
+		if r := s.routeStats(); r != nil {
+			routes = r
+		}
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"routes": routes})
 }
 
 // ReloadStatus is the outcome of the most recent config reload.

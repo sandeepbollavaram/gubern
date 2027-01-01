@@ -80,6 +80,11 @@ type RouteStats struct {
 	Active   int64
 	Total    int64
 	Backends int
+	// BackendHealth is each backend's state on HTTP routes (nil otherwise).
+	BackendHealth []proxyhttp.BackendHealth
+	// Traffic is the route's measured requests over the recent window (HTTP
+	// routes; nil otherwise).
+	Traffic *proxyhttp.Traffic
 }
 
 // route is one configured route plus its live listener.
@@ -90,6 +95,8 @@ type route struct {
 	backends int
 	run      func(context.Context) error
 	stats    func() (active, total int64)
+	health   func() []proxyhttp.BackendHealth
+	traffic  func() proxyhttp.Traffic
 }
 
 // Manager owns all data-plane listeners derived from the config.
@@ -130,6 +137,9 @@ func NewManager(cfg ManagerConfig) (*Manager, error) {
 
 // buildRoute constructs the listener closure and stats accessor for one route.
 func (m *Manager) buildRoute(rc config.Route) (*route, error) {
+	if rc.IdleTimeout != "" && rc.Protocol != "grpc" {
+		return nil, errors.New("idle_timeout is for grpc routes only")
+	}
 	switch rc.Protocol {
 	case "tcp":
 		return m.buildTCP(rc)
@@ -141,6 +151,8 @@ func (m *Manager) buildRoute(rc config.Route) (*route, error) {
 		return m.buildHTTP(rc, true)
 	case "h3":
 		return m.buildH3(rc)
+	case "grpc":
+		return m.buildGRPC(rc)
 	default:
 		return nil, fmt.Errorf("unknown protocol %q", rc.Protocol)
 	}
@@ -214,6 +226,7 @@ func (m *Manager) buildHTTP(rc config.Route, useTLS bool) (*route, error) {
 		Timeout:      parseTimeout(rc.Timeout),
 		HookChain:    hookChain,
 		RouteName:    rc.Name,
+		HealthCheck:  healthCheckConfig(rc.HealthCheck),
 	})
 	if err != nil {
 		return nil, err
@@ -264,12 +277,103 @@ func (m *Manager) buildHTTP(rc config.Route, useTLS bool) (*route, error) {
 	}
 	return &route{
 		cfg: rc, protocol: proto, listen: srvCfg.Addr, backends: len(rc.Backends),
-		run: srv.ListenAndServe,
+		run: func(ctx context.Context) error {
+			go handler.RunHealthChecks(ctx)
+			return srv.ListenAndServe(ctx)
+		},
 		stats: func() (int64, int64) {
 			s := srv.Stats()
 			return s.ActiveConns, s.TotalReqs
 		},
+		health:  handler.BackendHealth,
+		traffic: handler.Traffic,
 	}, nil
+}
+
+// buildGRPC is an https listener for gRPC: TLS and HTTP/2 on the edge,
+// cleartext HTTP/2 to the backends, with the same edge, rate limit, metrics,
+// policy and mTLS chain as any other L7 route. Refusals are answered as gRPC
+// statuses, and calls are not bound by the server's read and write timeouts.
+func (m *Manager) buildGRPC(rc config.Route) (*route, error) {
+	if m.cfg.TLS == nil {
+		return nil, errors.New("grpc route requires a TLS manager")
+	}
+	// Plugin hooks read the request body before forwarding, which would hold
+	// a stream up forever. Refuse rather than skip them silently.
+	if len(rc.Plugins) > 0 {
+		return nil, errors.New("plugins are not supported on grpc routes")
+	}
+	proxy, err := proxygateway.NewGRPCProxy(proxygateway.GRPCProxyConfig{
+		Backends: routeToHTTPBackends(rc.Backends),
+		// Only an explicit timeout applies: the default would cut streams.
+		Timeout:     parseTimeout(rc.Timeout),
+		IdleTimeout: parseTimeout(rc.IdleTimeout),
+		Logger:      m.log,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	router := proxyhttp.NewRouter()
+	router.Handle(routePattern(rc), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !proxygateway.IsGRPC(r) {
+			http.Error(w, "this route serves gRPC only", http.StatusUnsupportedMediaType)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+
+	tc, err := m.l7TLSConfig(rc)
+	if err != nil {
+		return nil, err
+	}
+	srvCfg := proxyhttp.ServerConfig{Addr: m.listenAddr(rc.Listen), Router: router, TLSConfig: tc}
+	if m.cfg.PolicyEngine != nil {
+		srvCfg.PolicyMiddleware = routePolicyMiddleware(m.cfg.PolicyEngine, rc.Name)
+	}
+	edge := m.edgeMiddleware(rc)
+	statuses := proxygateway.GRPCStatusMiddleware()
+	srvCfg.EdgeMiddleware = func(next http.Handler) http.Handler {
+		if edge != nil {
+			next = edge(next)
+		}
+		return statuses(next)
+	}
+	if m.cfg.Metrics != nil {
+		srvCfg.ObsMiddleware = m.obsMiddleware(rc.Name)
+	}
+	srv := proxyhttp.NewServer(srvCfg)
+
+	return &route{
+		cfg: rc, protocol: "grpc", listen: srvCfg.Addr, backends: len(rc.Backends),
+		run: func(ctx context.Context) error {
+			if rc.HealthCheck != nil {
+				iv, _ := time.ParseDuration(rc.HealthCheck.Interval)
+				go proxy.RunHealthChecks(ctx, iv)
+			}
+			defer proxy.Close()
+			return srv.ListenAndServe(ctx)
+		},
+		stats: func() (int64, int64) {
+			s := srv.Stats()
+			return s.ActiveConns, s.TotalReqs
+		},
+		health:  proxy.BackendHealth,
+		traffic: proxy.Traffic,
+	}, nil
+}
+
+// healthCheckConfig turns a route's health_check into the proxy's (nil when
+// the route has none). An unparsable interval falls back to 10 s.
+func healthCheckConfig(hc *config.HealthCheck) *proxyhttp.HealthCheckConfig {
+	if hc == nil || hc.Path == "" {
+		return nil
+	}
+	iv, err := time.ParseDuration(hc.Interval)
+	if err != nil || iv <= 0 {
+		iv = 10 * time.Second
+	}
+	return &proxyhttp.HealthCheckConfig{Path: hc.Path, Interval: iv}
 }
 
 // l7TLSConfig returns the edge TLS config for an https/h3 route. With
@@ -406,6 +510,7 @@ func (m *Manager) buildH3(rc config.Route) (*route, error) {
 		Timeout:      parseTimeout(rc.Timeout),
 		HookChain:    hookChain,
 		RouteName:    rc.Name,
+		HealthCheck:  healthCheckConfig(rc.HealthCheck),
 	})
 	if err != nil {
 		return nil, err
@@ -441,11 +546,16 @@ func (m *Manager) buildH3(rc config.Route) (*route, error) {
 	}
 	return &route{
 		cfg: rc, protocol: "h3", listen: m.listenAddr(rc.Listen), backends: len(rc.Backends),
-		run: ds.ListenAndServe,
+		run: func(ctx context.Context) error {
+			go handler.RunHealthChecks(ctx)
+			return ds.ListenAndServe(ctx)
+		},
 		stats: func() (int64, int64) {
 			s := ds.Stats()
 			return s.TCP.ActiveConns, s.TCP.TotalReqs
 		},
+		health:  handler.BackendHealth,
+		traffic: handler.Traffic,
 	}, nil
 }
 
@@ -510,14 +620,22 @@ func (m *Manager) Stats() []RouteStats {
 	out := make([]RouteStats, 0, len(m.routes))
 	for _, r := range m.routes {
 		active, total := r.stats()
-		out = append(out, RouteStats{
+		rs := RouteStats{
 			Name:     r.cfg.Name,
 			Protocol: r.protocol,
 			Listen:   r.listen,
 			Active:   active,
 			Total:    total,
 			Backends: r.backends,
-		})
+		}
+		if r.traffic != nil {
+			t := r.traffic()
+			rs.Traffic = &t
+		}
+		if r.health != nil {
+			rs.BackendHealth = r.health()
+		}
+		out = append(out, rs)
 	}
 	return out
 }

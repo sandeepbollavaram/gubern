@@ -34,6 +34,10 @@ const (
 	DevopsRun        Scope = "devops:run"
 	ModelsUse        Scope = "models:use"
 	NotifySend       Scope = "notify:send"
+	// NodesConnect lets an execution node poll for approved calls and report
+	// results (E10). Only a node's own service principal holds it; no role
+	// template grants it.
+	NodesConnect Scope = "nodes:connect"
 
 	// Reserved for milestones F and H. They are valid in grants (so a grant
 	// made ahead of time survives the upgrade) but no route uses them yet.
@@ -50,10 +54,12 @@ var Active = []Scope{
 	SystemRead, SystemManage, AuditRead, SecurityRead, IdentityManage, WorkspacesManage,
 	AgentsRead, AgentsRun, SessionsRead, ApprovalsRead, ApprovalsDecide,
 	RunsRead, RunsWrite, DevopsRead, DevopsRun, ModelsUse, NotifySend,
+	FilesRead, FilesWrite, // PC files from devices (D-FILES1), behind the owner's switch
+	NodesConnect, // execution nodes (E10), behind nodes.enabled
 }
 
 // Reserved lists scopes accepted in grants ahead of the routes that use them.
-var Reserved = []Scope{FilesRead, FilesWrite, DevicesRead, DevicesManage, IntegrationsRead, IntegrationsManage}
+var Reserved = []Scope{DevicesRead, DevicesManage, IntegrationsRead, IntegrationsManage}
 
 // Known reports whether s is an active or reserved scope.
 func Known(s Scope) bool {
@@ -74,6 +80,10 @@ func Known(s Scope) bool {
 // approval is a human's act: an automation that could approve would defeat the
 // approval step (ADR-A4).
 func PersonOnly(s Scope) bool { return s == ApprovalsDecide }
+
+// MachineOnly reports whether only a service principal may hold s: it is a
+// machine's identity, never a person's.
+func MachineOnly(s Scope) bool { return s == NodesConnect }
 
 // Resource values on a grant.
 const (
@@ -140,6 +150,7 @@ const (
 	ReasonUnauthenticated = "unauthenticated"
 	ReasonInactive        = "inactive"
 	ReasonNotPerson       = "not-a-person"
+	ReasonNotMachine      = "not-a-machine"
 	ReasonMissingScope    = "missing-scope"
 	ReasonOutOfBoundary   = "out-of-boundary"
 	ReasonUnknownScope    = "unknown-scope"
@@ -159,6 +170,8 @@ func Decide(sub *Subject, scope Scope, res *Resource, now time.Time) Decision {
 		return deny(ReasonUnknownScope)
 	case PersonOnly(scope) && sub.Kind != Person:
 		return deny(ReasonNotPerson)
+	case MachineOnly(scope) && sub.Kind != Service:
+		return deny(ReasonNotMachine)
 	}
 	held := false
 	for _, g := range sub.Grants {
@@ -216,7 +229,7 @@ func Template(role string, kind Kind) []Grant {
 	var gs []Grant
 	add := func(resource string, scopes ...Scope) {
 		for _, s := range scopes {
-			if PersonOnly(s) && kind != Person {
+			if MachineOnly(s) || (PersonOnly(s) && kind != Person) {
 				continue
 			}
 			gs = append(gs, Grant{Scope: s, Resource: resource})

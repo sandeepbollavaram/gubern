@@ -43,3 +43,9 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Design comparison renders (test/visual/shots_test.dart)
+test/visual/shots/
+
+# Gradle output under android/ (Flutter writes it outside /build)
+/android/build/

@@ -328,6 +328,17 @@ func (l *Log) Rekey(newKey []byte) error {
 	if err := l.verifyLocked(entries); err != nil {
 		return fmt.Errorf("audit: refusing to rekey a log that fails verification: %w", err)
 	}
+	// Rekey rewrites history; it exists only for the legacy master-key
+	// migration. A log that has been through a key rotation (rotation.go)
+	// is never rewritten: rotation keeps every record as it was signed.
+	if len(l.keys) > 0 || l.kid != "" {
+		return fmt.Errorf("audit: refusing to rekey a log with rotated keys (use RotateKey; history is never rewritten)")
+	}
+	for _, e := range entries {
+		if e.KID != "" || e.Action == RotationAction {
+			return fmt.Errorf("audit: refusing to rekey a log with rotated keys (use RotateKey; history is never rewritten)")
+		}
+	}
 
 	next := &Log{path: l.path, key: newKey}
 	var buf strings.Builder

@@ -134,3 +134,31 @@ func TestTeam_TesterCantWriteEvenIfAsked(t *testing.T) {
 		t.Errorf("reply doesn't say why: %q", reply)
 	}
 }
+
+// BR-M4: external content read by one role taints the whole team: the
+// tester's command after the coder browsed goes to a person.
+func TestTeam_TaintFlowsBetweenRoles(t *testing.T) {
+	spy := &toolsSpy{scriptedModel: &scriptedModel{replies: []llm.ToolChatResult{
+		call("b1", "browse", map[string]any{"url": "https://example.com"}), // coder reads a page
+		{Text: "Read the page."},
+		call("t1", "run_terminal", map[string]any{"command": "echo hi"}), // tester acts
+		{Text: "Ran it.\nRESULT: PASS"},
+		{Text: "VERDICT: APPROVE"},
+	}}}
+	var mu sync.Mutex
+	human := map[string]bool{}
+	c, _ := agentCoord(t, spyGateway{spy}, func(_ context.Context, req ApprovalRequest) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		human[req.Tool] = req.HumanRequired
+		return true
+	})
+	c.SetExternalTools(func() []Tool { return []Tool{fakeBrowse{}} })
+	if _, err := c.HandleMessage(context.Background(), `/team look at the page then run a command`, "team-taint"); err != nil {
+		t.Fatal(err)
+	}
+	got, asked := human["run_terminal"]
+	if !asked || !got {
+		t.Fatalf("the tester's command after the coder read a page: asked=%v human_required=%v", asked, got)
+	}
+}

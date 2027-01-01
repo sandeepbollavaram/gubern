@@ -531,6 +531,42 @@ Updated 2026-11-08 04:35 IST. Local commits only.
 
 **MCP reconnect:** done (`d0cff2e`). A dropped connector reconnects with back-off; `go test -race` passes on Linux.
 
-**Next: O (browser), which needs decision D5 (Node/Playwright as an optional dependency).** Switching the Windows default to AppContainer also waits on a decision (§17 of the AppContainer doc).
+**O: browser ladder, rungs 1–2. Done.** D5 was decided: Go-only, with chromedp.
+- **Rung 1, `web_fetch`** (`c5f03a3`): hardened fetch, approval-gated; blocked when network is off.
+- **Rung 2, `browse`** (`919c93d`, `d21d0b8`): opt-in.
+  - A fresh profile per visit, downloads denied.
+  - All traffic goes through a pinned-dial proxy that refuses internal addresses, plus the browser's own background traffic.
+  - Each visit is a `browser_step` event with a screenshot, shown in the dashboard chat.
+- **Tested with the real Chrome:**
+  - internal subrequests blocked and internal targets refused;
+  - downloads denied and the profile removed;
+  - no phoning home for `about:blank`;
+  - removing the proxy fails the tests.
+- **Live on the real server:** the visit asked a MEDIUM approval and recorded a screenshot.
+- **Gaps:**
+  - one background `www.google.com` request can slip in after the page opens;
+  - the browser runs under Chrome's sandbox, not Gubern's;
+  - no click/type actions yet;
+  - the mobile browser-step card is unit-tested only (connectors panel seen on the emulator; `42d5743`).
+- **Rung 3** (accessibility tree) stays deferred.
+
+**N addition: MCP circuit breaker and per-connector rate limit (plan §9).**
+- Five transport failures in a row pause a connector for 30 s, then a trial call decides.
+- Calls are capped per minute (default 60).
+- Shown in the dashboard Connectors page and the app's Operate panel.
+- **Tests:** a state-machine test and a rate test with a fake clock, plus an end-to-end test where a timing-out tool trips the breaker and the next call fails at once.
+- **Plan §9 done (2026-11-09):** a circuit breaker per AI provider (`internal/messaging/provider_breaker.go`; 5 outage failures, 30 s pause, one trial call) on the buffered, streaming and tool-calling paths. `GET /api/ai/cost` lists each provider's breaker; the dashboard Home status line and the app's Operate spend panel show a paused provider. The proxy-backend breaker is part of Track P.
+
+**Track P (started 2026-11-09).** Code freeze for everything: Jan 1, 2027.
+- **P.1 done:** Raft log, stable store and snapshots on disk (raft-boltdb v2 on bbolt 1.4, file snapshots), no re-bootstrap when state exists, server dir `<cache>/gubern/raft/<cluster>` or `GUBERN_RAFT_DIR`. Restart tests (log replay and from a snapshot) with a mutation check.
+- **P.2a done:** replication framework (`internal/cluster/replicate.go`, design `track-p2-replicated-state.md`): commands in the Raft log, leader-stamped time, coded errors across nodes, per-store snapshots, follower read-your-writes, forwarding over HTTP with an HMAC (`forward.go`).
+- **P.2b done:** approvals replicated (create, decide, cancel, expire, orphans); hooks and audit only on the owning node; the server wires it in cluster mode, which now requires `GUBERN_CLUSTER_SECRET`.
+- **P.2c done:** identity replicated as recorded SQL with row-count checks (`internal/identity/journal.go`), API keys as hashed put/revoke (`internal/auth/replicate.go`), a read barrier (`Replicator.Sync`) before writes that read, seeding from the bootstrap node, and cluster startup that flushes startup keys and binds keys once a leader exists.
+- **P.4 done:** HTTP/HTTPS/H3 routes keep failing backends out of rotation (`internal/proxy/http/outlier.go`): passive outlier ejection with a breaker per backend (5 failures in a row → out 30 s, doubling to 5 min, one trial request, never more than half the backends), and the route's `health_check`, which the proxy previously ignored, now actively probes each backend in parallel. Backend states reach `/health` and the dashboard Routes page, whose health dot was hard-coded green.
+- **P.3 done:** a replicated run registry (`internal/runs`): each logged run is registered with its node, a lease renewed every 5 s (20 s long) and its latest checkpoint. When a node leaves, the run's new home is the session's rendezvous-hash node among the live ones; that node claims it (a conditional write only one claim wins) and resumes it from the checkpoint (`api.ResumeDetached`). A manual resume after a restart must win the same claim. Approvals gained `consumed_by`: the run that waited claims its decision, and a resumed run reuses a decision made for the identical action, each once.
+- **P.5 gate passed** (`internal/runs/gate_test.go`): three Raft nodes; the leader runs a task waiting for an approval and is killed; the decision is made on a survivor; the run resumes on exactly one survivor (the session's home) and the action runs exactly once; a late use of the decision by the dead run is refused. Mutations (both survivors taking over with an unconditional claim) fail it.
+- **Track P complete.** Not yet: a multi-process gate with real gubern binaries, replicating the event and audit logs, and leader-routed reads.
+
+**Next:** Track P.2, and the open decisions: switching the Windows default to AppContainer, and the network default.
 
 Then Phase 5: N (MCP client and connectors).

@@ -36,7 +36,10 @@ var (
 	ntResumeProcess = ntdll.NewProc("NtResumeProcess")
 )
 
-type jobSandbox struct{ cfg Config }
+type jobSandbox struct {
+	cfg    Config
+	reason string
+}
 
 func newPlatform(cfg Config) (Sandbox, error) {
 	if err := ntResumeProcess.Find(); err != nil {
@@ -50,7 +53,11 @@ func newPlatform(cfg Config) (Sandbox, error) {
 	_ = windows.CloseHandle(j)
 	job := &jobSandbox{cfg: cfg}
 	if cfg.Windows == "appcontainer" {
-		return newAppContainer(cfg, job)
+		box, err := newAppContainer(cfg, job)
+		if err == nil || cfg.Mode != ModeAuto {
+			return box, err
+		}
+		job.reason = "AppContainer unavailable, using Job Object: " + err.Error()
 	}
 	return job, nil
 }
@@ -59,7 +66,7 @@ func (s *jobSandbox) Info() Info {
 	in := Info{
 		Adapter: "job-object", Level: LevelContained, Platform: "Windows", Mode: s.cfg.Mode,
 		// A job can't fence the network, whatever the configured default.
-		Network: "not enforced",
+		Network: "not enforced", Reason: s.reason,
 		Enforced: []string{
 			"every process the command starts is killed with it",
 			"at most " + strconv.Itoa(s.cfg.MaxProcesses) + " processes",

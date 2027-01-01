@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -21,6 +22,9 @@ import (
 var DefaultDeviceScopes = []authz.Scope{
 	authz.SystemRead, authz.AgentsRead, authz.AgentsRun, authz.SessionsRead,
 	authz.ApprovalsRead, authz.ApprovalsDecide, authz.RunsRead, authz.DevicesRead,
+	// PC files (D-FILES1): usable only while the owner's switch at the PC
+	// is on, and only as far as it allows (read, or read and write).
+	authz.FilesRead, authz.FilesWrite,
 }
 
 const resDevice = "device"
@@ -65,7 +69,7 @@ type pairingRequest struct {
 // pairingBaseURL is the address a device should use: GUBERN_PUBLIC_URL, or
 // the address this request reached.
 func pairingBaseURL(r *http.Request) string {
-	if v := strings.TrimRight(os.Getenv("GUBERN_PUBLIC_URL"), "/"); v != "" {
+	if v := PublicURL(); v != "" {
 		return v
 	}
 	scheme := "http"
@@ -73,6 +77,40 @@ func pairingBaseURL(r *http.Request) string {
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host
+}
+
+// devicePairingTarget is the address and certificate fingerprint a paired
+// device should use. With the TLS listener on, that is the listener (at
+// GUBERN_PUBLIC_URL, the host the request named, or this machine's LAN
+// address) and its pinned fingerprint. Without it, the plain address is all
+// there is, and the warning says why a phone off this machine can't use it.
+func (s *Server) devicePairingTarget(r *http.Request) (base, fingerprint, warning string) {
+	if s.mgmtTLS == nil {
+		fp := os.Getenv("GUBERN_API_TLS_FINGERPRINT") // TLS terminated elsewhere (pre-R2 setups)
+		base = pairingBaseURL(r)
+		if fp == "" {
+			warning = "This server has no TLS listener, so a phone on another device can't pair with it " +
+				"(the app refuses plain HTTP off this machine). Set GUBERN_API_TLS_LISTEN, for example " +
+				"0.0.0.0:9443, and restart Gubern."
+		}
+		return base, fp, warning
+	}
+	fingerprint = s.mgmtTLS.Fingerprint
+	if v := publicURLs(); len(v) > 0 {
+		return v[0], fingerprint, ""
+	}
+	host := r.Host
+	if h, _, err := net.SplitHostPort(r.Host); err == nil {
+		host = h
+	}
+	if ip := net.ParseIP(host); host == "" || host == "localhost" || (ip != nil && ip.IsLoopback()) {
+		host = lanAddress()
+	}
+	if host == "" {
+		return "https://" + net.JoinHostPort("127.0.0.1", s.tlsPort()), fingerprint,
+			"No network address found for this machine; a phone can't reach 127.0.0.1. Set GUBERN_PUBLIC_URL."
+	}
+	return "https://" + net.JoinHostPort(host, s.tlsPort()), fingerprint, ""
 }
 
 // handlePairingCreate serves POST /api/pairing: a single-use code bound to a
@@ -129,6 +167,11 @@ func (s *Server) handlePairingCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		scopes = kept
 	}
+	// A pairing code lets a new device or person in: its audit record is
+	// written first, or no code is made (D19; E3 review F7).
+	if !s.requireAudit(w, r, "pairing.create.intent", "principal:"+target, map[string]any{"purpose": req.Purpose, "label": req.Label, "scopes": scopes}) {
+		return
+	}
 	pr, code, err := s.identity.CreatePairing(target, req.Purpose, req.Label, scopes, sub.ID, pairingTTL())
 	if err != nil {
 		if errors.Is(err, identity.ErrInvalid) || errors.Is(err, identity.ErrNotFound) {
@@ -141,11 +184,31 @@ func (s *Server) handlePairingCreate(w http.ResponseWriter, r *http.Request) {
 	s.audit(principalID(r), "pairing.create", pr.ID, map[string]any{"purpose": pr.Purpose, "principal": pr.PrincipalID})
 	body := map[string]any{"pairing": pr, "code": code, "expires_at": pr.ExpiresAt}
 	if pr.Purpose == identity.PairDevice {
-		q := url.Values{"v": {"1"}, "u": {pairingBaseURL(r)}, "c": {code}}
-		if fp := os.Getenv("GUBERN_API_TLS_FINGERPRINT"); fp != "" {
+		base, fp, warning := s.devicePairingTarget(r)
+		q := url.Values{"v": {"1"}, "u": {base}, "c": {code}}
+		if fp != "" {
 			q.Set("fp", fp)
+			// R10: every other address the phone can try (VPN, public),
+			// all under the same pinned certificate.
+			var alts []string
+			for _, u := range s.reachableURLs(base) {
+				if u != base && strings.HasPrefix(u, "https://") {
+					alts = append(alts, u)
+				}
+			}
+			if len(alts) > 0 {
+				q["a"] = alts
+				body["alternates"] = alts
+			}
 		}
 		body["qr"] = "gubern://pair?" + q.Encode()
+		body["server_url"] = base
+		if fp != "" {
+			body["fingerprint"] = fp
+		}
+		if warning != "" {
+			body["warning"] = warning
+		}
 	} else {
 		body["instructions"] = "Send /pair " + code + " to the Gubern bot from your " + pr.Purpose + " account within 10 minutes."
 	}
@@ -189,6 +252,11 @@ func (s *Server) handlePairingRedeem(w http.ResponseWriter, r *http.Request) {
 		}
 		issued, secret = k, sec
 		return k.ID, nil
+	}
+	// Redeeming makes a new device credential: its audit record first (D19;
+	// E3 round 2, R2-5). The code itself is never recorded.
+	if !s.requireAudit(w, r, "device.pair.intent", "pairing", map[string]any{"label": strings.TrimSpace(req.Label)}) {
+		return
 	}
 	d, pr, _, err := s.identity.RedeemDevice(req.Code, req.Label, req.PublicKey, issue)
 	if err != nil {
@@ -277,6 +345,10 @@ func (s *Server) handleDeviceRotate(w http.ResponseWriter, r *http.Request) {
 	}
 	if d.RevokedAt != nil {
 		http.Error(w, "device is revoked", http.StatusConflict)
+		return
+	}
+	// A new device credential: its audit record first (D19; E3 round 2, R2-5).
+	if !s.requireAudit(w, r, "device.rotate.intent", d.ID, nil) {
 		return
 	}
 	k, secret, err := s.keys.Issue(d.PrincipalID, "default", nil, "device "+d.Label, 0)

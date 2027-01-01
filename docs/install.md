@@ -10,7 +10,7 @@ method that fits your platform.
 ## Linux / macOS — one-line installer
 
 ```bash
-curl -fsSL https://vortex.run/install | sh
+curl -fsSL https://raw.githubusercontent.com/sandeepbollavaram/gubern/main/scripts/install.sh | sh
 ```
 
 The installer detects your OS/arch, downloads the matching release, verifies
@@ -30,17 +30,17 @@ the installer warns and continues. Set `GUBERN_REQUIRE_SIGNATURE=1` to refuse
 instead:
 
 ```bash
-curl -fsSL https://vortex.run/install | GUBERN_REQUIRE_SIGNATURE=1 sh
+curl -fsSL https://raw.githubusercontent.com/sandeepbollavaram/gubern/main/scripts/install.sh | GUBERN_REQUIRE_SIGNATURE=1 sh
 ```
 
 Options:
 
 ```bash
 # install a specific version
-curl -fsSL https://vortex.run/install | sh -s -- --version v0.2.0
+curl -fsSL https://raw.githubusercontent.com/sandeepbollavaram/gubern/main/scripts/install.sh | sh -s -- --version v0.2.0
 
 # install to a custom directory
-curl -fsSL https://vortex.run/install | sh -s -- --install-dir "$HOME/.local/bin"
+curl -fsSL https://raw.githubusercontent.com/sandeepbollavaram/gubern/main/scripts/install.sh | sh -s -- --install-dir "$HOME/.local/bin"
 ```
 
 Environment overrides: `GUBERN_VERSION`, `GUBERN_INSTALL_DIR`,
@@ -49,7 +49,7 @@ Environment overrides: `GUBERN_VERSION`, `GUBERN_INSTALL_DIR`,
 ## Manual download
 
 Grab the archive for your platform from the
-[Releases](https://github.com/sandeepbollavaram/vortex/releases) page:
+[Releases](https://github.com/sandeepbollavaram/gubern/releases) page:
 
 | Platform | Asset |
 |---|---|

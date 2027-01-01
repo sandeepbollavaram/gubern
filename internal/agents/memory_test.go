@@ -3,7 +3,6 @@ package agents
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"testing"
 )
 
@@ -17,7 +16,7 @@ func TestMemory_AppendSaveLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	// File exists at the expected path.
-	if _, err := readFileExists(filepath.Join(store, "sess-1.json")); err != nil {
+	if _, err := readFileExists(m.path()); err != nil { // named by the id's hash (R9-10)
 		t.Fatalf("memory file not written: %v", err)
 	}
 	// Load into a fresh memory.

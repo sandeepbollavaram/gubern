@@ -103,18 +103,26 @@ func (rt *PooledRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 }
 
 // injectForwardedHeaders sets the X-Forwarded-* and X-Real-IP headers from the
-// inbound request, appending to any existing X-Forwarded-For chain.
+// inbound request. X-Forwarded-For is a chain by definition, so this hop is
+// added to it and its last entry is the one Gubern saw. Every other header
+// that says who is calling is a caller's own claim here, and is replaced or
+// dropped.
 func (rt *PooledRoundTripper) injectForwardedHeaders(req *http.Request) {
 	clientIP := clientIP(req.RemoteAddr)
+	for name := range req.Header {
+		if name != "X-Forwarded-For" && security.IsCallerIdentityHeader(name) {
+			delete(req.Header, name)
+		}
+	}
 
 	// X-Vortex-Client-IP is the security edge's verdict on the client
 	// address. Forward it only when the edge produced it: with the edge off
 	// (the default) a value here came from the client, and a backend that
 	// trusts it could be told any address.
+	realIP := clientIP
 	if ip, ok := security.ClientIPFromContext(req.Context()); ok {
 		req.Header.Set(security.ClientIPHeader, ip)
-	} else {
-		req.Header.Del(security.ClientIPHeader)
+		realIP = ip
 	}
 
 	if clientIP != "" {
@@ -123,11 +131,7 @@ func (rt *PooledRoundTripper) injectForwardedHeaders(req *http.Request) {
 		} else {
 			req.Header.Set("X-Forwarded-For", clientIP)
 		}
-		// X-Real-IP carries only the immediate client; do not overwrite if a
-		// trusted upstream already set it.
-		if req.Header.Get("X-Real-IP") == "" {
-			req.Header.Set("X-Real-IP", clientIP)
-		}
+		req.Header.Set("X-Real-IP", realIP)
 	}
 
 	proto := "http"

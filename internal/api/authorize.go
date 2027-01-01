@@ -31,11 +31,16 @@ import (
 var routeScopes = map[string]authz.Scope{
 	// Authentication only: any active principal may ask who it is.
 	"GET /api/me": scopeAuthenticated,
+	// Browser sessions: opened with an API key, closed by whoever holds one.
+	"POST /api/session":         scopeAuthenticated,
+	"DELETE /api/session":       scopeAuthenticated,
+	"POST /api/session/step-up": scopeAuthenticated,
 
 	"POST /internal/reload":   authz.SystemManage,
 	"POST /internal/shutdown": authz.SystemManage,
 	"GET /metrics":            authz.SystemRead,
 	"GET /api/status":         authz.SystemRead,
+	"GET /api/routes":         authz.SystemRead,
 	"GET /api/plugins":        authz.SystemRead,
 	"GET /api/secrets/status": authz.SecurityRead,
 	"GET /api/audit":          authz.AuditRead,
@@ -51,6 +56,7 @@ var routeScopes = map[string]authz.Scope{
 	"GET /api/namespaces/{id}/stats": authz.WorkspacesManage,
 
 	"GET /api/ai/cost":                 authz.SystemRead,
+	"GET /api/ai/cost/history":         authz.SystemRead,
 	"GET /api/keys/status":             authz.SystemRead,
 	"GET /api/healing/status":          authz.SystemRead,
 	"GET /api/healing/events":          authz.SystemRead,
@@ -103,25 +109,83 @@ var routeScopes = map[string]authz.Scope{
 	"POST /api/skills/{name}/enable":                   authz.SystemManage,
 	"POST /api/skills/{name}/disable":                  authz.SystemManage,
 	"DELETE /api/devices/{id}":                         authz.DevicesManage,
-	"POST /api/devices/{id}/rotate":                    authz.DevicesManage,
-	"GET /api/links":                                   authz.DevicesRead,
-	"DELETE /api/links/{provider}/{subject}":           authz.DevicesManage,
-	"GET /api/runs":                                    authz.SessionsRead,
-	"GET /api/runs/{id}":                               authz.SessionsRead,
-	"GET /api/runs/{id}/events":                        authz.SessionsRead,
-	"POST /api/runs/{id}/cancel":                       authz.AgentsRun,
-	"POST /api/runs/{id}/resume":                       authz.AgentsRun,
-	"GET /api/runs/{id}/changes":                       authz.SessionsRead,
-	"GET /api/runs/{id}/changes/{step}":                authz.SessionsRead,
-	"POST /api/runs/{id}/restore":                      authz.AgentsRun,
-	"GET /api/activity":                                authz.SessionsRead,
-	"GET /api/approvals":                               authz.ApprovalsRead,
-	"GET /api/approvals/{id}":                          authz.ApprovalsRead,
-	"POST /api/approvals/{id}/decision":                authz.ApprovalsDecide,
-	"GET /api/checkpoints":                             authz.ApprovalsRead,
-	"POST /api/checkpoints/{id}/approve":               authz.ApprovalsDecide,
-	"POST /api/checkpoints/{id}/reject":                authz.ApprovalsDecide,
-	"POST /api/checkpoints/{id}/edit":                  authz.ApprovalsDecide,
+	// Execution nodes (E10), off unless nodes.enabled.
+	"GET /api/nodes":                             authz.SystemRead,
+	"POST /api/nodes/codes":                      authz.SystemManage,
+	"DELETE /api/nodes/{id}":                     authz.SystemManage,
+	"POST /api/node/poll":                        authz.NodesConnect,
+	"POST /api/node/result":                      authz.NodesConnect,
+	"POST /api/devices/{id}/rotate":              authz.DevicesManage,
+	"GET /api/links":                             authz.DevicesRead,
+	"DELETE /api/links/{provider}/{subject}":     authz.DevicesManage,
+	"GET /api/runs":                              authz.SessionsRead,
+	"GET /api/runs/{id}":                         authz.SessionsRead,
+	"GET /api/runs/{id}/events":                  authz.SessionsRead,
+	"GET /api/runs/{id}/children":                authz.SessionsRead,
+	"GET /api/runs/{id}/tree":                    authz.SessionsRead,
+	"GET /api/autonomy":                          authz.SessionsRead,
+	"GET /api/maintenance/audit-key":             authz.SystemManage,
+	"POST /api/maintenance/audit-key":            authz.SystemManage,
+	"GET /api/presence":                          authz.SystemManage,
+	"GET /api/browser/sessions":                  authz.RunsRead,
+	"GET /api/browser/sessions/{id}":             authz.RunsRead,
+	"GET /api/browser/sessions/{id}/view":        authz.RunsRead,
+	"POST /api/browser/sessions/{id}/close":      authz.RunsWrite,
+	"POST /api/presence/enroll":                  authz.SystemManage,
+	"GET /api/presence/requests/{id}":            authz.SystemManage,
+	"POST /api/presence/credentials/{id}/revoke": authz.SystemManage,
+	"PUT /api/autonomy":                          authz.AgentsRun,
+	"GET /api/autonomy/grants":                   authz.AgentsRun,
+	"POST /api/autonomy/grants":                  authz.AgentsRun,
+	"DELETE /api/autonomy/grants/{id}":           authz.AgentsRun,
+	"POST /api/autonomy/grants/{id}/renew":       authz.AgentsRun,
+	"POST /api/runs/{id}/cancel":                 authz.AgentsRun,
+	"POST /api/runs/{id}/resume":                 authz.AgentsRun,
+	"GET /api/runs/{id}/changes":                 authz.SessionsRead,
+	"GET /api/runs/{id}/changes/{step}":          authz.SessionsRead,
+	"POST /api/runs/{id}/restore":                authz.AgentsRun,
+	"GET /api/activity":                          authz.SessionsRead,
+	"GET /api/approvals":                         authz.ApprovalsRead,
+	"GET /api/approvals/{id}":                    authz.ApprovalsRead,
+	"POST /api/approvals/{id}/decision":          authz.ApprovalsDecide,
+	"GET /api/approvals/auto":                    authz.ApprovalsRead,
+	"GET /api/maintenance/config":                authz.SystemManage,
+	"POST /api/maintenance/config":               authz.SystemManage,
+	"GET /api/emergency-stop":                    authz.ApprovalsRead,
+	"POST /api/emergency-stop":                   authz.ApprovalsDecide,
+	"POST /api/emergency-stop/release":           authz.SystemManage,
+	"PUT /api/approvals/auto":                    authz.ApprovalsDecide,
+	"GET /api/files/access":                      authz.FilesRead,
+	"PUT /api/files/access":                      authz.FilesRead,
+	"GET /api/files/roots":                       authz.FilesRead,
+	"GET /api/files/list":                        authz.FilesRead,
+	"GET /api/files/content":                     authz.FilesRead,
+	"PUT /api/files/content":                     authz.FilesWrite,
+	"DELETE /api/files/content":                  authz.FilesWrite,
+	"POST /api/files/mkdir":                      authz.FilesWrite,
+	"POST /api/files/rename":                     authz.FilesWrite,
+	"GET /api/files/search":                      authz.FilesRead,
+	"POST /api/files/workspace":                  authz.FilesWrite,
+	"GET /api/workspaces/{name}/git":             authz.AgentsRead,
+	"GET /api/workspaces/{name}/git/diff":        authz.AgentsRead,
+	"POST /api/workspaces/{name}/git/commit":     authz.AgentsRun,
+	"POST /api/workspaces/{name}/git/push":       authz.AgentsRun,
+	"GET /api/workspaces/{name}/diagnostics":     authz.AgentsRead,
+	"GET /api/workspaces/{name}/symbol":          authz.AgentsRead,
+	"GET /api/models":                            authz.AgentsRead,
+	"POST /api/models/probe":                     authz.SystemManage,
+	"POST /api/models/evaluate":                  authz.SystemManage,
+	"PUT /api/models/roles":                      authz.SystemManage,
+	"PUT /api/models/offline":                    authz.SystemManage,
+	"GET /api/models/local":                      authz.AgentsRead,
+	"POST /api/models/local/pull":                authz.SystemManage,
+	"POST /api/models/local/remove":              authz.SystemManage,
+	"GET /api/models/hardware":                   authz.AgentsRead,
+	"GET /api/search":                            authz.SessionsRead,
+	"GET /api/checkpoints":                       authz.ApprovalsRead,
+	"POST /api/checkpoints/{id}/approve":         authz.ApprovalsDecide,
+	"POST /api/checkpoints/{id}/reject":          authz.ApprovalsDecide,
+	"POST /api/checkpoints/{id}/edit":            authz.ApprovalsDecide,
 
 	"POST /api/forge/build":      authz.RunsWrite,
 	"GET /api/forge/status/{id}": authz.RunsRead,
@@ -136,6 +200,30 @@ var routeScopes = map[string]authz.Scope{
 // principal and no particular scope (GET /api/me only).
 const scopeAuthenticated authz.Scope = ""
 
+// publicRoutes are the only handlers registered outside route(), with the
+// reason each needs no credential: public health and the dashboard shell,
+// or endpoints that verify the caller themselves. TestEveryProtectedRouteHasARule
+// holds every other registration to routeScopes, and the OpenAPI document
+// (docs/openapi.yaml, TestOpenAPI_MatchesRoutes) is generated from both.
+var publicRoutes = map[string]string{
+	"GET /health":              "liveness; no data",
+	"GET /ready":               "readiness; no data",
+	"GET /dashboard/":          "the dashboard's static files; every API call it makes is authorized",
+	"/webhook/":                "proxy webhooks; each route verifies its own signature",
+	"/studio/":                 "Studio (opt-in); its handlers authorize each request",
+	"/a2a/":                    "agent-to-agent; verifies the calling agent itself",
+	"POST /api/pairing/redeem": "redeems a one-time pairing code; the code is the credential",
+	"POST /api/nodes/enroll":   "an execution node redeems a one-time code made at the PC; the code is the credential (404 while nodes are off)",
+	// Self-verifying: cluster.ApplyHandler checks an HMAC keyed by the
+	// cluster secret; on a single node the route answers 404.
+	"POST /internal/cluster/apply": "cluster replication; HMAC keyed by the cluster secret",
+	// Self-verifying (E6): a webhook automation's trigger checks the grant's
+	// own token in constant time against its stored hash, starts only the
+	// task a person already approved inside its envelope, at most once a
+	// minute, and never passes the body to the model.
+	"POST /api/autonomy/hooks/{grant}": "an L4 automation's trigger; the grant's own token",
+}
+
 // loopbackRoutes are the routes a trusted loopback caller may use without a
 // credential: exactly the ones loopback trust reached before milestone A
 // (control-plane reads and reload/stop, design §6). Trust is per route, not
@@ -143,7 +231,7 @@ const scopeAuthenticated authz.Scope = ""
 // widen it.
 var loopbackRoutes = map[string]bool{
 	"POST /internal/reload": true, "POST /internal/shutdown": true, "GET /metrics": true,
-	"GET /api/status": true, "GET /api/plugins": true, "GET /api/secrets/status": true,
+	"GET /api/status": true, "GET /api/routes": true, "GET /api/plugins": true, "GET /api/secrets/status": true,
 	"GET /api/audit": true, "POST /api/audit/verify": true,
 }
 
@@ -218,11 +306,17 @@ func (s *Server) authorizeWith(scope authz.Scope, allowLoopback bool, h http.Han
 			s.deny(w, r, http.StatusServiceUnavailable, scope, "auth-not-configured", "")
 			return
 		}
-		if allowLoopback && s.trustLoopback && !hasCredential(r) && loopbackTrusted(r) {
+		// A browser session stands in for its API key when no credential is
+		// in the headers. An invalid or expired cookie counts as no credential.
+		sessionUser, viaSession := auth.User{}, false
+		if !hasHeaderCredential(r) {
+			sessionUser, viaSession = s.sessionUser(r)
+		}
+		if allowLoopback && s.trustLoopback && !hasHeaderCredential(r) && !viaSession && loopbackTrusted(r) {
 			h.ServeHTTP(w, r.WithContext(withSubject(r.Context(), loopbackSubject())))
 			return
 		}
-		s.authMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authenticated := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			sub, deviceID, status, reason := s.resolveSubject(r)
 			if sub == nil {
 				s.deny(w, r, status, scope, reason, "")
@@ -230,6 +324,13 @@ func (s *Server) authorizeWith(scope authz.Scope, allowLoopback bool, h http.Han
 			}
 			if deviceID != "" {
 				r = r.WithContext(withDevice(r.Context(), deviceID))
+			}
+			// A machine's credential (an execution node's) does its own
+			// protocol and nothing else: not even the routes any signed-in
+			// principal may call, such as starting a dashboard session.
+			if machineSubject(sub) && !authz.MachineOnly(scope) {
+				s.deny(w, r, http.StatusForbidden, scope, "machine-credential", sub.ID)
+				return
 			}
 			if scope == scopeAuthenticated {
 				s.keyLimit(h).ServeHTTP(w, r.WithContext(withSubject(r.Context(), sub)))
@@ -240,14 +341,37 @@ func (s *Server) authorizeWith(scope authz.Scope, allowLoopback bool, h http.Han
 				return
 			}
 			s.keyLimit(h).ServeHTTP(w, r.WithContext(withSubject(r.Context(), sub)))
-		})).ServeHTTP(w, r)
+		})
+		if viaSession {
+			if !sessionWriteAllowed(r) {
+				s.deny(w, r, http.StatusForbidden, scope, "cross-site-request", sessionUser.ID)
+				return
+			}
+			authenticated.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), sessionUser)))
+			return
+		}
+		s.authMW(authenticated).ServeHTTP(w, r)
 	})
 }
 
-// hasCredential reports whether the request presents any credential. A
-// loopback caller that presents one is authenticated as that credential's
-// principal, not as the loopback principal.
-func hasCredential(r *http.Request) bool {
+// machineSubject reports a machine's identity: a principal holding a
+// machine-only scope.
+func machineSubject(sub *authz.Subject) bool {
+	if sub.Kind != authz.Service {
+		return false // a stray grant never turns a person into a machine
+	}
+	for _, g := range sub.Grants {
+		if authz.MachineOnly(g.Scope) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasHeaderCredential reports whether the request presents a credential in
+// its headers. A loopback caller that presents one is authenticated as that
+// credential's principal, not as the loopback principal.
+func hasHeaderCredential(r *http.Request) bool {
 	return r.Header.Get("Authorization") != "" || r.Header.Get("X-API-Key") != ""
 }
 
@@ -351,6 +475,13 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, scope authz.Scope
 		s.deny(w, r, http.StatusForbidden, scope, "cannot-own", sub.ID)
 		return false
 	}
+	// The server's own approval sessions (DevOps commands, sandboxed tool
+	// requests, orchestrations) belong to nobody: they can never be claimed,
+	// so only a principal with a "*" grant decides there (E3 round 3, R3-3).
+	if kind == resSession && reservedSession(id) {
+		s.deny(w, r, http.StatusForbidden, scope, "reserved-session", sub.ID)
+		return false
+	}
 	if _, err := s.identity.Claim(kind, id, sub.ID); err != nil {
 		s.log.Error("claiming resource failed", "kind", kind, "err", err)
 		s.deny(w, r, http.StatusServiceUnavailable, scope, "identity-unavailable", sub.ID)
@@ -416,3 +547,30 @@ const (
 	// grant (or an explicit feed:all grant) reads it.
 	resFeed = "feed"
 )
+
+// reservedSession reports a session id the server uses for its own
+// approvals (E3 round 3, R3-3): "devops" (brokerApprovalFunc in cmd), and
+// the "sandbox:", "orchestration:" and "system:" families. Nobody may claim
+// one.
+func reservedSession(id string) bool {
+	// Compared without case: some stores fold it (NTFS file names, the JSON
+	// memory fallback before R9-10), so "SLACK-T1-U1" and "DEVOPS" are the
+	// reserved ids too (ninth E3 review, R9-10).
+	id = strings.ToLower(id)
+	switch id {
+	case "devops", "sandbox", "orchestration", "system":
+		return true
+	}
+	// "slack-" is the Slack bridge's session for one person (slack-<team>-
+	// <user>; messaging/slack.go). Unlike the other channels' "telegram:",
+	// "whatsapp:" and "discord:", it has no colon, so validSessionID
+	// accepts it: it must be reserved here, or the first API user to name
+	// it would own that person's history and approvals (eighth E3 review,
+	// R8-1).
+	for _, p := range []string{"devops:", "sandbox:", "orchestration:", "system:", "slack-"} {
+		if strings.HasPrefix(id, p) {
+			return true
+		}
+	}
+	return false
+}

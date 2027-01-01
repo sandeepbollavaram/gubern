@@ -52,7 +52,10 @@ var (
 	ErrExpired        = errors.New("approvals: approval expired")
 	ErrActionMismatch = errors.New("approvals: action hash does not match the approval")
 	ErrForbidden      = errors.New("approvals: decider may not decide this approval")
-	ErrNewerSchema    = errors.New("approvals: store was written by a newer Gubern")
+	// ErrHumanRequired: an automatic channel tried to decide an approval
+	// that only a person may decide. It wraps ErrForbidden.
+	ErrHumanRequired = fmt.Errorf("%w: a person must decide this approval (mandatory escalation)", ErrForbidden)
+	ErrNewerSchema   = errors.New("approvals: store was written by a newer Gubern")
 )
 
 // Action is what an approval authorizes. Its hash is computed over a
@@ -69,6 +72,9 @@ type Action struct {
 // HashAction returns the full SHA-256 (hex) of a's canonical encoding.
 // encoding/json sorts map keys at every depth, which is the canonical form.
 func HashAction(a Action) string {
+	// The card fields as shown (VisibleText): an action and its escaped
+	// card hash alike, whoever escaped it.
+	a.Description, a.Command, a.Preview = VisibleText(a.Description), VisibleText(a.Command), VisibleText(a.Preview)
 	b, err := json.Marshal(a)
 	if err != nil {
 		// Unencodable parameters: hash the visible parts plus a marker so
@@ -98,6 +104,34 @@ type Approval struct {
 	DecidedBy   string     `json:"decided_by,omitempty"`
 	DecidedVia  string     `json:"decided_via,omitempty"`
 	Reason      string     `json:"reason,omitempty"`
+	// OnNode is the execution node the action runs on (E10), computed by
+	// the server like the consequences; nil for an action on this computer.
+	OnNode *NodeRef `json:"on_node,omitempty"`
+	// Node is the cluster node that created the approval ("" on a single
+	// node). Its hooks and audit entries fire there.
+	Node string `json:"node,omitempty"`
+	// ConsumedBy is the run that acted on this approval. An approved
+	// approval is used exactly once: by the run that waited for it, or, if
+	// that run's node died first, by the run that resumed it elsewhere.
+	ConsumedBy string `json:"consumed_by,omitempty"`
+	// HumanRequired marks an approval only a person may decide: no
+	// automatic channel (the owner's auto-approve) can approve or reject it.
+	// Set for the mandatory escalation after a run read untrusted content
+	// (R3 G-18). It is stored with the approval, so it holds after a restart
+	// and on every node.
+	HumanRequired bool `json:"human_required,omitempty"`
+	// RecordDescription is what the store keeps once the approval is
+	// settled, for actions whose card shows typed values or page content
+	// (the browser): the description then becomes this, and the command and
+	// preview are withheld (owner decision 2026-11-17, doc 38 §13.14). The
+	// action hash is kept, so the decision stays bound and verifiable.
+	RecordDescription string `json:"record_description,omitempty"`
+	// Consequences are what the action will do, computed by the server from
+	// the tool and its arguments when the approval is created (R15; never
+	// from the model's text). ReviewRequired lists why Review must be opened
+	// before approving (several files, a grant).
+	Consequences   []Consequence `json:"consequences"`
+	ReviewRequired []string      `json:"review_required,omitempty"`
 }
 
 // Decider is who decides and through which channel. PrincipalID is set when
@@ -138,6 +172,10 @@ type CreateRequest struct {
 	Workspace string
 	// TTL overrides the service default when > 0.
 	TTL time.Duration
+	// HumanRequired: only a person may decide it (see Approval).
+	HumanRequired bool
+	// RecordDescription: see Approval.
+	RecordDescription string
 }
 
 // Authorizer decides whether d may decide a. It returns the decider to
@@ -148,6 +186,9 @@ type Authorizer func(ctx context.Context, a Approval, d Decider) (Decider, error
 
 // Options configures a Service.
 type Options struct {
+	// Clustered leaves stale pending approvals alone at Open; Replicate
+	// cancels this node's own orphans through the cluster instead.
+	Clustered  bool
 	TTL        time.Duration
 	Authorizer Authorizer
 	// Audit, when set, receives every lifecycle event.
@@ -163,6 +204,8 @@ type Service struct {
 	mu      sync.Mutex
 	waiters map[string][]chan Approval
 	hooks   []func(Approval)
+	rep     Proposer // set by Replicate (cluster mode)
+	self    string   // this node's id in cluster mode
 }
 
 var migrations = []string{
@@ -188,7 +231,39 @@ CREATE TABLE approvals (
 CREATE INDEX approvals_status ON approvals(status, created_at);
 CREATE INDEX approvals_session ON approvals(session_id, created_at);
 `,
+	`ALTER TABLE approvals ADD COLUMN node TEXT NOT NULL DEFAULT '';`,
+	`ALTER TABLE approvals ADD COLUMN consumed_by TEXT NOT NULL DEFAULT '';`,
+	`ALTER TABLE approvals ADD COLUMN human_required INTEGER NOT NULL DEFAULT 0;`,
+	`ALTER TABLE approvals ADD COLUMN record_description TEXT NOT NULL DEFAULT '';`,
+	`ALTER TABLE approvals ADD COLUMN consequences TEXT NOT NULL DEFAULT '';`,
 }
+
+// dropOldPages moves the write-ahead log into the database and empties it,
+// so withheld text doesn't survive in an old page image (secure_delete has
+// already zeroed it in the database). Best effort: a busy store keeps its
+// log until the next checkpoint.
+func (s *Service) dropOldPages() {
+	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+}
+
+// withheldPreview marks a preview the store no longer keeps.
+const withheldPreview = "[withheld after the decision: "
+
+// withholdSettled replaces the card text of settled approvals whose card
+// shows typed values or page content (a record description, or a browser
+// tool) by the record description; the action hash stays. Deterministic
+// (it runs inside Apply on every node) and idempotent.
+const withholdSettled = `UPDATE approvals SET
+	description = CASE WHEN record_description != '' THEN record_description ELSE tool || ' (details withheld from the record)' END,
+	command = '',
+	preview = CASE WHEN preview = '' OR substr(preview, 1, ` + "30" + `) = '` + withheldPreview + `' THEN preview ELSE '` + withheldPreview + `' || length(preview) || ' characters]' END
+WHERE status != 'pending' AND (record_description != '' OR tool = 'browse' OR substr(tool, 1, 8) = 'browser_' OR substr(tool, 1, 4) = 'mcp_')
+	AND (command != '' OR (preview != '' AND substr(preview, 1, ` + "30" + `) != '` + withheldPreview + `')
+		OR description != CASE WHEN record_description != '' THEN record_description ELSE tool || ' (details withheld from the record)' END)`
+
+// AutomaticChannel is the decider channel of the owner's auto-approve
+// (internal/autoapprove.Channel). Decisions through it are not a person's.
+const AutomaticChannel = "auto"
 
 // Open opens (creating if needed) the store at path, applies migrations, and
 // cancels every approval left pending by a previous process. It returns how
@@ -199,7 +274,9 @@ func Open(path string, opts Options) (*Service, int, error) {
 		return nil, 0, fmt.Errorf("approvals: open: %w", err)
 	}
 	_ = f.Close()
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	// secure_delete: withheld card text is overwritten, not left in free
+	// pages.
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=secure_delete(1)")
 	if err != nil {
 		return nil, 0, fmt.Errorf("approvals: open: %w", err)
 	}
@@ -211,6 +288,16 @@ func Open(path string, opts Options) (*Service, int, error) {
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, 0, err
+	}
+	// Approvals settled by an earlier version still hold their card text.
+	if res, err := s.db.Exec(withholdSettled); err != nil {
+		_ = db.Close()
+		return nil, 0, fmt.Errorf("approvals: withhold settled: %w", err)
+	} else if k, _ := res.RowsAffected(); k > 0 {
+		s.dropOldPages()
+	}
+	if opts.Clustered {
+		return s, 0, nil
 	}
 	n, err := s.cancelStale()
 	if err != nil {
@@ -257,23 +344,13 @@ func (s *Service) migrate() error {
 // cancelStale cancels approvals a previous process left pending: their runs
 // are gone, so a decision on them must never execute anything.
 func (s *Service) cancelStale() (int, error) {
-	rows, err := s.db.Query(`SELECT ` + cols + ` FROM approvals WHERE status = 'pending'`)
+	out, err := s.Apply("cancel_orphans", []byte(`{"node":""}`), s.now(), "")
 	if err != nil {
 		return 0, err
 	}
-	stale, err := scanAll(rows)
-	if err != nil {
-		return 0, err
-	}
-	for _, a := range stale {
-		if _, err := s.db.Exec(`UPDATE approvals SET status = 'cancelled', decided_at = ?, decided_via = 'system', reason = 'server restarted' WHERE id = ? AND status = 'pending'`,
-			s.now().UnixMilli(), a.ID); err != nil {
-			return 0, err
-		}
-		a.Status, a.Reason = Cancelled, "server restarted"
-		s.audit("approval.cancelled", a)
-	}
-	return len(stale), nil
+	var n int
+	_ = json.Unmarshal(out, &n)
+	return n, nil
 }
 
 // OnChange registers fn to receive every approval when it is created or
@@ -316,7 +393,7 @@ func newID() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-const cols = `id, session_id, tool, risk, description, command, preview, workspace, action_hash, status, created_at, expires_at, decided_at, decided_by, decided_via, reason`
+const cols = `id, session_id, tool, risk, description, command, preview, workspace, action_hash, status, created_at, expires_at, decided_at, decided_by, decided_via, reason, node, consumed_by, human_required, record_description, consequences`
 
 func scanAll(rows *sql.Rows) ([]Approval, error) {
 	defer func() { _ = rows.Close() }()
@@ -326,10 +403,12 @@ func scanAll(rows *sql.Rows) ([]Approval, error) {
 		var status string
 		var created, expires int64
 		var decided sql.NullInt64
+		var cons string
 		if err := rows.Scan(&a.ID, &a.SessionID, &a.Tool, &a.Risk, &a.Description, &a.Command, &a.Preview,
-			&a.Workspace, &a.ActionHash, &status, &created, &expires, &decided, &a.DecidedBy, &a.DecidedVia, &a.Reason); err != nil {
+			&a.Workspace, &a.ActionHash, &status, &created, &expires, &decided, &a.DecidedBy, &a.DecidedVia, &a.Reason, &a.Node, &a.ConsumedBy, &a.HumanRequired, &a.RecordDescription, &cons); err != nil {
 			return nil, err
 		}
+		a.Consequences, a.ReviewRequired, a.OnNode = decodeConsequences(cons)
 		a.Status, a.CreatedAt, a.ExpiresAt = Status(status), time.UnixMilli(created), time.UnixMilli(expires)
 		if decided.Valid {
 			t := time.UnixMilli(decided.Int64)
@@ -341,10 +420,22 @@ func scanAll(rows *sql.Rows) ([]Approval, error) {
 }
 
 // Create opens a pending approval for req.
-func (s *Service) Create(_ context.Context, req CreateRequest) (Approval, error) {
+func (s *Service) Create(ctx context.Context, req CreateRequest) (Approval, error) {
+	// Browser interactions are human-only whatever the caller asked (owner
+	// policy, doc 38 BR-H3): enforced here too, at the one place every
+	// approval is created, so no path, flag or wrapper can weaken it.
+	if HumanOnlyTool(req.Action.Tool) || AskAlwaysTool(req.Action.Tool) || ShellAction(req.Action.Tool, req.Action.Command) {
+		req.HumanRequired = true
+	}
 	if req.SessionID == "" || req.Action.Tool == "" {
 		return Approval{}, errors.New("approvals: session and tool are required")
 	}
+	// The card rule, for every approval whatever opened it (card.go).
+	vis, verr := visibleAction(req.Action)
+	if verr != nil {
+		return Approval{}, verr
+	}
+	req.Action = vis
 	id, err := newID()
 	if err != nil {
 		return Approval{}, err
@@ -353,20 +444,29 @@ func (s *Service) Create(_ context.Context, req CreateRequest) (Approval, error)
 	if req.TTL > 0 {
 		ttl = req.TTL
 	}
-	now := s.now()
-	a := Approval{
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	consequences, review := ConsequencesOf(req.Action)
+	onNode := nodeOf(req.Action)
+	if onNode != nil {
+		// The work happens in the node's workspace, not in this server's.
+		req.Workspace = "the node's workspace"
+	}
+	out, err := s.write(ctx, "create", createArgs{TTLms: ttl.Milliseconds(), A: Approval{
 		ID: id, SessionID: req.SessionID, Tool: req.Action.Tool, Risk: req.Risk,
 		Description: req.Action.Description, Command: req.Action.Command, Preview: req.Action.Preview,
-		Workspace: req.Workspace, ActionHash: HashAction(req.Action), Status: Pending,
-		CreatedAt: now, ExpiresAt: now.Add(ttl),
+		Workspace: req.Workspace, ActionHash: HashAction(req.Action), HumanRequired: req.HumanRequired,
+		Consequences: consequences, ReviewRequired: review, OnNode: onNode,
+		RecordDescription: req.RecordDescription,
+	}})
+	if err != nil {
+		return Approval{}, err
 	}
-	if _, err := s.db.Exec(`INSERT INTO approvals (`+cols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL,'','','')`,
-		a.ID, a.SessionID, a.Tool, a.Risk, a.Description, a.Command, a.Preview, a.Workspace, a.ActionHash,
-		string(a.Status), now.UnixMilli(), a.ExpiresAt.UnixMilli()); err != nil {
-		return Approval{}, fmt.Errorf("approvals: create: %w", err)
+	var a Approval
+	if err := json.Unmarshal(out, &a); err != nil {
+		return Approval{}, err
 	}
-	s.audit("approval.requested", a)
-	s.changed(a)
 	return a, nil
 }
 
@@ -396,7 +496,9 @@ type Filter struct {
 // List returns approvals, newest first. Pending approvals past their expiry
 // are reported (and stored) as expired.
 func (s *Service) List(f Filter) ([]Approval, error) {
-	s.expireDue()
+	if p, _ := s.replicated(); p == nil {
+		s.expireDue()
+	}
 	q := `SELECT ` + cols + ` FROM approvals WHERE 1=1`
 	var args []any
 	if f.Status != "" {
@@ -430,26 +532,32 @@ func (s *Service) expireDue() {
 		return
 	}
 	for _, a := range due {
-		s.finish(a, Expired, Decider{Channel: "system"}, "expired")
+		_, _ = s.expire(context.Background(), a.ID)
 	}
 }
 
-// finish moves a pending approval to a final status if it is still pending,
-// and reports whether this call did it.
-func (s *Service) finish(a Approval, st Status, d Decider, reason string) (Approval, bool) {
-	now := s.now()
-	res, err := s.db.Exec(`UPDATE approvals SET status = ?, decided_at = ?, decided_by = ?, decided_via = ?, reason = ? WHERE id = ? AND status = 'pending'`,
-		string(st), now.UnixMilli(), d.Label(), d.Channel, reason, a.ID)
+// expire ends approval id if it is past its expiry (by the writer's clock).
+func (s *Service) expire(ctx context.Context, id string) (Approval, error) {
+	return s.finish(ctx, finishArgs{ID: id, Status: Expired, DecidedVia: "system", Reason: "expired", IfDue: true})
+}
+
+// finish moves a pending approval to a final status; exactly one finish
+// wins, and the others get ErrNotPending with the current approval.
+func (s *Service) finish(ctx context.Context, f finishArgs) (Approval, error) {
+	out, err := s.write(ctx, "finish", f)
+	var a Approval
+	if len(out) > 0 {
+		_ = json.Unmarshal(out, &a)
+	}
 	if err != nil {
-		return a, false
+		if a.ID == "" {
+			if cur, gerr := s.Get(f.ID); gerr == nil {
+				a = cur
+			}
+		}
+		return a, err
 	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return a, false
-	}
-	a.Status, a.DecidedAt, a.DecidedBy, a.DecidedVia, a.Reason = st, &now, d.Label(), d.Channel, reason
-	s.audit("approval."+string(st), a)
-	s.changed(a)
-	return a, true
+	return a, nil
 }
 
 // Decide applies d to approval id. Exactly one decision on a pending,
@@ -457,6 +565,13 @@ func (s *Service) finish(a Approval, st Status, d Decider, reason string) (Appro
 // hash it must match. Every other attempt returns an error and changes
 // nothing.
 func (s *Service) Decide(ctx context.Context, id string, d Decision) (Approval, error) {
+	// In a cluster, catch up first so an approval created on another node a
+	// moment ago is found (the decision itself is still conditional).
+	if p, _ := s.replicated(); p != nil {
+		if sy, ok := p.(interface{ Sync(context.Context) error }); ok {
+			_ = sy.Sync(ctx)
+		}
+	}
 	a, err := s.Get(id)
 	if err != nil {
 		return Approval{}, err
@@ -465,7 +580,9 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision) (Approval, 
 		return a, fmt.Errorf("%w (%s)", ErrNotPending, a.Status)
 	}
 	if !s.now().Before(a.ExpiresAt) {
-		a, _ = s.finish(a, Expired, Decider{Channel: "system"}, "expired")
+		if done, err := s.expire(ctx, a.ID); err == nil {
+			a = done
+		}
 		return a, ErrExpired
 	}
 	if d.ActionHash != "" && !strings.EqualFold(d.ActionHash, a.ActionHash) {
@@ -474,6 +591,13 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision) (Approval, 
 	}
 	if d.Decider.Channel == "" {
 		return a, fmt.Errorf("%w: no channel", ErrForbidden)
+	}
+	// The mandatory escalation (G-18) is a person's decision. This is the
+	// one place every decision passes, so no automatic decider, present or
+	// future, can answer it, whatever the authorizer allows.
+	if needsPerson(a) && d.Decider.Channel == AutomaticChannel {
+		s.audit("approval.refused", a)
+		return a, ErrHumanRequired
 	}
 	if s.opts.Authorizer == nil {
 		return a, fmt.Errorf("%w: no authorizer configured", ErrForbidden)
@@ -497,13 +621,15 @@ func (s *Service) Decide(ctx context.Context, id string, d Decision) (Approval, 
 	if len(reason) > 500 {
 		reason = reason[:500]
 	}
-	done, ok := s.finish(a, st, who, reason)
-	if !ok {
-		cur, gerr := s.Get(id)
-		if gerr != nil {
-			return a, gerr
+	done, err := s.finish(ctx, finishArgs{ID: id, Status: st, DecidedBy: who.Label(), DecidedVia: who.Channel, Reason: reason})
+	if err != nil {
+		if done.ID == "" {
+			done = a
 		}
-		return cur, fmt.Errorf("%w (%s)", ErrNotPending, cur.Status)
+		if errors.Is(err, ErrNotPending) || errors.Is(err, ErrNotFound) {
+			return done, err
+		}
+		return done, fmt.Errorf("approvals: deciding: %w", err)
 	}
 	return done, nil
 }
@@ -514,7 +640,7 @@ func (s *Service) Cancel(id, reason string) {
 	if err != nil || a.Status != Pending {
 		return
 	}
-	s.finish(a, Cancelled, Decider{Channel: "system"}, reason)
+	_, _ = s.finish(context.Background(), finishArgs{ID: id, Status: Cancelled, DecidedVia: "system", Reason: reason})
 }
 
 // Wait blocks until approval id reaches a final status and returns it. It
@@ -540,16 +666,19 @@ func (s *Service) Wait(ctx context.Context, id string) (Approval, error) {
 	case done := <-ch:
 		return done, nil
 	case <-timer.C:
-		s.expireDue()
+		_, _ = s.expire(context.Background(), id)
 	case <-ctx.Done():
 		s.Cancel(id, "run ended before a decision")
 	}
-	// The final status was just written by expireDue/Cancel or by a decision
-	// that raced them; either way it is in the store now.
+	// The final status was just written by the expiry or cancel above, or by
+	// a decision that raced them. On a single node it is already delivered;
+	// in a cluster it arrives when this node applies the entry.
+	settle := time.NewTimer(5 * time.Second)
+	defer settle.Stop()
 	select {
 	case done := <-ch:
 		return done, nil
-	default:
+	case <-settle.C:
 	}
 	s.dropWaiter(id, ch)
 	return s.Get(id)
@@ -568,4 +697,60 @@ func (s *Service) dropWaiter(id string, ch chan Approval) {
 	if len(s.waiters[id]) == 0 {
 		delete(s.waiters, id)
 	}
+}
+
+// HumanOnlyTool reports whether only a person may decide approvals of tool,
+// never the owner's auto-approve:
+//   - every browser interaction of Gubern's own (the one-shot browse tool
+//     and the browser_* session tools);
+//   - every connector (MCP) tool, whatever its name: owner decision
+//     2026-11-15 (doc 38 §13.5). A connector's tools are opaque (a name
+//     can't tell a browser driver from anything else), so every one that
+//     can act asks a person; unknown tools fail closed.
+func HumanOnlyTool(tool string) bool {
+	return tool == "browse" || strings.HasPrefix(tool, "browser_") || strings.HasPrefix(tool, "mcp_")
+}
+
+// AskAlwaysTool reports an action that always asks a person, at every
+// autonomy level, so auto-approve never decides it (ask_always): pushes,
+// installs and downloads, deletions, restores, configuration changes and
+// DevOps commands on remote machines.
+func AskAlwaysTool(tool string) bool {
+	switch tool {
+	case "git_push", "skill_install", "ollama_pull", "ollama_remove", "config_change", "restore_checkpoint", "delete_file", "devops", "devops_command",
+		"network_access", // widening a run's network (E3 round 2, R2-7)
+		"node_run":       // a command on another machine (E10)
+		return true
+	}
+	return strings.HasPrefix(tool, "devops")
+}
+
+// needsPerson reports an approval only a person may decide: flagged when
+// created, or of a human-only or ask-always tool. The tool is checked as
+// well as the flag, so a row stored without the flag (by an earlier
+// version, or replicated from one) is still a person's (doc 38 §13.20
+// R13-6).
+func needsPerson(a Approval) bool {
+	return a.HumanRequired || HumanOnlyTool(a.Tool) || AskAlwaysTool(a.Tool) || ShellAction(a.Tool, a.Command)
+}
+
+// ShellAction reports an approval of a generic shell command, which only a
+// person may decide (owner decision F8, 2026-11-29): the shell tools by
+// name, and any approval that carries a command, whatever its tool is
+// called, so a command reaching the service under an unknown or new name
+// still fails closed. Auto-approve never answers one. What may work without
+// a person are the typed read-only tools, which need no approval at all.
+// build_app counts too: its command is fixed, but it runs build scripts and
+// native code the model has just written.
+//
+// This is deliberately not part of AskAlwaysTool: inside an L3/L4 envelope,
+// a command the person pre-authorized word for word at the PC is that
+// person's explicit approval, and agents.mandatoryApproval keeps every
+// other command going to a person.
+func ShellAction(tool, command string) bool {
+	switch tool {
+	case "run_terminal", "run_command", "shell", "exec", "terminal", "build_app":
+		return true
+	}
+	return strings.TrimSpace(command) != ""
 }

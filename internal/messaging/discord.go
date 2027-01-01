@@ -114,6 +114,7 @@ type discordInteraction struct {
 	Token         string `json:"token"`
 	ApplicationID string `json:"application_id"`
 	GuildID       string `json:"guild_id"`
+	ChannelID     string `json:"channel_id"` // where it was pressed or typed (the shown-record key)
 	Member        *struct {
 		User discordUser `json:"user"`
 	} `json:"member"`
@@ -203,7 +204,7 @@ func (d *DiscordBot) HandleInteractions(runtime *agents.Runtime) http.Handler {
 			case !d.allowed(user):
 				reply(ephemeral("You are not allowed to decide Gubern approvals. Pair your account with /pair first."))
 			default:
-				reply(ephemeral(d.appr.Decide(ctx, "discord", user, "", id, approve)))
+				reply(ephemeral(d.appr.DecideIn(ctx, "discord", "discord:"+in.ChannelID, user, "", id, approve)))
 			}
 		case discordCommand:
 			reply(d.command(ctx, runtime, in, user))
@@ -228,7 +229,9 @@ func (d *DiscordBot) command(ctx context.Context, runtime *agents.Runtime, in di
 		if id != "" && !validApprovalID(id) {
 			return ephemeral("Usage: /" + name + " id:<approval id>")
 		}
-		return ephemeral(d.appr.Decide(ctx, "discord", user, "discord:"+user, id, name == "approve"))
+		// Keyed by the channel it was typed in: only the approval channel
+		// showed the card (doc 38 §13.25 R18-4).
+		return ephemeral(d.appr.DecideIn(ctx, "discord", "discord:"+in.ChannelID, user, "discord:"+user, id, name == "approve"))
 	case "ask":
 		msg := in.option("message")
 		if msg == "" || runtime == nil {
@@ -239,7 +242,7 @@ func (d *DiscordBot) command(ctx context.Context, runtime *agents.Runtime, in di
 		go func() {
 			defer d.inflight.Done()
 			text := "⚠️ The agent is not available."
-			if ch, err := runtime.Submit(ctx, msg, "discord:"+user); err == nil {
+			if ch, err := runtime.Submit(runtime.ChannelContextFor(ctx, "discord", user), msg, "discord:"+user); err == nil {
 				var b strings.Builder
 				for chunk := range ch {
 					b.WriteString(chunk)
@@ -280,6 +283,9 @@ func (d *DiscordBot) do(ctx context.Context, method, path string, payload any, b
 
 // followUp edits the deferred reply with the agent's answer.
 func (d *DiscordBot) followUp(ctx context.Context, appID, token, text string) {
+	// A card in the reply goes verbatim or not at all (doc 38 §13.24 R17-4);
+	// only other replies are shortened.
+	text = CardSafeReply(text, 1900)
 	if len(text) > 1900 {
 		text = text[:1900] + "…"
 	}
@@ -295,17 +301,44 @@ func (d *DiscordBot) SendApprovalRequest(ctx context.Context, text, id string) e
 	if d.cfg.ApprovalChannel == "" || d.cfg.BotToken == "" {
 		return nil
 	}
-	if len(text) > 1900 {
-		text = text[:1900] + "…"
+	// A card is never cut or reformatted (a person approves only what they
+	// can see; doc 38 §13.19 R12-1, §13.20 R13-1): it goes verbatim in a
+	// code block, or without buttons, pointing to where it can be read.
+	body, notice := DiscordCard(text, id)
+	if notice != "" {
+		return d.do(ctx, http.MethodPost, "/channels/"+d.cfg.ApprovalChannel+"/messages", map[string]any{
+			"content":          notice,
+			"allowed_mentions": map[string]any{"parse": []string{}},
+		}, true)
 	}
 	return d.do(ctx, http.MethodPost, "/channels/"+d.cfg.ApprovalChannel+"/messages", map[string]any{
-		"content":          text,
+		"content":          body,
 		"allowed_mentions": map[string]any{"parse": []string{}},
 		"components": []map[string]any{{"type": 1, "components": []map[string]any{
 			{"type": 2, "style": discordButtonStyleSuccess, "label": "Approve", "custom_id": "approve:" + id},
 			{"type": 2, "style": discordButtonStyleDanger, "label": "Reject", "custom_id": "reject:" + id},
 		}}},
 	}, true)
+}
+
+// DiscordCard is how Discord shows card text for approval id: the
+// verbatim body sent with buttons, or (when it can't be shown whole and
+// exactly) the notice sent instead, without buttons.
+func DiscordCard(text, id string) (body, notice string) {
+	v, ok := Verbatim(text)
+	switch {
+	case !ok:
+		return "", NotShownHere(id)
+	case len(v) > 1900:
+		return "", TooLongForChannel(id)
+	}
+	return v, ""
+}
+
+// CanPost reports whether the bot posts approval cards at all (an approval
+// channel and a token are configured); without them a send is a no-op.
+func (d *DiscordBot) CanPost() bool {
+	return d != nil && d.cfg.ApprovalChannel != "" && d.cfg.BotToken != ""
 }
 
 // SendText posts a plain notice to the approval channel.

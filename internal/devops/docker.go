@@ -133,7 +133,7 @@ func (d *DockerManager) Stats(ctx context.Context) ([]ContainerStats, error) {
 
 // mutate runs an approval-gated docker command and checks its exit code.
 func (d *DockerManager) mutate(ctx context.Context, action, cmd string) error {
-	if !d.server.approve(action) {
+	if !d.server.approve(ctx, action) {
 		return fmt.Errorf("devops: %s not approved", action)
 	}
 	_, stderr, code, err := d.server.ssh.Run(ctx, cmd)

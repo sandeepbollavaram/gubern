@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sandeepbollavaram/vortex/internal/agents"
+	"github.com/sandeepbollavaram/vortex/internal/sandbox"
 )
 
 // safeTools are binaries the DependencyAgent may invoke directly: they have
@@ -60,11 +61,21 @@ func (d *DependencyAgent) Install(ctx context.Context, stack StackChoice) error 
 		return ErrApprovalNeeded
 	}
 	for _, s := range steps {
+		if err := d.cfg.box.checkIsolation(s.cmd); err != nil {
+			return err
+		}
+	}
+	for _, s := range steps {
 		if err := d.run(ctx, s.cmd, s.args...); err != nil {
 			return fmt.Errorf("forge: install %s: %w", s.cmd, err)
 		}
 		// Verify the tool is usable.
-		if _, _, err := d.version(ctx, s.cmd); err != nil {
+		if d.cfg.box.cfg.Mode == sandbox.ModeIsolated {
+			// The only supported isolated tool is Go. Keep its probe inside too.
+			if err := d.run(ctx, s.cmd, "version"); err != nil {
+				return fmt.Errorf("forge: verify %s: %w", s.cmd, err)
+			}
+		} else if _, _, err := d.version(ctx, s.cmd); err != nil {
 			return fmt.Errorf("forge: verify %s: %w", s.cmd, err)
 		}
 	}
@@ -111,7 +122,10 @@ func (d *DependencyAgent) run(ctx context.Context, command string, args ...strin
 	defer cancel()
 	cmd := exec.CommandContext(cctx, command, args...)
 	cmd.Dir = d.cfg.SandboxDir
-	box, policy, extraEnv, _ := d.cfg.box.plan(command, d.cfg.SandboxDir)
+	box, policy, extraEnv, _, err := d.cfg.box.plan(command, d.cfg.SandboxDir)
+	if err != nil {
+		return err
+	}
 	cmd.Env = append(agents.BuildEnv(), extraEnv...) // no provider keys, tokens or master key
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

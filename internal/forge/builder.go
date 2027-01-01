@@ -58,6 +58,10 @@ func (b *BuildAgent) Build(ctx context.Context) (BuildOutput, error) {
 		return BuildOutput{}, fmt.Errorf("forge: no build command for stack %+v", b.cfg.Stack)
 	}
 
+	if err := b.cfg.box.checkIsolation(command); err != nil {
+		return BuildOutput{}, err
+	}
+
 	// Fail fast if the build toolchain is missing — don't attempt the build and
 	// fail QA twice; return a clear, actionable error immediately.
 	if _, err := exec.LookPath(command); err != nil {
@@ -79,7 +83,10 @@ func (b *BuildAgent) Build(ctx context.Context) (BuildOutput, error) {
 	cmd.Dir = b.cfg.SandboxDir
 	// The build runs generated code (Gradle build scripts, cgo), so it gets
 	// the scrubbed environment: no provider keys, tokens or master key.
-	box, policy, extraEnv, label := b.cfg.box.plan(command, b.cfg.SandboxDir)
+	box, policy, extraEnv, label, err := b.cfg.box.plan(command, b.cfg.SandboxDir)
+	if err != nil {
+		return BuildOutput{}, err
+	}
 	cmd.Env = append(agents.BuildEnv(), extraEnv...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

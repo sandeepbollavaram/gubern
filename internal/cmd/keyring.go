@@ -39,12 +39,56 @@ var (
 
 func sharedKeyring() (*keyring.Keyring, error) {
 	keyringOnce.Do(func() {
+		if keyringErr = checkMasterKeyPresent(); keyringErr != nil {
+			return
+		}
 		keyringInst, keyringErr = keyring.LoadOrCreate(masterKeyPath())
 		if keyringErr != nil {
 			keyringErr = fmt.Errorf("loading master key: %w", keyringErr)
 		}
 	})
 	return keyringInst, keyringErr
+}
+
+// EnvAcceptNewMasterKey, set to 1, lets an established install start with a
+// new master key after the old one was lost (the secrets are gone and the
+// audit chain breaks at that point; the replacement is recorded).
+const EnvAcceptNewMasterKey = "GUBERN_ACCEPT_NEW_MASTER_KEY"
+
+// ErrMasterKeyMissing: an established install lost its master key.
+var ErrMasterKeyMissing = errors.New("the master key is missing but this install already used one")
+
+// masterKeyReplaced is true when this process created a new master key for
+// an established install (EnvAcceptNewMasterKey); start records it in the
+// new audit chain.
+var masterKeyReplaced bool
+
+// checkMasterKeyPresent fails closed when master.key is missing from an
+// established install (the migration marker records that a master key was in
+// use): silently generating a new key would make every secret unreadable and
+// break the audit chain without anyone deciding it (DR drill D4, doc
+// GUBERN_V1_DISASTER_RECOVERY §1.5 "no silent data loss"). A first run, a
+// legacy install and an operator-supplied key are unaffected.
+func checkMasterKeyPresent() error {
+	if os.Getenv(keyring.EnvMasterKey) != "" {
+		return nil
+	}
+	if _, err := os.Stat(masterKeyPath()); err == nil {
+		return nil
+	}
+	if _, err := os.Stat(migrationMarkerPath()); err != nil {
+		return nil // first run or a legacy install: creating the key is expected
+	}
+	if os.Getenv(EnvAcceptNewMasterKey) == "1" {
+		masterKeyReplaced = true
+		slog.Warn("starting with a NEW master key: stored secrets can't be decrypted and the audit chain breaks here",
+			"path", masterKeyPath(), "override", EnvAcceptNewMasterKey)
+		return nil
+	}
+	return fmt.Errorf("%w (%s). Restore master.key from your backup to that path and start again. "+
+		"Only if it is truly lost, start with %s=1 to create a new key: stored secrets can't be recovered "+
+		"and the audit chain breaks at that point (the replacement is recorded)",
+		ErrMasterKeyMissing, masterKeyPath(), EnvAcceptNewMasterKey)
 }
 
 // deriveKey returns the at-rest key for a purpose, derived from the master

@@ -22,13 +22,14 @@ when it suits you.
 These keep their old names because existing data and integrations depend on
 them: the `X-Vortex-*` HTTP headers, the `vortex_*` Prometheus metric names,
 the secret-store prefixes (`vortex/` in Vault, `/vortex/` in AWS SSM, `vortex-`
-in GCP Secret Manager), and the `vortex` part of the GitHub repository and
-download URLs.
+in GCP Secret Manager), and the `vortex` part of the Go module path.
 
 The repository moved from `github.com/vortex-run/vortex` to
-`github.com/sandeepbollavaram/vortex`, and the Go module path moved with it.
-GitHub redirects the old address, so existing installs keep finding
-releases; update any `go install` commands or imports to the new path.
+`github.com/sandeepbollavaram/vortex`, and on 2026-11-09 was renamed to
+`github.com/sandeepbollavaram/gubern`. GitHub redirects both old addresses,
+so existing installs keep finding releases. The Go module path is still
+`github.com/sandeepbollavaram/vortex`; `go install` and imports keep using it
+until it moves.
 
 ## Moving to the new names (optional)
 

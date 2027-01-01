@@ -1,0 +1,26 @@
+# gitleaks configuration: the default rules plus a narrow allowlist for test
+# data that looks like secrets. Every entry was reviewed (2026-11-09 full
+# history scan): none is a real credential. Keep entries file-specific.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Throwaway self-signed TLS keys (CN=gubern-test-server) for the app's certificate-pinning tests"
+paths = ['''mobile/test/fixtures/(server|other)_key\.pem''']
+
+[[allowlists]]
+description = "Fake tokens fed to the redaction and log tests, which check they get scrubbed"
+paths = ['''internal/eventlog/(redact|log)_test\.go''']
+
+[[allowlists]]
+description = "Constant test keys and RFC 6455 sample Sec-WebSocket-Key nonces in tests"
+paths = [
+  '''integration/(mtls|gateway)_test\.go''',
+  '''internal/proxy/gateway/(ws_plugin_hook|websocket)_test\.go''',
+  '''internal/forge/qa_test\.go''',
+]
+
+[[allowlists]]
+description = "Dashboard localStorage key name, not a secret"
+regexTarget = "line"
+regexes = ['''PREFS_KEY\s*=''']

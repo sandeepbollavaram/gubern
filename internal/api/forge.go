@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/sandeepbollavaram/vortex/internal/agentevents"
 	"github.com/sandeepbollavaram/vortex/internal/authz"
+	"github.com/sandeepbollavaram/vortex/internal/autonomy"
 )
 
 // ForgeJob mirrors a forge.Job for the API (kept here so api stays decoupled
@@ -74,6 +76,25 @@ func (s *Server) handleForgeBuild(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// A build generates code and runs a toolchain: nothing starts during
+	// the emergency stop, and it needs L2 (Operate) for this chat or person,
+	// like any change (D17, D42; E3 round 2, R2-6).
+	if st, ok := s.agentRuntime.(EmergencyStopper); ok && st.EmergencyState().Stopped {
+		s.writeJSON(w, http.StatusConflict, map[string]string{"error": "the emergency stop is on: nothing new starts until a person releases it at the PC", "reason": "emergency-stop"})
+		return
+	}
+	auto, aerr := s.resolveAutonomy(r, req.SessionID, "", "", "", req.Message)
+	if aerr != nil {
+		http.Error(w, "resolving the autonomy level failed", http.StatusInternalServerError)
+		return
+	}
+	if autonomy.Rank(auto.Level) < autonomy.Rank(agentevents.LevelL2) {
+		s.writeJSON(w, http.StatusForbidden, map[string]string{
+			"error":  "a Forge build writes code and runs a build, which needs L2 (Operate); this is " + auto.Level + ". Raise the chat's level first.",
+			"reason": "level-too-low",
+		})
+		return
+	}
 	id := s.forgeRuntime.Submit(r.Context(), req.Message, req.SessionID, req.ChatID)
 	s.recordOwner(r, resJob, id)
 	s.writeJSON(w, http.StatusOK, map[string]any{"job_id": id, "status": "started"})
@@ -100,7 +121,10 @@ func (s *Server) handleForgeStatus(w http.ResponseWriter, r *http.Request) {
 // handleForgeJobs returns recent build jobs.
 func (s *Server) handleForgeJobs(w http.ResponseWriter, r *http.Request) {
 	if s.forgeRuntime == nil {
-		http.Error(w, "forge not configured", http.StatusServiceUnavailable)
+		// Without Forge there are simply no builds: a list, not an error
+		// (pages poll this; M-8). Starting a build still says it isn't
+		// configured.
+		s.writeJSON(w, http.StatusOK, map[string]any{"jobs": []ForgeJob{}, "configured": false})
 		return
 	}
 	jobs := []ForgeJob{}

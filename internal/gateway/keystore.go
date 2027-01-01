@@ -9,13 +9,18 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/crypto/chacha20"
+	"golang.org/x/crypto/chacha20poly1305"
 
 	_ "modernc.org/sqlite" // pure-Go SQLite driver (no CGO)
 )
@@ -98,6 +103,7 @@ type KeyStore struct {
 	db     *sql.DB
 	path   string
 	encKey []byte
+	mark   string // see sealStored
 	mu     sync.Mutex
 }
 
@@ -134,6 +140,13 @@ CREATE TABLE IF NOT EXISTS key_health (
 // applying the schema and enabling WAL. encKey is a 32-byte key (e.g. the
 // keyring "keystore" subkey) used to encrypt API keys at rest.
 func NewKeyStore(dbPath string, encKey []byte) (*KeyStore, error) {
+	return NewKeyStoreWithMark(dbPath, encKey, dbPath+".sealed")
+}
+
+// NewKeyStoreWithMark is NewKeyStore with the place for the file that says
+// this install's keys are sealed. Keep it away from the database: someone who
+// can edit only the database must not be able to take it back.
+func NewKeyStoreWithMark(dbPath string, encKey []byte, mark string) (*KeyStore, error) {
 	if len(encKey) != 32 {
 		return nil, fmt.Errorf("gateway: keystore encryption key must be 32 bytes, got %d", len(encKey))
 	}
@@ -152,51 +165,186 @@ func NewKeyStore(dbPath string, encKey []byte) (*KeyStore, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("gateway: applying keystore schema: %w", err)
 	}
-	return &KeyStore{db: db, path: dbPath, encKey: encKey}, nil
+	s := &KeyStore{db: db, path: dbPath, encKey: encKey, mark: mark}
+	if err := s.sealStored(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("gateway: sealing stored keys: %w", err)
+	}
+	return s, nil
 }
 
 // Close closes the underlying database.
 func (s *KeyStore) Close() error { return s.db.Close() }
 
-// encrypt encrypts plaintext with ChaCha20 under the keystore key, returning
-// base64(nonce || ciphertext). A random nonce is used per call.
-func (s *KeyStore) encrypt(plaintext string) (string, error) {
-	if plaintext == "" {
+// sealedPrefix marks a key sealed with XChaCha20-Poly1305. Keys stored by
+// earlier versions have no prefix: they were encrypted but not authenticated,
+// so a changed one went unnoticed.
+const sealedPrefix = "v2:"
+
+// sealedFor is what a sealed key is bound to. A key moved to another slot, or
+// a slot pointed at another provider or address, no longer opens, so a key
+// can't be sent somewhere its owner didn't choose by editing the database.
+func sealedFor(id, provider, endpoint string) []byte {
+	b, _ := json.Marshal([]string{"gubern key slot", id, provider, endpoint})
+	return b
+}
+
+// seal encrypts and authenticates a slot's API key with a random nonce.
+func (s *KeyStore) seal(slot KeySlot) (string, error) {
+	if slot.APIKey == "" {
 		return "", nil
 	}
-	nonce := make([]byte, chacha20.NonceSize)
-	if _, err := rand.Read(nonce); err != nil {
-		return "", err
-	}
-	cipher, err := chacha20.NewUnauthenticatedCipher(s.encKey, nonce)
+	aead, err := chacha20poly1305.NewX(s.encKey)
 	if err != nil {
 		return "", err
 	}
-	out := make([]byte, len(plaintext))
-	cipher.XORKeyStream(out, []byte(plaintext))
-	return base64.StdEncoding.EncodeToString(append(nonce, out...)), nil
+	nonce := make([]byte, aead.NonceSize(), aead.NonceSize()+len(slot.APIKey)+aead.Overhead())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	out := aead.Seal(nonce, nonce, []byte(slot.APIKey), sealedFor(slot.ID, slot.Provider, slot.Endpoint))
+	return sealedPrefix + base64.StdEncoding.EncodeToString(out), nil
 }
 
-// decrypt reverses encrypt.
-func (s *KeyStore) decrypt(enc string) (string, error) {
-	if enc == "" {
+// open reverses seal; slot.APIKey is the stored form.
+func (s *KeyStore) open(slot KeySlot) (string, error) {
+	if slot.APIKey == "" {
 		return "", nil
+	}
+	enc, ok := strings.CutPrefix(slot.APIKey, sealedPrefix)
+	if !ok {
+		return "", errors.New("the stored key isn't sealed; add the slot again")
 	}
 	raw, err := base64.StdEncoding.DecodeString(enc)
 	if err != nil {
 		return "", err
 	}
-	if len(raw) < chacha20.NonceSize {
-		return "", fmt.Errorf("gateway: ciphertext too short")
-	}
-	nonce, ct := raw[:chacha20.NonceSize], raw[chacha20.NonceSize:]
-	cipher, err := chacha20.NewUnauthenticatedCipher(s.encKey, nonce)
+	aead, err := chacha20poly1305.NewX(s.encKey)
 	if err != nil {
 		return "", err
 	}
-	out := make([]byte, len(ct))
-	cipher.XORKeyStream(out, ct)
+	if len(raw) < aead.NonceSize() {
+		return "", errors.New("ciphertext too short")
+	}
+	plain, err := aead.Open(nil, raw[:aead.NonceSize()], raw[aead.NonceSize():], sealedFor(slot.ID, slot.Provider, slot.Endpoint))
+	if err != nil {
+		return "", errors.New("the stored key or its slot was changed, or the master key is different; add the slot again")
+	}
+	return string(plain), nil
+}
+
+// openUnsealed reads a key stored by an earlier version: base64 of a nonce
+// and a ChaCha20 stream, with nothing to show whether it was changed.
+func (s *KeyStore) openUnsealed(enc string) (string, error) {
+	raw, err := base64.StdEncoding.DecodeString(enc)
+	if err != nil {
+		return "", err
+	}
+	if len(raw) < chacha20.NonceSize {
+		return "", errors.New("ciphertext too short")
+	}
+	cipher, err := chacha20.NewUnauthenticatedCipher(s.encKey, raw[:chacha20.NonceSize])
+	if err != nil {
+		return "", err
+	}
+	out := make([]byte, len(raw)-chacha20.NonceSize)
+	cipher.XORKeyStream(out, raw[chacha20.NonceSize:])
 	return string(out), nil
+}
+
+// sealStored seals, once, every key an earlier version stored, and leaves the
+// mark. With the mark there, an unsealed key is refused and never sealed: an
+// old copy put back into the database could otherwise be bound to an address
+// of the editor's choice.
+//
+// With a different master key the old form opens as noise instead of failing,
+// and sealing that would lose the key for good. When nothing at all can be
+// read the master key is taken to be the wrong one: everything is left as it
+// was, to be sealed once the right key is back.
+func (s *KeyStore) sealStored() error {
+	if _, err := os.Stat(s.mark); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.Query(`SELECT id, provider, endpoint, api_key_enc FROM key_slots WHERE api_key_enc != ''`)
+	if err != nil {
+		return err
+	}
+	var slots []KeySlot
+	for rows.Next() {
+		var k KeySlot
+		if err := rows.Scan(&k.ID, &k.Provider, &k.Endpoint, &k.APIKey); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		slots = append(slots, k)
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	good, sealed := 0, 0
+	var unread []string
+	for _, k := range slots {
+		if strings.HasPrefix(k.APIKey, sealedPrefix) {
+			if _, err := s.open(k); err == nil {
+				good++
+			}
+			continue
+		}
+		if k.APIKey, err = s.openUnsealed(k.APIKey); err != nil || !looksLikeKey(k.APIKey) {
+			unread = append(unread, k.ID)
+			continue
+		}
+		enc, err := s.seal(k)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE key_slots SET api_key_enc=? WHERE id=?`, enc, k.ID); err != nil {
+			return err
+		}
+		good++
+		sealed++
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if good == 0 && len(slots) > 0 {
+		slog.Warn("no stored provider key can be read with this master key; put the right master key back, or add the keys again", "slots", unread)
+		return nil
+	}
+	if len(unread) > 0 {
+		slog.Warn("some stored provider keys were made with another master key and can't be read; add them again", "slots", unread)
+	}
+	if sealed > 0 {
+		// Rewrite the file, so the old form isn't left in its free pages.
+		for _, q := range []string{`VACUUM`, `PRAGMA wal_checkpoint(TRUNCATE)`} {
+			if _, err := s.db.Exec(q); err != nil {
+				slog.Warn("the provider keys are sealed, but their old form may still be in the database file's unused pages", "err", err)
+				break
+			}
+		}
+	}
+	err = os.MkdirAll(filepath.Dir(s.mark), 0o700)
+	if err == nil {
+		err = os.WriteFile(s.mark, []byte("The provider keys of this install are sealed. Don't delete this file.\n"), 0o600)
+	}
+	if err != nil {
+		slog.Warn("couldn't record that the stored provider keys are sealed; the next start checks them again", "err", err)
+	}
+	return nil
+}
+
+// looksLikeKey reports whether s is printable ASCII, as every provider's keys
+// are and as noise of a key's length practically never is.
+func looksLikeKey(s string) bool {
+	return s != "" && !strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r > '~' })
 }
 
 // Add inserts or replaces a key slot, encrypting its API key, and seeds a
@@ -208,7 +356,7 @@ func (s *KeyStore) Add(slot KeySlot) error {
 	if slot.Provider == "" {
 		return fmt.Errorf("gateway: slot provider required")
 	}
-	enc, err := s.encrypt(slot.APIKey)
+	enc, err := s.seal(slot)
 	if err != nil {
 		return fmt.Errorf("gateway: encrypting key: %w", err)
 	}
@@ -308,7 +456,7 @@ func (s *KeyStore) GetDecrypted(id string) (*KeySlot, error) {
 	if err != nil {
 		return nil, err
 	}
-	key, err := s.decrypt(slot.APIKey)
+	key, err := s.open(*slot)
 	if err != nil {
 		return nil, fmt.Errorf("gateway: decrypting key: %w", err)
 	}

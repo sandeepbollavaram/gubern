@@ -7,6 +7,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/sandeepbollavaram/vortex/internal/llm"
 )
 
 // BudgetMode selects how the router chooses among healthy slots.
@@ -321,7 +323,9 @@ func (r *Router) RecordError(slotID string, err error, isRateLimit bool) {
 		h.ErrorsLast10 = 10
 	}
 	if err != nil {
-		h.LastError = err.Error()
+		// A provider's message can quote the request (what the agent saw):
+		// the key store keeps the status only (doc 38 §13.18 R11-5).
+		h.LastError = llm.RecordableError(err).Error()
 		h.LastErrorAt = r.now()
 	}
 

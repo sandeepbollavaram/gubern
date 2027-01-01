@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/sandeepbollavaram/vortex/internal/gitsafe"
 )
 
 // Git tools give the agent read access (status/diff) and approval-gated write
@@ -21,15 +23,36 @@ const gitTimeout = 30 * time.Second
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
-	// core.fsmonitor names a program git runs on status/diff/add. A repo
-	// config written by the model must not turn the approval-free read tools
-	// into command execution (audit F-05 defense in depth).
-	full := append([]string{"-c", "core.fsmonitor=false"}, args...)
+	// Git runs programs named in config (core.fsmonitor on status, clean
+	// filters on status and add, textconv on diff, hooks on commit). A repo
+	// config written by the model must not turn the approval-free read
+	// tools, or an approved add or commit, into running a command (audit
+	// F-05; sixth E3 review, R6-6): every call carries Gubern's git
+	// hardening, and every program-running key the repository's own config
+	// sets is emptied (internal/gitsafe). Hooks don't run.
+	if err := gitsafe.CheckGitFile(dir); err != nil { // .git file to another repo (R9-4)
+		return "", err
+	}
+	local, _ := runGitRaw(cctx, dir, gitsafe.LocalConfigArgs...)
+	if err := gitsafe.Refuse(local); err != nil { // core.worktree moved out (R8-3)
+		return "", err
+	}
+	return runGitEnv(cctx, dir, gitsafe.OverrideEnv(local), args...)
+}
+
+// runGitRaw runs one git command with gitsafe.Args.
+func runGitRaw(cctx context.Context, dir string, args ...string) (string, error) {
+	return runGitEnv(cctx, dir, nil, args...)
+}
+
+// runGitEnv runs one git command with gitsafe.Args and extra environment.
+func runGitEnv(cctx context.Context, dir string, extra []string, args ...string) (string, error) {
+	full := append(gitsafe.Args(), args...)
 	cmd := exec.CommandContext(cctx, "git", full...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	cmd.Env = gitEnv() // hooks run with it: no provider keys or tokens
+	cmd.Env = append(append(gitEnv(), gitsafe.Env()...), extra...) // no provider keys or tokens
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

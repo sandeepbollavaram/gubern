@@ -50,7 +50,9 @@ vortex.pid
 .env
 
 # Local AI assistant context (kept out of the repo by request)
+# /CLAUDE.md is Gubern's private engineering instruction file: never publish.
 CLAUDE.md
+/CLAUDE.md
 
 # Editor/IDE
 # .idea/

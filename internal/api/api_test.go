@@ -139,6 +139,35 @@ func TestAICost_Endpoint(t *testing.T) {
 	}
 }
 
+// A paused provider reaches the dashboard and the app through /api/ai/cost.
+func TestAICost_ProviderBreakers(t *testing.T) {
+	s, secret := newAuthedAgentServer(t, stubRuntime{})
+	until := time.Date(2026, 11, 9, 12, 0, 30, 0, time.UTC)
+	s.SetAICostProvider(func() AICostInfo {
+		return AICostInfo{Provider: "claude", Providers: []AIProviderHealth{
+			{Name: "claude", Breaker: "open", Failures: 5, OpenUntil: &until, LastError: "status 503: overloaded"},
+			{Name: "ollama", Host: "gpu-a:11434", Breaker: "closed"},
+		}}
+	})
+	rec := serve(s, newGetReq("/api/ai/cost", secret))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cost = %d", rec.Code)
+	}
+	var raw map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &raw)
+	ps, _ := raw["providers"].([]any)
+	if len(ps) != 2 {
+		t.Fatalf("providers = %v", raw["providers"])
+	}
+	first := ps[0].(map[string]any)
+	if first["breaker"] != "open" || first["consecutive_failures"] != float64(5) || first["open_until"] != "2026-11-09T12:00:30Z" {
+		t.Errorf("open provider = %v", first)
+	}
+	if _, ok := ps[1].(map[string]any)["open_until"]; ok {
+		t.Errorf("a closed breaker should not carry open_until: %v", ps[1])
+	}
+}
+
 func TestAICost_RequiresAuth(t *testing.T) {
 	s, _ := newAuthedAgentServer(t, stubRuntime{})
 	req := newGetReq("/api/ai/cost", "")

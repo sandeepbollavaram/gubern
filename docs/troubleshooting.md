@@ -68,8 +68,10 @@ previous routes keep running, and `gubern reload` prints the bind error.
 
 ## Windows Firewall keeps asking about gubern.exe
 
-Windows asks once per program that listens on a non-loopback address. To
-keep the management API local only, set `GUBERN_API_LISTEN=127.0.0.1:9090`.
+Windows asks once per program that listens on a non-loopback address. The
+management API listens on `127.0.0.1:9090` by default, so it doesn't ask for
+that; it asks when you turn on the TLS listener for other devices
+(`GUBERN_API_TLS_LISTEN`) or set `GUBERN_API_LISTEN` to a non-loopback address.
 If Gubern should be reachable from other machines, allow it once
 (`gubern service install` on Windows can add the rule). Clicking **Cancel**
 blocks other machines but doesn't stop Gubern. Local use keeps working.

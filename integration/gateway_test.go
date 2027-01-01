@@ -154,13 +154,17 @@ func TestGateway_WebSocketProxied(t *testing.T) {
 }
 
 func TestGateway_GRPCProxied(t *testing.T) {
-	be := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	// A gRPC server speaks HTTP/2 only; here without TLS, as behind the edge.
+	be := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Trailer", "Grpc-Status")
 		w.Header().Set("Content-Type", "application/grpc")
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, "resp")
 		w.Header().Set("Grpc-Status", "0")
 	}))
+	be.Config.Protocols = new(http.Protocols)
+	be.Config.Protocols.SetUnencryptedHTTP2(true)
+	be.Start()
 	defer be.Close()
 
 	grpc, _ := proxygateway.NewGRPCProxy(proxygateway.GRPCProxyConfig{Backends: []proxyhttp.BackendAddr{gwBackendAddr(t, be)}})

@@ -57,6 +57,7 @@ type Config struct {
 	Observability Observability `json:"observability"`
 	Agents        Agents        `json:"agents"`
 	Servers       []Server      `json:"servers,omitempty"`
+	Nodes         Nodes         `json:"nodes"`
 
 	// hash is the SHA-256 of the canonical JSON encoding of the config,
 	// computed once at load time. It lets /health report which config is live
@@ -81,6 +82,10 @@ type Cluster struct {
 	Nodes      []string `json:"nodes"`
 	GossipPort int      `json:"gossip_port"`
 	RaftPort   int      `json:"raft_port"`
+	// ForwardTransport ("http" or "mtls") and ForwardPort carry a member's
+	// writes to the leader.
+	ForwardTransport string `json:"forward_transport"`
+	ForwardPort      int    `json:"forward_port"`
 }
 
 // TLS mirrors #TLS.
@@ -119,6 +124,7 @@ type Route struct {
 	HealthCheck *HealthCheck `json:"health_check,omitempty"`
 	RateLimit   *RateLimit   `json:"rate_limit,omitempty"`
 	Timeout     string       `json:"timeout,omitempty"`
+	IdleTimeout string       `json:"idle_timeout,omitempty"`
 	MTLS        bool         `json:"mtls"`
 	Plugins     []string     `json:"plugins"`
 	NamespaceID string       `json:"namespace_id,omitempty"`
@@ -129,13 +135,55 @@ type Security struct {
 	BlockTor    bool     `json:"block_tor"`
 	BlockClouds bool     `json:"block_clouds"`
 	IPAllowlist []string `json:"ip_allowlist"`
+	Presence    Presence `json:"presence"`
+}
+
+// Nodes mirrors #Nodes: execution nodes (E10), off by default.
+type Nodes struct {
+	Enabled bool `json:"enabled"`
+}
+
+// Presence mirrors #Presence: at-PC confirmation with WebAuthn.
+type Presence struct {
+	Enabled             bool   `json:"enabled"`
+	Listen              string `json:"listen"`
+	AllowBackupEligible bool   `json:"allow_backup_eligible"`
 }
 
 // Secrets mirrors #Secrets — names only, never values.
 type Secrets struct {
-	Store     string   `json:"store"`
-	Keys      []string `json:"keys"`
-	InjectEnv bool     `json:"inject_env"`
+	Store string   `json:"store"`
+	Keys  []string `json:"keys"`
+	// DeprecatedInjectEnv records a leftover `inject_env` setting so it can
+	// be reported. It has no effect: nothing ever injected secrets into a
+	// process, so the setting was removed rather than left promising it.
+	DeprecatedInjectEnv *bool `json:"inject_env,omitempty"`
+}
+
+// Deprecations lists settings in cfg (or the environment) that are accepted
+// for compatibility but shouldn't be used: ones that no longer do anything,
+// and a password written in the config. Each is a message for the operator.
+// Startup logs them and `gubern check` prints them.
+func Deprecations(cfg *Config) []string {
+	var out []string
+	if cfg != nil && cfg.Secrets.DeprecatedInjectEnv != nil {
+		out = append(out, "secrets.inject_env is no longer supported and is ignored "+
+			"(Gubern never injected secrets into processes); remove it from the config")
+	}
+	if cfg != nil {
+		for _, srv := range cfg.Servers {
+			if srv.Password != "" {
+				out = append(out, fmt.Sprintf("servers: %q has its SSH password in the config file, readable by anyone who can read the file; "+
+					"set key_path to an SSH key instead (password still works, but will be removed)", srv.Name))
+			}
+		}
+	}
+	for _, name := range []string{envPrefix + "SECRETS_INJECT_ENV", "VORTEX_SECRETS_INJECT_ENV"} {
+		if _, set := os.LookupEnv(name); set {
+			out = append(out, name+" is no longer supported and is ignored; unset it")
+		}
+	}
+	return out
 }
 
 // Observability mirrors #Observability.
@@ -151,10 +199,61 @@ type Observability struct {
 }
 
 // Agents mirrors #Agents.
+// LSP mirrors #LSP.
+type LSP struct {
+	// ProjectCode names the languages whose servers may start although they
+	// can run the project's code.
+	ProjectCode []string `json:"project_code"`
+}
+
 type Agents struct {
 	LocalTools LocalTools  `json:"local_tools"`
 	Policy     AgentPolicy `json:"policy"`
+	// LSP is agents.lsp.
+	LSP LSP `json:"lsp"`
+	// LegacyDispatch is agents.legacy_dispatch; nil (a config built in Go,
+	// not from CUE) means false, the default: one engine (R3 G-5).
+	LegacyDispatch *bool `json:"legacy_dispatch,omitempty"`
+	// DefaultMode is agents.default_mode; "" means assist (decision D17).
+	DefaultMode string `json:"default_mode,omitempty"`
+	// ChannelMode is agents.channel_mode, the mode channel messages run in;
+	// "" means assist (decision D17). ChannelModes overrides it per channel
+	// (telegram, discord, slack, whatsapp).
+	ChannelMode  string            `json:"channel_mode,omitempty"`
+	ChannelModes map[string]string `json:"channel_modes,omitempty"`
+	// DefaultAutonomyLevel and ChannelAutonomyLevel are the canonical form
+	// of DefaultMode and ChannelMode (owner decision Q-4): "L1" or "L2";
+	// when set they win. See EffectiveDefaultMode.
+	DefaultAutonomyLevel string `json:"default_autonomy_level,omitempty"`
+	ChannelAutonomyLevel string `json:"channel_autonomy_level,omitempty"`
+	// MemoryCompiler is agents.memory_compiler: "" or "new" builds each
+	// turn's prompt with the context compiler (memory engine M1); "legacy"
+	// sends every message every turn (the rollback).
+	MemoryCompiler string `json:"memory_compiler,omitempty"`
 }
+
+// EffectiveDefaultMode is the mode new chats start in: from
+// default_autonomy_level when set (L1 assist, L2 operate), else default_mode.
+func (a Agents) EffectiveDefaultMode() string { return levelOr(a.DefaultAutonomyLevel, a.DefaultMode) }
+
+// EffectiveChannelMode is the mode channel messages run in, likewise.
+func (a Agents) EffectiveChannelMode() string { return levelOr(a.ChannelAutonomyLevel, a.ChannelMode) }
+
+// levelOr maps an autonomy level onto its mode, or returns mode when no
+// level is set. The schema admits only L1 and L2.
+func levelOr(level, mode string) string {
+	switch level {
+	case "L1":
+		return "assist"
+	case "L2":
+		return "operate"
+	}
+	return mode
+}
+
+// Legacy reports agents.legacy_dispatch (false unless set true). The keyword
+// dispatcher is a temporary compatibility setting (R3 G-5).
+func (a Agents) Legacy() bool { return a.LegacyDispatch != nil && *a.LegacyDispatch }
 
 // AgentPolicy mirrors #AgentPolicy — per-tool deny/ask lists for the local
 // agent tools (validated against the tool names at startup).
@@ -168,6 +267,7 @@ type LocalTools struct {
 	TrustedRoot string  `json:"trusted_root"`
 	AutoMode    bool    `json:"auto_mode"`
 	Sandbox     Sandbox `json:"sandbox"`
+	Browser     string  `json:"browser"`
 }
 
 // Sandbox mirrors #Sandbox — the OS boundary for run_terminal commands.

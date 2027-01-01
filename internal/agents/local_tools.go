@@ -1,9 +1,11 @@
 package agents
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sandeepbollavaram/vortex/internal/agentevents"
+	"github.com/sandeepbollavaram/vortex/internal/pathguard"
 	"github.com/sandeepbollavaram/vortex/internal/sandbox"
 )
 
@@ -79,7 +82,22 @@ func isProtectedPath(p string) bool {
 			return true
 		}
 	}
-	return false
+	// A spelling the boundary can't reason about (a Windows device path,
+	// an alternate data stream, a network path back to this computer) is
+	// refused outright: it could name anything, the system paths above
+	// included (E3 review F1).
+	if pathguard.CheckSpelling(p) != nil {
+		return true
+	}
+	// Gubern's own state (decision D18): config, executable, data dirs.
+	return isProtectedSystemPath(p)
+}
+
+// isProtectedTree is isProtectedPath for a delete or a move, which take a
+// folder's contents with them: it also refuses a folder that holds a
+// protected path (E3 review F3).
+func isProtectedTree(p string) bool {
+	return isProtectedPath(p) || isProtectedSystemAncestor(p)
 }
 
 // LocalFSConfig configures the local FS/terminal tools.
@@ -122,7 +140,7 @@ func (cfg LocalFSConfig) sandboxPolicy(dir string) sandbox.Policy {
 	if ws == "" {
 		ws = dir
 	}
-	return sandbox.Policy{Writable: ws, Dir: dir, Network: cfg.SandboxConfig.Network, Limits: cfg.SandboxConfig.Limits}
+	return sandbox.Policy{Writable: ws, Dir: dir, Network: cfg.SandboxConfig.Network, Limits: cfg.SandboxConfig.Limits.ForWorkspace(ws)}
 }
 
 // resolveLocal resolves p to an absolute path. Relative paths resolve against
@@ -140,12 +158,52 @@ func (cfg LocalFSConfig) resolveLocal(p string) (string, error) {
 		}
 		p = filepath.Join(base, p)
 	}
+	// No network paths: a UNC path can be another name for a local file
+	// (this computer's own admin share, by any of its addresses), one that
+	// no final-path lookup turns back into its drive form, so the protected
+	// boundary can't reason about it. PC files refuses them for the same
+	// reason (second E3 review, R2-1).
+	if isUNCPath(p) {
+		return "", networkPathError(p)
+	}
 	abs, err := filepath.Abs(p)
 	if err != nil {
 		return "", err
 	}
+	if isUNCPath(abs) {
+		return "", networkPathError(abs)
+	}
 	return containInTrustedRoot(cfg.TrustedRoot, abs)
 }
+
+// isUNCPath reports whether p is a Windows network or device path (it
+// starts with two separators). Elsewhere "//x" is an ordinary path.
+func isUNCPath(p string) bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	s := strings.ReplaceAll(p, "/", `\`)
+	return strings.HasPrefix(s, `\\`)
+}
+
+// networkPathError refuses a UNC path. A device-namespace spelling keeps
+// the boundary's own message.
+func networkPathError(p string) error {
+	if pathguard.CheckSpelling(p) != nil {
+		return protectedPathError(p)
+	}
+	return networkPathErr(p)
+}
+
+// networkPathErr is a refused UNC path; it is ErrDangerousAction for
+// callers (errors.Is).
+type networkPathErr string
+
+func (e networkPathErr) Error() string {
+	return fmt.Sprintf("agents: %q is a network (UNC) path; agent file tools take local drive paths only", string(e))
+}
+
+func (e networkPathErr) Is(target error) bool { return target == ErrDangerousAction }
 
 // --- ListDirectoryTool (read-only) ------------------------------------------
 
@@ -165,12 +223,23 @@ func (t ListDirectoryTool) Execute(_ context.Context, params map[string]any) (an
 	if err != nil {
 		return nil, err
 	}
+	g := readGuard()
+	if err := readProtected(g, abs); err != nil {
+		return nil, err
+	}
 	dirents, err := os.ReadDir(abs)
 	if err != nil {
 		return nil, err
 	}
+	// Entries that are protected state (a folder holding Gubern's data
+	// directory, say) are listed by name only, marked, never sized.
+	overlaps := g.Overlaps(abs)
 	entries := make([]map[string]any, 0, len(dirents))
 	for _, d := range dirents {
+		if full := filepath.Join(abs, d.Name()); secretsInName(full) || (overlaps && g.Denied(full)) {
+			entries = append(entries, map[string]any{"name": d.Name(), "type": "protected", "protected": true})
+			continue
+		}
 		info, ierr := d.Info()
 		size := int64(0)
 		mod := ""
@@ -210,7 +279,17 @@ func (t ReadLocalFileTool) Execute(_ context.Context, params map[string]any) (an
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(abs) //nolint:gosec // user-approved local read
+	g := readGuard()
+	if err := readProtected(g, abs); err != nil {
+		return nil, err
+	}
+	// Read through the guard: it checks the file the open reached, so a
+	// junction swapped after the check above still can't hand the model
+	// Gubern's keys (R2-2, R2-10).
+	data, err := g.ReadFile(abs)
+	if errors.Is(err, pathguard.ErrProtected) {
+		return nil, errProtectedRead(abs)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +333,7 @@ func (t WriteLocalFileTool) Execute(_ context.Context, params map[string]any) (a
 		return nil, err
 	}
 	if isProtectedPath(abs) || isProtectedPath(p) {
-		return nil, fmt.Errorf("%w: %q is a protected system path", ErrDangerousAction, abs)
+		return nil, protectedPathError(abs)
 	}
 	needApproval := t.cfg.needsApproval(t.RequireApproval, abs)
 	if needApproval {
@@ -274,7 +353,7 @@ func (t WriteLocalFileTool) Execute(_ context.Context, params map[string]any) (a
 	// Back up an existing file before overwriting, so /undo can restore it.
 	session, _ := params["session_id"].(string)
 	backupBeforeWrite(session, abs)
-	if werr := os.WriteFile(abs, []byte(content), 0o644); werr != nil { //nolint:gosec // user-approved write
+	if werr := writeGuarded(abs, []byte(content)); werr != nil {
 		return nil, werr
 	}
 	return map[string]any{"path": abs, "bytes_written": len(content)}, nil
@@ -318,7 +397,7 @@ func (t EditFileTool) Execute(_ context.Context, params map[string]any) (any, er
 		return nil, err
 	}
 	if isProtectedPath(abs) || isProtectedPath(p) {
-		return nil, fmt.Errorf("%w: %q is a protected system path", ErrDangerousAction, abs)
+		return nil, protectedPathError(abs)
 	}
 	data, err := os.ReadFile(abs) //nolint:gosec // user-approved local read
 	if err != nil {
@@ -337,7 +416,7 @@ func (t EditFileTool) Execute(_ context.Context, params map[string]any) (any, er
 		}}
 	}
 	updated := strings.Replace(string(data), oldStr, newStr, 1)
-	if werr := os.WriteFile(abs, []byte(updated), 0o644); werr != nil { //nolint:gosec // approved
+	if werr := writeGuarded(abs, []byte(updated)); werr != nil {
 		return nil, werr
 	}
 	return map[string]any{
@@ -419,16 +498,27 @@ func (t RunTerminalTool) Execute(ctx context.Context, params map[string]any) (an
 	// Contain the whole process tree (production audit M5). Without this the
 	// caller-supplied timeout bounds the tool call but not the work it started.
 	setProcessGroup(cmd)
+	setShellCommandLine(cmd, command)
 	cmd.Cancel = func() error { killProcessTree(cmd); return nil }
 	cmd.WaitDelay = commandWaitDelay
 	// Never hand the server's environment (provider keys, tokens) to a
-	// user-approved command (production audit M5).
-	cmd.Env = scrubbedEnv()
+	// user-approved command (production audit M5). On Windows, a program named
+	// without a folder is not looked for in the working folder: a script the
+	// run wrote there under a system program's name would otherwise run in
+	// place of the program the approval card names (E10-8, owner decision
+	// 2026-12-14). Workspace scripts are run as .\name.
+	cmd.Env = append(scrubbedEnv(), "NoDefaultCurrentDirectoryInExePath=1")
 	// Bounded capture: see boundedbuf.go. This tool takes a caller-supplied
 	// timeout, so an unbounded buffer had no ceiling at all.
 	stdout, stderr := newCommandBuffer(), newCommandBuffer()
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
+	// Live terminal: the clients see the output while it runs.
+	if live := agentevents.LiveWriter(ctx); live != nil {
+		cmd.Stdout = io.MultiWriter(stdout, live)
+		cmd.Stderr = io.MultiWriter(stderr, live)
+		defer func() { _ = live.Close() }()
+	}
 	start := time.Now()
 	runErr := runContained(ctx, cmd, t.cfg.Sandbox, t.cfg.sandboxPolicy(resolvedCwd))
 	exit := 0
@@ -447,6 +537,45 @@ func (t RunTerminalTool) Execute(ctx context.Context, params map[string]any) (an
 		"exit_code": exit, "duration_ms": time.Since(start).Milliseconds(),
 		"sandbox": t.sandboxLabel(),
 	}, nil
+}
+
+// RunShell runs a shell command in dir inside box under p, the way
+// run_terminal does: the dangerous-command refusal, a scrubbed environment,
+// bounded output, and the whole process tree killed on timeout or when ctx
+// ends. Execution nodes (internal/nodes) use it for a command a person has
+// already approved on the control plane.
+func RunShell(ctx context.Context, command, dir string, timeout time.Duration, box sandbox.Sandbox, p sandbox.Policy) (stdout, stderr string, exit int, err error) {
+	if isDangerousCommand(command) {
+		return "", "", -1, fmt.Errorf("%w: %q", ErrDangerousAction, command)
+	}
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	name, args := shellCommand(command)
+	cmd := exec.CommandContext(cctx, name, args...)
+	cmd.Dir = dir
+	setProcessGroup(cmd)
+	setShellCommandLine(cmd, command)
+	cmd.Cancel = func() error { killProcessTree(cmd); return nil }
+	cmd.WaitDelay = commandWaitDelay
+	// On Windows, a program named without a folder is not looked for in the
+	// working folder, where an earlier command may have planted one under a
+	// system program's name; write .\name to run a workspace script (E10
+	// review, E10-8).
+	cmd.Env = append(scrubbedEnv(), "NoDefaultCurrentDirectoryInExePath=1")
+	out, errOut := newCommandBuffer(), newCommandBuffer()
+	cmd.Stdout, cmd.Stderr = out, errOut
+	runErr := runContained(cctx, cmd, box, p)
+	if cctx.Err() != nil {
+		return out.String(), errOut.String(), -1, cctx.Err()
+	}
+	var ee *exec.ExitError
+	if errors.As(runErr, &ee) {
+		return out.String(), errOut.String(), ee.ExitCode(), nil
+	}
+	if runErr != nil {
+		return out.String(), errOut.String(), -1, runErr
+	}
+	return out.String(), errOut.String(), 0, nil
 }
 
 // runContained runs cmd, inside box when there is one (Phase 4), and waits
@@ -548,7 +677,7 @@ func (t CreateProjectTool) Execute(_ context.Context, params map[string]any) (an
 		return nil, err
 	}
 	if isProtectedPath(dir) || isProtectedPath(rawDir) {
-		return nil, fmt.Errorf("%w: %q is a protected system path", ErrDangerousAction, dir)
+		return nil, protectedPathError(dir)
 	}
 	files := projectFiles(name, typ, description)
 
@@ -638,11 +767,37 @@ func NewLocalTools(cfg LocalFSConfig) []Tool {
 		EditFileTool{cfg: cfg, RequireApproval: true},
 		RunTerminalTool{cfg: cfg, RequireApproval: true},
 		CreateProjectTool{cfg: cfg, RequireApproval: true},
+		WebFetchTool{RequireApproval: true},
+		MoveFileTool{cfg: cfg, RequireApproval: true},
+		RenameFileTool{cfg: cfg, RequireApproval: true},
+		DeleteFileTool{cfg: cfg},
+		ApplyPatchTool{cfg: cfg, RequireApproval: true},
 	}
 	tools = append(tools, gitTools(cfg)...)
 	tools = append(tools, searchTools(cfg)...)
 	tools = append(tools, UndoTool{cfg: cfg, RequireApproval: true})
+	tools = append(tools, lspTools(lspRoot(cfg))...)
 	return tools
+}
+
+// lspTools are the language-server read tools for one folder; they share the
+// servers.
+func lspTools(root string) []Tool {
+	d := &LSPDiagnosticsTool{WorkDir: root}
+	return []Tool{d, LSPNavigateTool{Servers: d}}
+}
+
+// lspRoot is the folder lsp_diagnostics is confined to: the trusted root,
+// else the working root, else the current directory (never unconfined).
+func lspRoot(cfg LocalFSConfig) string {
+	for _, d := range []string{cfg.TrustedRoot, cfg.Root, "."} {
+		if d != "" {
+			if abs, err := filepath.Abs(d); err == nil {
+				return abs
+			}
+		}
+	}
+	return "."
 }
 
 // NewTrustedLocalTools returns the local FS + terminal tools for an autonomous
@@ -650,9 +805,13 @@ func NewLocalTools(cfg LocalFSConfig) []Tool {
 // (the human already approved the overall team task), but RunTerminalTool
 // keeps its approval gate because arbitrary command execution stays dangerous
 // even mid-task. git_commit also keeps approval (it mutates history).
+//
+// Nobody is asked before these writes, so the tools always stay in one folder:
+// TrustedRoot, or the work folder (Root) when it is unset.
 func NewTrustedLocalTools(cfg LocalFSConfig) []Tool {
 	cfg.RequireApproval = false
 	cfg.GateSensitive = true
+	cfg.TrustedRoot = cmp.Or(cfg.TrustedRoot, cfg.Root, ".")
 	tools := []Tool{
 		ListDirectoryTool{cfg: cfg},
 		ReadLocalFileTool{cfg: cfg},
@@ -660,6 +819,10 @@ func NewTrustedLocalTools(cfg LocalFSConfig) []Tool {
 		EditFileTool{cfg: cfg, RequireApproval: false},
 		RunTerminalTool{cfg: cfg, RequireApproval: true},
 		CreateProjectTool{cfg: cfg, RequireApproval: false},
+		MoveFileTool{cfg: cfg, RequireApproval: false},
+		RenameFileTool{cfg: cfg, RequireApproval: false},
+		DeleteFileTool{cfg: cfg}, // deleting always asks, even mid-task
+		ApplyPatchTool{cfg: cfg, RequireApproval: false},
 	}
 	tools = append(tools,
 		GitStatusTool{cfg: cfg},
@@ -668,6 +831,7 @@ func NewTrustedLocalTools(cfg LocalFSConfig) []Tool {
 		GitCommitTool{cfg: cfg, RequireApproval: true},
 	)
 	tools = append(tools, searchTools(cfg)...)
+	tools = append(tools, lspTools(lspRoot(cfg))...)
 	return tools
 }
 

@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sandeepbollavaram/vortex/internal/authz"
 )
 
 // wsAcceptMagic is the RFC 6455 GUID used to compute Sec-WebSocket-Accept.
@@ -39,6 +41,10 @@ type TerminalConfig struct {
 	// nil, the manager allows any request that reaches it (the API layer is
 	// expected to enforce auth before delegating here).
 	Authorize func(r *http.Request) bool
+	// WorkDirFor, when set, picks the folder a session starts in from the
+	// request (the Studio page names a registered workspace); an error
+	// refuses the session before any shell starts. Nil: always WorkDir.
+	WorkDirFor func(r *http.Request) (string, error)
 }
 
 // TerminalSession is one active shell session bound to a WebSocket. Its fields
@@ -124,6 +130,15 @@ func (m *TerminalManager) Handler() http.Handler {
 			http.Error(w, "expected websocket upgrade", http.StatusBadRequest)
 			return
 		}
+		dir := m.cfg.WorkDir
+		if m.cfg.WorkDirFor != nil {
+			d, err := m.cfg.WorkDirFor(r)
+			if err != nil {
+				http.Error(w, "unknown workspace", http.StatusNotFound)
+				return
+			}
+			dir = d
+		}
 
 		m.mu.Lock()
 		if len(m.sessions) >= m.cfg.MaxSessions {
@@ -140,16 +155,16 @@ func (m *TerminalManager) Handler() http.Handler {
 		}
 		defer func() { _ = conn.Close() }()
 
-		m.serveSession(r.Context(), conn)
+		m.serveSession(r.Context(), conn, dir)
 	})
 }
 
 // serveSession spawns a shell and relays bytes between the WebSocket and the
 // shell until either side closes or the idle timeout elapses.
-func (m *TerminalManager) serveSession(ctx context.Context, conn *wsConn) {
+func (m *TerminalManager) serveSession(ctx context.Context, conn *wsConn, dir string) {
 	id := newSessionID()
 	cmd := exec.CommandContext(ctx, m.cfg.Shell)
-	cmd.Dir = m.cfg.WorkDir
+	cmd.Dir = dir
 	stdin, _ := cmd.StdinPipe()
 	stdout, _ := cmd.StdoutPipe()
 	cmd.Stderr = cmd.Stdout
@@ -162,9 +177,18 @@ func (m *TerminalManager) serveSession(ctx context.Context, conn *wsConn) {
 		m.mu.Unlock()
 		_ = stdin.Close()
 		sess.kill()
-		m.audit(ctx, "studio.terminal.end", id)
+		_ = m.audit(ctx, "studio.terminal.end", id)
 		m.log.Info("terminal session ended", "id", id)
 	}()
+
+	// A shell is a consequential action: its audit record is written before
+	// the shell starts, and without it the shell doesn't start (decision
+	// D19, risk-based audit failure).
+	if err := m.audit(ctx, "studio.terminal.start", id, map[string]any{"dir": dir}); err != nil {
+		m.log.Error("terminal session refused: its audit record could not be written", "id", id, "err", err)
+		_ = conn.WriteText([]byte("terminal refused: the audit log can't be written right now"))
+		return
+	}
 
 	// Start the shell BEFORE registering the session, so concurrent callers
 	// (CloseSessions/SessionCount) never observe a half-started process.
@@ -177,7 +201,6 @@ func (m *TerminalManager) serveSession(ctx context.Context, conn *wsConn) {
 	m.mu.Lock()
 	m.sessions[id] = sess
 	m.mu.Unlock()
-	m.audit(ctx, "studio.terminal.start", id)
 	m.log.Info("terminal session started", "id", id, "shell", m.cfg.Shell)
 
 	// shell stdout → websocket
@@ -221,12 +244,26 @@ func (m *TerminalManager) CloseSessions() error {
 	return nil
 }
 
-// audit records a session event when an audit log is configured.
-func (m *TerminalManager) audit(ctx context.Context, action, id string) {
+// audit records a session event when an audit log is configured, naming the
+// authorized person (authz.PrincipalFrom) when the API passed one.
+func (m *TerminalManager) audit(ctx context.Context, action, id string, detail ...map[string]any) error {
 	if m.cfg.AuditLog == nil {
-		return
+		return nil
 	}
-	_ = m.cfg.AuditLog.Append(ctx, "studio", action, id, nil)
+	var d map[string]any
+	if len(detail) > 0 {
+		d = detail[0]
+	}
+	return m.cfg.AuditLog.Append(ctx, studioActor(ctx), action, id, d)
+}
+
+// studioActor is the audit actor for a Studio action: the authorized
+// principal, or "studio" when none was passed.
+func studioActor(ctx context.Context) string {
+	if p := authz.PrincipalFrom(ctx); p != "" {
+		return p
+	}
+	return "studio"
 }
 
 // --- minimal RFC 6455 server framing (text frames only) --------------------

@@ -23,6 +23,22 @@ type Edge struct {
 	trustedNets []*net.IPNet
 }
 
+// callerIdentityHeaders say who is calling. Only the edge may set them: a
+// backend that trusts one could otherwise be told any address, or that a
+// client certificate was checked when none was.
+var callerIdentityHeaders = map[string]bool{
+	"forwarded": true, "x-forwarded-for": true, "x-real-ip": true, "x-forwarded-host": true, "x-forwarded-proto": true,
+	"x-forwarded-client-cert": true, "true-client-ip": true, "cf-connecting-ip": true, "x-client-ip": true,
+	"x-cluster-client-ip": true, "fastly-client-ip": true, "fly-client-ip": true, "x-original-forwarded-for": true,
+	"x-envoy-external-address": true, strings.ToLower(ClientIPHeader): true,
+}
+
+// IsCallerIdentityHeader reports whether name says who is calling. Some
+// servers read an underscore as a dash, so both spellings count.
+func IsCallerIdentityHeader(name string) bool {
+	return callerIdentityHeaders[strings.ToLower(strings.ReplaceAll(name, "_", "-"))]
+}
+
 // EdgeStats combines blocklist stats with edge-level counters.
 type EdgeStats struct {
 	Blocklist BlocklistStats

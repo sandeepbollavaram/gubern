@@ -42,6 +42,15 @@ function StepRow({ step, open, onToggle }: { step: ToolStep; open: boolean; onTo
         <span className="min-w-0 flex-1 truncate">{inline(step.label)}</span>
         {step.durationMs !== undefined && <span className="shrink-0 text-[12px] tabular-nums">{duration(step.durationMs)}</span>}
       </button>
+      {step.status === "running" && step.live && !open && (
+        <div className="mb-2 ml-6 mt-1 overflow-hidden rounded-lg border border-border bg-[#0b0f14]" aria-live="polite" aria-label="Command output">
+          <div className="flex items-center gap-1.5 px-3 pt-2 text-[11px] text-success">
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-success" aria-hidden />
+            live
+          </div>
+          <pre className="max-h-48 overflow-auto px-3 pb-2 pt-1 font-mono text-[12px] leading-relaxed text-[#d7e0ea]">{step.live.split("\n").slice(-12).join("\n")}</pre>
+        </div>
+      )}
       {open && (
         <div className="mb-2 ml-6 mt-1 overflow-hidden rounded-lg border border-border bg-background">
           {command && (
@@ -65,7 +74,7 @@ function StepRow({ step, open, onToggle }: { step: ToolStep; open: boolean; onTo
           <pre
             className={cx("max-h-56 overflow-auto px-3 py-2 font-mono text-[12px] leading-relaxed", step.status === "failed" ? "text-danger" : "text-muted")}
           >
-            {step.detail ?? (step.status === "running" ? "Waiting for output…" : "No output.")}
+            {step.detail ?? (step.status === "running" ? step.live || "Waiting for output…" : "No output.")}
           </pre>
         </div>
       )}

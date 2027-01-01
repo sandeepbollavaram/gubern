@@ -63,7 +63,7 @@ export function Connectors() {
           }
         />
         <AddConnectorDialog open={adding} onClose={() => setAdding(false)} />
-        <p className="mb-5 rounded-lg border border-border bg-surface px-4 py-3 text-[13px] text-muted">
+        <p className="mb-5 rounded-xl border border-border bg-surface px-4 py-3 text-[13px] text-muted">
           A new connector starts disabled. Turning it on asks for an approval
           that shows exactly what runs. Each tool call then asks for your
           approval unless you set that tool to{" "}
@@ -184,6 +184,25 @@ function ConnectorCard({ c, canManage }: { c: Connector; canManage: boolean }) {
                 aria-hidden
               />
               <span className="break-words">{st.error || c.lastError}</span>
+            </p>
+          )}
+          {st.guard && st.guard.breaker !== "closed" && (
+            <p className="mt-1 flex items-start gap-1.5 text-[12.5px] text-warning">
+              <AlertTriangle
+                className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                aria-hidden
+              />
+              <span>
+                {st.guard.breaker === "open"
+                  ? `Paused after ${st.guard.failures} failures in a row; calls fail at once until ${st.guard.openUntil ? new Date(st.guard.openUntil).toLocaleTimeString() : "the pause ends"}.`
+                  : "Recovering: the next call is a trial."}
+              </span>
+            </p>
+          )}
+          {st.guard && st.state === "connected" && (
+            <p className="mt-1 text-[12px] text-muted">
+              {st.guard.lastMinute} of {st.guard.perMinute} calls used this
+              minute
             </p>
           )}
           {missing.length > 0 && (
@@ -320,7 +339,9 @@ function sandboxText(c: Connector, adapter?: string) {
 
 const policyOptions: { value: ToolPolicy; label: string }[] = [
   { value: "ask", label: "Ask" },
-  { value: "allow", label: "Allow" },
+  // Every call still asks a person (owner decision 2026-11-15); "allow"
+  // only keeps the tool offered.
+  { value: "allow", label: "Allow (a person still approves each call)" },
   { value: "deny", label: "Deny" },
 ];
 

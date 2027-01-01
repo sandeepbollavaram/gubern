@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sandeepbollavaram/vortex/internal/llm"
+	"github.com/sandeepbollavaram/vortex/internal/models"
 )
 
 // Native tool calling. Complete is text in / text out; ChatWithTools sends
@@ -43,29 +44,36 @@ func (g *AIGateway) ChatWithTools(ctx context.Context, system string, msgs []Cha
 	if g.budgetExceeded() {
 		return ToolChatResult{}, ErrBudgetExceeded
 	}
-	var lastErr error
-	tried := false
-	for _, p := range g.cfg.Providers {
-		if !SupportsNativeTools(p) {
-			continue
+	// The run's role picks the models, in order; a model that fails gives
+	// way to the next compatible one, never to one that can't do the work
+	// (E5a; G-MOD-2). Without roles this is the providers' order.
+	cands, reasons := g.toolCandidates(ctx)
+	if len(cands) == 0 {
+		if len(g.ModelSettings().Roles) == 0 && !g.offlineOn() && !g.anyNativeTools() {
+			return ToolChatResult{}, ErrToolsUnsupported
 		}
-		tried = true
+		return ToolChatResult{}, noCompatible(reasons)
+	}
+	var lastErr error
+	for _, p := range cands {
 		res, err := g.chatToolsProvider(ctx, p, system, msgs, tools)
 		if err != nil {
 			lastErr = err
 			continue
 		}
 		g.recordCost(res.Model, res.Tokens)
-		g.mu.Lock()
-		g.rolloverLocked()
-		g.requestsToday++
-		g.mu.Unlock()
 		return res, nil
 	}
-	if !tried {
-		return ToolChatResult{}, ErrToolsUnsupported
-	}
 	return ToolChatResult{}, lastErr
+}
+
+func (g *AIGateway) anyNativeTools() bool {
+	for _, p := range g.cfg.Providers {
+		if SupportsNativeTools(p) {
+			return true
+		}
+	}
+	return false
 }
 
 // ProviderTools is one configured provider as a tool-calling model, with no
@@ -83,6 +91,9 @@ func (pt ProviderTools) Model() string { return pt.g.modelOf(pt.p) }
 func (pt ProviderTools) ChatWithTools(ctx context.Context, system string, msgs []ChatMessage, tools []ToolDef) (ToolChatResult, error) {
 	if !SupportsNativeTools(pt.p) {
 		return ToolChatResult{}, ErrToolsUnsupported
+	}
+	if !pt.g.allowedProvider(pt.p) {
+		return ToolChatResult{}, fmt.Errorf("%w (%s)", models.ErrOffline, pt.p.Name)
 	}
 	if pt.g.budgetExceeded() {
 		return ToolChatResult{}, ErrBudgetExceeded
@@ -116,7 +127,16 @@ func (g *AIGateway) EachProvider() []ProviderTools {
 	return out
 }
 
+// chatToolsProvider makes one tool-calling request to p under its breaker,
+// and measures it for the registry.
 func (g *AIGateway) chatToolsProvider(ctx context.Context, p AIProvider, system string, msgs []ChatMessage, tools []ToolDef) (ToolChatResult, error) {
+	start := g.now()
+	res, err := guardedCall(ctx, g, p, func() (ToolChatResult, error) { return g.chatToolsDirect(ctx, p, system, msgs, tools) })
+	g.recordModelCall(modelID(p, g.modelOf(p)), g.now().Sub(start), err)
+	return res, err
+}
+
+func (g *AIGateway) chatToolsDirect(ctx context.Context, p AIProvider, system string, msgs []ChatMessage, tools []ToolDef) (ToolChatResult, error) {
 	model := g.modelOf(p)
 	var res ToolChatResult
 	var err error

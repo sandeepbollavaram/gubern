@@ -10,7 +10,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
+
+	vtls "github.com/sandeepbollavaram/vortex/internal/tls"
 )
 
 // NodeConfig is a node's identity and network coordinates for cluster
@@ -38,11 +39,11 @@ func NewNodeConfig(clusterName, bindAddr string, bindPort int) (*NodeConfig, err
 		bindPort = defaultGossipPort
 	}
 
-	hostname, err := os.Hostname()
+	name, err := vtls.NodeName()
 	if err != nil {
 		return nil, fmt.Errorf("cluster: resolving hostname: %w", err)
 	}
-	sum := sha256.Sum256([]byte(clusterName + "/" + hostname))
+	sum := sha256.Sum256([]byte(clusterName + "/" + name))
 	nodeID := hex.EncodeToString(sum[:])[:16]
 
 	return &NodeConfig{

@@ -30,6 +30,11 @@ type approvalDecider interface {
 var (
 	ErrNoPendingApproval = errors.New("api: no pending approval for this session")
 	ErrWrongSession      = errors.New("api: approval belongs to another session")
+	// ErrApprovalUnbound: an approve that names neither the approval nor its
+	// action hash (R3: approvals are bound to what was shown).
+	ErrApprovalUnbound = errors.New("api: to approve, name the approval (action_id) or its action_hash")
+	// ErrHalted: nothing is approved during an emergency stop.
+	ErrHalted = errors.New("api: Gubern is in emergency stop; nothing can be approved until it is released")
 )
 
 // clientChannels are the channel labels an API caller may report. They only
@@ -50,6 +55,10 @@ func (s *Server) writeApprovalError(w http.ResponseWriter, err error, a approval
 		status, reason = http.StatusConflict, "action-mismatch"
 	case errors.Is(err, ErrWrongSession):
 		status, reason = http.StatusConflict, "wrong-session"
+	case errors.Is(err, ErrApprovalUnbound):
+		status, reason = http.StatusBadRequest, "approval-unbound"
+	case errors.Is(err, ErrHalted):
+		status, reason = http.StatusLocked, "emergency-stop"
 	case errors.Is(err, approvals.ErrForbidden):
 		status, reason = http.StatusForbidden, "forbidden"
 	}
@@ -60,11 +69,29 @@ func (s *Server) writeApprovalError(w http.ResponseWriter, err error, a approval
 	s.writeJSON(w, status, body)
 }
 
+// approvalView is an approval as clients see it: the stored record plus the
+// machine it runs on, so a person deciding from a phone can tell which
+// computer the action is for. On a single node that is this server; in a
+// cluster, Node still names the owning node (its name isn't replicated yet).
+type approvalView struct {
+	approvals.Approval
+	Machine MachineInfo `json:"machine"`
+}
+
+func (s *Server) viewApproval(a approvals.Approval) approvalView {
+	if n := a.OnNode; n != nil {
+		// On an execution node (E10): that machine, never this server's name
+		// or certificate.
+		return approvalView{Approval: a, Machine: MachineInfo{Name: "node " + n.Name + " (" + n.ID + ")"}}
+	}
+	return approvalView{Approval: a, Machine: s.Machine()}
+}
+
 // handleApprovalsList serves GET /api/approvals?status=&session_id=&limit=.
 func (s *Server) handleApprovalsList(w http.ResponseWriter, r *http.Request) {
-	out := []approvals.Approval{}
+	out := []approvalView{}
 	if s.approvalStore == nil {
-		s.writeJSON(w, http.StatusOK, map[string]any{"approvals": out})
+		s.writeJSON(w, http.StatusOK, map[string]any{"approvals": out, "auto_approve": s.autoApproveView()})
 		return
 	}
 	q := r.URL.Query()
@@ -78,10 +105,10 @@ func (s *Server) handleApprovalsList(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, a := range list {
 		if s.canAccess(r, authz.ApprovalsRead, resSession, a.SessionID) {
-			out = append(out, a)
+			out = append(out, s.viewApproval(a))
 		}
 	}
-	s.writeJSON(w, http.StatusOK, map[string]any{"approvals": out})
+	s.writeJSON(w, http.StatusOK, map[string]any{"approvals": out, "auto_approve": s.autoApproveView()})
 }
 
 // handleApprovalGet serves GET /api/approvals/{id}.
@@ -98,7 +125,7 @@ func (s *Server) handleApprovalGet(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAccess(w, r, authz.ApprovalsRead, resSession, a.SessionID) {
 		return
 	}
-	s.writeJSON(w, http.StatusOK, a)
+	s.writeJSON(w, http.StatusOK, s.viewApproval(a))
 }
 
 // approvalDecisionRequest is the POST /api/approvals/{id}/decision body.
@@ -164,5 +191,5 @@ func (s *Server) handleApprovalDecision(w http.ResponseWriter, r *http.Request) 
 		s.writeApprovalError(w, err, a)
 		return
 	}
-	s.writeJSON(w, http.StatusOK, map[string]any{"approval": a, "result": tr})
+	s.writeJSON(w, http.StatusOK, map[string]any{"approval": s.viewApproval(a), "result": tr})
 }

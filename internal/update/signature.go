@@ -36,6 +36,10 @@ var ErrBadSignature = errors.New("update: checksums signature verification faile
 // signingEnabled reports whether a public key is pinned.
 func signingEnabled() bool { return strings.TrimSpace(ReleaseSigningPublicKey) != "" }
 
+// SigningEnabled reports whether this build pins a release-signing key (the
+// trust anchor). Without it an update is checked for integrity only.
+func SigningEnabled() bool { return signingEnabled() }
+
 // VerifyChecksumsSignature downloads checksums.txt and checksums.txt.sig from
 // the release and verifies the Ed25519 signature over the checksums bytes
 // against the pinned ReleaseSigningPublicKey. It returns:

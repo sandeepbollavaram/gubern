@@ -29,6 +29,10 @@ func setProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr.Setpgid = true
 }
 
+// setShellCommandLine has nothing to do here: sh receives the command as one
+// argument, as written.
+func setShellCommandLine(*exec.Cmd, string) {}
+
 // killProcessTree terminates the command and every process in its group.
 //
 // Signalling the negative PID addresses the process GROUP, which is why

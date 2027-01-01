@@ -27,6 +27,10 @@ type skillsBackend struct {
 	approvals  *approvals.Service // nil: install not available
 	audit      *audit.Log         // nil: no audit log configured
 	log        *slog.Logger
+	// stopped reports the emergency stop: an approved change waits while it
+	// is on, its approval left unused (tenth E3 review, R10-5; an approval
+	// can be decided on another node, where this node's stop isn't seen).
+	stopped func() bool
 }
 
 func newSkillsBackend(workspace, userConfigDir string, svc *approvals.Service, auditLog *audit.Log, log *slog.Logger) skillsBackend {
@@ -161,10 +165,10 @@ func (b skillsBackend) PrepareInstall(ctx context.Context, source, sessionID, _ 
 		files = append(files, api.SkillFile{Path: fi.Path, Size: fi.Size, SHA256: fi.SHA256})
 		_, _ = fmt.Fprintf(&list, "%s  (%d bytes, sha256 %s)\n", fi.Path, fi.Size, fi.SHA256[:16])
 	}
+	// The whole SKILL.md: what is installed is what the person reads. A
+	// card too large to show whole is refused by the approvals service
+	// (doc 38 §13.19 R12-5).
 	body, _ := f.Skill.Body()
-	if len(body) > 1500 {
-		body = body[:1500] + "\n…"
-	}
 	a, err := b.approvals.Create(ctx, approvals.CreateRequest{
 		SessionID: sessionID,
 		Risk:      "HIGH RISK",
@@ -206,6 +210,28 @@ func (b skillsBackend) finishInstall(f agentskills.Fetched, root string, a appro
 	if err != nil || done.Status != approvals.Approved {
 		_ = f.Remove()
 		b.record(done.DecidedBy, "skill.install_declined", f.Skill.Name, map[string]any{"approval": a.ID, "status": string(done.Status)})
+		return
+	}
+	if b.stopped != nil && b.stopped() {
+		_ = f.Remove() // the quarantine copy isn't kept; the install is asked for again
+		b.record(done.DecidedBy, "skill.install_stopped", f.Skill.Name, map[string]any{"approval": a.ID})
+		return
+	}
+	// Decision D19: an installed skill's instructions reach every chat, so
+	// the install runs only once its audit record is durably written (ninth
+	// E3 review, R9-2). The approval is then claimed: it installs at most once.
+	ictx := context.Background()
+	if b.audit != nil {
+		if err := b.audit.Append(ictx, done.DecidedBy, "skill.install.intent", f.Skill.Name,
+			map[string]any{"approval": a.ID, "source": f.Source, "tree_hash": f.TreeHash}); err != nil {
+			_ = f.Remove()
+			b.log.Error("skill not installed: its audit record could not be written", "skill", f.Skill.Name, "approval", a.ID, "err", err)
+			return
+		}
+	}
+	if _, err := b.approvals.Consume(ictx, a.ID, "skill-install:"+a.ID); err != nil {
+		_ = f.Remove()
+		b.log.Warn("skill not installed: its approval was already used", "skill", f.Skill.Name, "approval", a.ID, "err", err)
 		return
 	}
 	e, err := agentskills.Install(f, root, b.lockPath, agentskills.LockEntry{InstalledBy: done.DecidedBy, ApprovalID: a.ID})

@@ -2,6 +2,7 @@ package healing
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -32,8 +33,13 @@ type RecoveryRule struct {
 // Notifier sends alerts. Satisfied by *messaging.Router via an adapter (keeps
 // the healing package decoupled from messaging).
 type Notifier interface {
+	// Send returns ErrNotDelivered when no channel took the alert.
 	Send(ctx context.Context, severity, title, body string) error
 }
+
+// ErrNotDelivered means an alert reached nobody: no channel is set up for it,
+// or all are silenced.
+var ErrNotDelivered = errors.New("healing: no notification channel took the alert")
 
 // AuditLogger records recovery actions. Satisfied by *audit.Log via an adapter.
 type AuditLogger interface {
@@ -41,7 +47,7 @@ type AuditLogger interface {
 }
 
 // RecoveryDeps are the side-effecting callbacks for the actions. Any may be nil
-// (the action then no-ops with a logged result). This keeps RecoveryManager
+// (the action then fails with ErrNotAvailable). This keeps RecoveryManager
 // decoupled from proxy/autoscaler/script execution.
 type RecoveryDeps struct {
 	ReloadConfig func(ctx context.Context) error
@@ -163,13 +169,21 @@ func (m *RecoveryManager) handleRecovery(ctx context.Context, event HealthEvent,
 	return nil
 }
 
+// ErrNotAvailable means this server can't do a rule's action. It counts as a
+// failure, so nobody reads the record as "recovered".
+var ErrNotAvailable = errors.New("healing: this server can't do that")
+
 // execute performs the rule's action and returns a short result string.
 func (m *RecoveryManager) execute(ctx context.Context, event HealthEvent, rule RecoveryRule) (string, error) {
 	// NotifyOnly downgrades any action to an alert.
 	if rule.NotifyOnly || rule.Action == ActionNotify {
 		body := fmt.Sprintf("⚠️ Gubern Health Alert\nCheck: %s\nError: %s\nConsecutive failures: %d\nTime: %s",
 			event.Name, event.Error, event.Consecutive, event.Timestamp.Format(time.RFC3339))
-		if err := m.notify(ctx, "critical", "Gubern Health Alert", body); err != nil {
+		err := m.notify(ctx, "critical", "Gubern Health Alert", body)
+		if m.notifier == nil || errors.Is(err, ErrNotDelivered) {
+			return "recorded only: no notification channel took it", nil
+		}
+		if err != nil {
 			return "notify failed", err
 		}
 		return "notified", nil
@@ -178,16 +192,16 @@ func (m *RecoveryManager) execute(ctx context.Context, event HealthEvent, rule R
 	switch rule.Action {
 	case ActionReloadConfig:
 		if m.deps.ReloadConfig == nil {
-			return "reload not wired", nil
+			return "reload not available", ErrNotAvailable
 		}
 		if err := m.deps.ReloadConfig(ctx); err != nil {
 			return "reload failed", err
 		}
-		return "config reloaded", nil
+		return "config reload requested", nil
 
 	case ActionRestartRoute:
 		if m.deps.RestartRoute == nil {
-			return "restart not wired", nil
+			return "restart not available", ErrNotAvailable
 		}
 		if err := m.deps.RestartRoute(ctx, event.Name); err != nil {
 			return "restart failed", err
@@ -196,7 +210,7 @@ func (m *RecoveryManager) execute(ctx context.Context, event HealthEvent, rule R
 
 	case ActionRunScript:
 		if m.deps.RunScript == nil {
-			return "script not wired", nil
+			return "script not available", ErrNotAvailable
 		}
 		if err := m.deps.RunScript(ctx, rule.ScriptPath); err != nil {
 			return "script failed", err
@@ -205,7 +219,7 @@ func (m *RecoveryManager) execute(ctx context.Context, event HealthEvent, rule R
 
 	case ActionScaleUp:
 		if m.deps.ScaleUp == nil {
-			return "scale not wired", nil
+			return "scale not available", ErrNotAvailable
 		}
 		if err := m.deps.ScaleUp(ctx); err != nil {
 			return "scale failed", err
@@ -213,7 +227,7 @@ func (m *RecoveryManager) execute(ctx context.Context, event HealthEvent, rule R
 		return "scaled up", nil
 
 	default:
-		return "unknown action", nil
+		return "unknown action", ErrNotAvailable
 	}
 }
 

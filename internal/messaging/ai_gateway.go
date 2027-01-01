@@ -8,13 +8,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	neturl "net/url"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/sandeepbollavaram/vortex/internal/gateway"
+	"github.com/sandeepbollavaram/vortex/internal/llm"
+	"github.com/sandeepbollavaram/vortex/internal/models"
 )
 
 // Provider names.
@@ -97,22 +99,31 @@ func (g *AIGateway) maxTokensFor(ctx context.Context) int {
 type AIGateway struct {
 	cfg    AIGatewayConfig
 	client *http.Client
+	// localClient serves model servers on this machine or its private
+	// network: loading a model from disk can take minutes on the first call.
+	localClient *http.Client
 	// streamClient serves streaming calls: same transport as client but no
 	// client-level timeout, which would cut long generations mid-stream.
 	// doStreamLines bounds each call with a context deadline instead.
 	streamClient *http.Client
 	now          func() time.Time
 
-	mu            sync.Mutex
-	costToday     float64
-	requestsToday int
-	dayStart      time.Time
+	mu sync.Mutex
+	// ledger holds usage per calendar day (usage_ledger.go): today's spend
+	// for the budget, and history.
+	ledger *usageLedger
 
 	// Key rotation (autonomous API key rotation). When router != nil, Complete
 	// selects slots from the key store, records outcomes, and fails over.
 	router   *gateway.Router
 	bridge   *gateway.ContextBridge
 	keyStore *gateway.KeyStore
+
+	breakers *providerBreakers // per-provider circuit breaker (provider_breaker.go)
+
+	// models is the registry state and the owner's model policy (roles,
+	// strict offline; ai_models.go).
+	models modelState
 }
 
 // SetKeyRotation enables autonomous key rotation: Complete selects from
@@ -146,16 +157,14 @@ type CostSnapshot struct {
 
 // CostToday returns a snapshot of today's AI spend and budget.
 func (g *AIGateway) CostToday() CostSnapshot {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.rolloverLocked()
+	spent, requests := g.ledger.today(g.now())
 	provider := ""
 	if len(g.cfg.Providers) > 0 {
 		provider = g.cfg.Providers[0].Name
 	}
 	remaining := 0.0
 	if g.cfg.DailyBudget > 0 {
-		remaining = g.cfg.DailyBudget - g.costToday
+		remaining = g.cfg.DailyBudget - spent
 		if remaining < 0 {
 			remaining = 0
 		}
@@ -164,8 +173,8 @@ func (g *AIGateway) CostToday() CostSnapshot {
 	free := provider == "ollama" || len(g.cfg.CostPerToken) == 0
 	return CostSnapshot{
 		Provider:        provider,
-		TotalUSD:        g.costToday,
-		RequestsToday:   g.requestsToday,
+		TotalUSD:        spent,
+		RequestsToday:   requests,
 		DailyBudget:     g.cfg.DailyBudget,
 		RemainingBudget: remaining,
 		Free:            free,
@@ -191,8 +200,31 @@ func NewAIGateway(cfg AIGatewayConfig) (*AIGateway, error) {
 	if now == nil {
 		now = time.Now
 	}
-	streamClient := &http.Client{Transport: client.Transport}
-	return &AIGateway{cfg: cfg, client: client, streamClient: streamClient, now: now, dayStart: now()}, nil
+	g := &AIGateway{cfg: cfg, now: now, ledger: newUsageLedger(), breakers: newProviderBreakers(now)}
+	// Every provider call goes through this transport: under strict offline
+	// it connects only to local addresses (models.OfflineGuard, INV-9).
+	guard := models.NewOfflineGuard(client.Transport, g.offlineOn)
+	c := *client
+	c.Transport = guard
+	g.client = &c
+	lc := c
+	if lc.Timeout != 0 && lc.Timeout < localCallTimeout {
+		lc.Timeout = localCallTimeout
+	}
+	// The long timeout is for local models only, so a local endpoint may not
+	// redirect a call to another host and take that allowance with it (FG-5).
+	lc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if !models.LocalEndpoint(req.URL.Host) {
+			return errors.New("redirect from a local model endpoint to a non-local host refused")
+		}
+		if len(via) >= 5 {
+			return errors.New("too many redirects")
+		}
+		return nil
+	}
+	g.localClient = &lc
+	g.streamClient = &http.Client{Transport: guard}
+	return g, nil
 }
 
 // ErrBudgetExceeded is returned when the daily cost budget is reached.
@@ -210,17 +242,17 @@ func (g *AIGateway) Complete(ctx context.Context, prompt, systemPrompt string) (
 	}
 
 	var lastErr error
-	for _, p := range g.cfg.Providers {
+	for _, p := range g.textCandidates(ctx) {
+		if !g.allowedProvider(p) {
+			lastErr = fmt.Errorf("%w (%s)", models.ErrOffline, p.Name)
+			continue
+		}
 		text, tokens, err := g.callProvider(ctx, p, prompt, systemPrompt)
 		if err != nil {
 			lastErr = err
 			continue
 		}
 		g.recordCost(g.modelOf(p), tokens)
-		g.mu.Lock()
-		g.rolloverLocked()
-		g.requestsToday++
-		g.mu.Unlock()
 		return text, nil
 	}
 	if lastErr == nil {
@@ -274,18 +306,15 @@ func (g *AIGateway) completeRotating(ctx context.Context, prompt, systemPrompt, 
 		latency := g.now().Sub(start).Milliseconds()
 		if cerr != nil {
 			lastErr = cerr
-			isRL := isRateLimit(cerr)
-			router.RecordError(slot.ID, cerr, isRL)
+			if !errors.Is(cerr, ErrProviderPaused) { // a paused provider is not a new failure of this key
+				router.RecordError(slot.ID, cerr, isRateLimit(cerr))
+			}
 			continue
 		}
 		cost := g.costOf(g.modelOf(p), tokens)
 		router.RecordSuccess(slot.ID, latency, cost)
 		router.RecordCost(slot.ID, 0) // budget check (cost already added by RecordSuccess)
-		g.mu.Lock()
-		g.rolloverLocked()
-		g.requestsToday++
-		g.costToday += cost
-		g.mu.Unlock()
+		g.ledger.add(g.now(), g.modelOf(p), tokens, cost)
 		return text, nil
 	}
 	if lastErr == nil {
@@ -342,9 +371,14 @@ func (g *AIGateway) modelOf(p AIProvider) string {
 	return g.cfg.DefaultModel
 }
 
-// callProvider dispatches to the provider-specific request shape and returns
-// (text, approxTokens, error).
+// callProvider makes one buffered call to p under its circuit breaker and
+// returns (text, approxTokens, error).
 func (g *AIGateway) callProvider(ctx context.Context, p AIProvider, prompt, systemPrompt string) (string, int, error) {
+	return g.guarded(ctx, p, func() (string, int, error) { return g.callProviderDirect(ctx, p, prompt, systemPrompt) })
+}
+
+// callProviderDirect dispatches to the provider-specific request shape.
+func (g *AIGateway) callProviderDirect(ctx context.Context, p AIProvider, prompt, systemPrompt string) (string, int, error) {
 	switch p.Name {
 	case ProviderClaude:
 		return g.callClaude(ctx, p, prompt, systemPrompt)
@@ -400,7 +434,7 @@ func (g *AIGateway) callGemini(ctx context.Context, p AIProvider, prompt, system
 	if model == "" {
 		model = "gemini-1.5-flash"
 	}
-	url := fmt.Sprintf("%s/v1beta/models/%s:generateContent", base, neturl.PathEscape(model))
+	addr := fmt.Sprintf("%s/v1beta/models/%s:generateContent", base, url.PathEscape(model))
 
 	var out struct {
 		Candidates []struct {
@@ -414,7 +448,7 @@ func (g *AIGateway) callGemini(ctx context.Context, p AIProvider, prompt, system
 			TotalTokenCount int `json:"totalTokenCount"`
 		} `json:"usageMetadata"`
 	}
-	_, err := g.doJSON(ctx, url, geminiHeaders(p), map[string]any{
+	_, err := g.doJSON(ctx, addr, geminiHeaders(p), map[string]any{
 		"contents": []map[string]any{
 			{"parts": []map[string]any{{"text": prompt}}},
 		},
@@ -438,6 +472,43 @@ func (g *AIGateway) callGemini(ctx context.Context, p AIProvider, prompt, system
 // the HTTP call onto a fresh background context with at least this deadline.
 const minAICallTimeout = 60 * time.Second
 
+// localCallTimeout bounds a call to a local model server, which may first
+// have to load the model into memory (a real 8B model on a laptop CPU took
+// longer than a minute; 2026-12-14).
+const localCallTimeout = 5 * time.Minute
+
+// clientFor is the HTTP client and the call floor for url: longer for a
+// model server on this machine or its private network.
+func (g *AIGateway) clientFor(rawURL string) (*http.Client, time.Duration) {
+	if u, err := url.Parse(rawURL); err == nil && u.Host != "" && models.LocalEndpoint(u.Host) {
+		return g.localClient, localCallTimeout
+	}
+	return g.client, minAICallTimeout
+}
+
+// callContext is the context a provider call runs under: detached from the
+// caller with at least floor to answer (a client navigating away mustn't
+// abort a slow provider), or the caller's longer deadline. A caller marked
+// with llm.WithCallFollowsCaller (agent runs, evaluations) also ends the call
+// when it is cancelled or its own deadline passes (FG-5).
+func (g *AIGateway) callContext(ctx context.Context, floor time.Duration) (context.Context, context.CancelFunc) {
+	if llm.CallFollowsCaller(ctx) {
+		return context.WithTimeout(ctx, max(floor, time.Until(deadlineOr(ctx, time.Now()))))
+	}
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) > floor {
+		return context.WithDeadline(context.Background(), dl)
+	}
+	return context.WithTimeout(context.Background(), floor)
+}
+
+// deadlineOr is ctx's deadline, or def when it has none.
+func deadlineOr(ctx context.Context, def time.Time) time.Time {
+	if dl, ok := ctx.Deadline(); ok {
+		return dl
+	}
+	return def
+}
+
 // doJSON posts a JSON body to url with the given headers and decodes the
 // response into out, returning the raw response bytes for token estimation.
 func (g *AIGateway) doJSON(ctx context.Context, url string, headers map[string]string, payload, out any) ([]byte, error) {
@@ -448,12 +519,9 @@ func (g *AIGateway) doJSON(ctx context.Context, url string, headers map[string]s
 	// Use a fresh background context with a 60s floor so a short-lived caller
 	// context (cancelled by the TUI on navigation) cannot abort a slow provider
 	// mid-request. If the caller's deadline is already longer, honour it.
-	callCtx, cancel := context.WithTimeout(context.Background(), minAICallTimeout)
+	client, floor := g.clientFor(url)
+	callCtx, cancel := g.callContext(ctx, floor)
 	defer cancel()
-	if dl, ok := ctx.Deadline(); ok && time.Until(dl) > minAICallTimeout {
-		callCtx, cancel = context.WithDeadline(context.Background(), dl)
-		defer cancel()
-	}
 	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -462,14 +530,14 @@ func (g *AIGateway) doJSON(ctx context.Context, url string, headers map[string]s
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := g.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, data)
+		return nil, &llm.ProviderError{Status: resp.StatusCode, Body: string(data)}
 	}
 	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {
@@ -490,12 +558,9 @@ func (g *AIGateway) doSignedJSON(ctx context.Context, url string, sign func(head
 	headers := map[string]string{"Content-Type": "application/json"}
 	sign(headers, body)
 
-	callCtx, cancel := context.WithTimeout(context.Background(), minAICallTimeout)
+	client, floor := g.clientFor(url)
+	callCtx, cancel := g.callContext(ctx, floor)
 	defer cancel()
-	if dl, ok := ctx.Deadline(); ok && time.Until(dl) > minAICallTimeout {
-		callCtx, cancel = context.WithDeadline(context.Background(), dl)
-		defer cancel()
-	}
 	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -503,14 +568,14 @@ func (g *AIGateway) doSignedJSON(ctx context.Context, url string, sign func(head
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := g.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, data)
+		return nil, &llm.ProviderError{Status: resp.StatusCode, Body: string(data)}
 	}
 	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {
@@ -611,16 +676,10 @@ func (g *AIGateway) callOllama(ctx context.Context, p AIProvider, prompt, system
 	return out.Response, out.EvalCount, nil
 }
 
-// recordCost adds the estimated cost of tokens for model to today's total.
+// recordCost records one successful request: its tokens and their
+// estimated cost for model, on today's line in the usage ledger.
 func (g *AIGateway) recordCost(model string, tokens int) {
-	per := g.cfg.CostPerToken[model]
-	if per == 0 {
-		return
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.rolloverLocked()
-	g.costToday += per * float64(tokens)
+	g.ledger.add(g.now(), model, tokens, g.cfg.CostPerToken[model]*float64(tokens))
 }
 
 // costOf returns the estimated USD cost of tokens for model (0 when no rate is
@@ -707,38 +766,19 @@ func (g *AIGateway) budgetExceeded() bool {
 	if g.cfg.DailyBudget <= 0 {
 		return false
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.rolloverLocked()
-	return g.costToday >= g.cfg.DailyBudget
+	spent, _ := g.ledger.today(g.now())
+	return spent >= g.cfg.DailyBudget
 }
 
-// rolloverLocked resets the daily counters if the day has changed. Caller holds
-// mu.
-func (g *AIGateway) rolloverLocked() {
-	if g.now().Sub(g.dayStart) >= 24*time.Hour {
-		g.costToday = 0
-		g.requestsToday = 0
-		g.dayStart = g.now()
-	}
-}
-
-// Cost returns the total USD spent today, rolling over (to 0) first if the day
-// boundary has passed since the last activity.
+// Cost returns the total USD spent today (the server's local calendar day).
 func (g *AIGateway) Cost() float64 {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.rolloverLocked()
-	return g.costToday
+	spent, _ := g.ledger.today(g.now())
+	return spent
 }
 
-// ResetDailyCost zeroes today's spend (called at midnight by a supervisor).
-func (g *AIGateway) ResetDailyCost() {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.costToday = 0
-	g.dayStart = g.now()
-}
+// ResetDailyCost clears today's usage (an operator lifting the budget for
+// the rest of the day). Days roll over on their own at local midnight.
+func (g *AIGateway) ResetDailyCost() { g.ledger.resetToday(g.now()) }
 
 // ProviderNames returns the configured provider names in priority order, for
 // startup logging.
@@ -824,10 +864,6 @@ func (g *AIGateway) CompleteForModel(ctx context.Context, model, prompt, systemP
 		return "", 0, err
 	}
 	g.recordCost(model, tokens)
-	g.mu.Lock()
-	g.rolloverLocked()
-	g.requestsToday++
-	g.mu.Unlock()
 	return text, tokens, nil
 }
 

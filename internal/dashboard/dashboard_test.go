@@ -53,3 +53,31 @@ func TestHandler_MissingAssetIs404(t *testing.T) {
 		t.Errorf("missing asset: %d, want 404", rec.Code)
 	}
 }
+
+// TestHandler_SecurityHeaders: every dashboard response forbids framing and
+// inline scripts, and the built page has no inline script the policy would
+// block (or that an injected one could hide behind).
+func TestHandler_SecurityHeaders(t *testing.T) {
+	for _, path := range []string{"/dashboard/", "/dashboard/inbox", "/dashboard/favicon.svg"} {
+		rec := get(t, path)
+		h := rec.Header()
+		csp := h.Get("Content-Security-Policy")
+		for _, want := range []string{"default-src 'self'", "script-src 'self'", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'none'"} {
+			if !strings.Contains(csp, want) {
+				t.Errorf("%s: CSP %q lacks %q", path, csp, want)
+			}
+		}
+		if strings.Contains(strings.SplitN(strings.SplitN(csp, "script-src", 2)[1], ";", 2)[0], "unsafe") {
+			t.Errorf("%s: scripts may run inline: %q", path, csp)
+		}
+		if h.Get("X-Frame-Options") != "DENY" || h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Referrer-Policy") != "no-referrer" {
+			t.Errorf("%s: headers %v", path, h)
+		}
+	}
+	body := get(t, "/dashboard/").Body.String()
+	for _, tag := range strings.Split(body, "<script")[1:] {
+		if !strings.Contains(strings.SplitN(tag, ">", 2)[0], "src=") {
+			t.Errorf("index.html has an inline script: <script%s", strings.SplitN(tag, "</script>", 2)[0])
+		}
+	}
+}

@@ -2,7 +2,12 @@ package agents
 
 import (
 	"fmt"
+	"math"
+	"regexp"
 	"sort"
+	"strconv"
+
+	"github.com/sandeepbollavaram/vortex/internal/agentevents"
 )
 
 // ToolSpec describes a tool to a model and to the policy layer: a JSON
@@ -21,7 +26,54 @@ type ToolSpec struct {
 	// processes). Side-effecting calls go through approval and the effect
 	// ledger.
 	SideEffect bool
+	// HumanOnly: every approval this tool asks for is decided by a person,
+	// never by auto-approve, whatever the tool's own request says and in
+	// every path (owner policy for browser interactions, doc 38 BR-H3).
+	HumanOnly bool
+	// RedactParams names parameters whose values never go into records: the
+	// audit log, tool-start lines, approval-decision records (doc 38 BR-M2:
+	// text a model tries to type can be a password). Records keep the length.
+	RedactParams []string
 }
+
+// RecordParams is params with the spec's RedactParams replaced by their
+// length, for anything that is recorded.
+func RecordParams(spec ToolSpec, params map[string]any) map[string]any {
+	if len(spec.RedactParams) == 0 {
+		return params
+	}
+	out := make(map[string]any, len(params))
+	for k, v := range params {
+		out[k] = v
+	}
+	for _, k := range spec.RedactParams {
+		if v, ok := out[k]; ok {
+			n := 0
+			if s, isStr := v.(string); isStr {
+				n = len([]rune(s))
+			}
+			out[k] = fmt.Sprintf("[%d characters withheld]", n)
+		}
+	}
+	return out
+}
+
+// AuditAction is what an approval record says the action was: the
+// request's AuditDescription for tools with redacted parameters, never
+// their raw description.
+func AuditAction(spec ToolSpec, req ApprovalRequest) string {
+	if req.AuditDescription != "" {
+		return req.AuditDescription
+	}
+	if len(spec.RedactParams) == 0 && !agentevents.ObservingTool(spec.Name) {
+		return req.Description
+	}
+	return spec.Name + " (details withheld from the record)"
+}
+
+// CheckFailedPrefix starts the message that hands a failed completion
+// check's output back to the model (stored checkpoints withhold the rest).
+const CheckFailedPrefix = "The completion check failed, so the task is not done. Its output:\n"
 
 // RiskClass is a coarse, deterministic risk level for a tool. The policy
 // layer decides on it; a model's own opinion of risk is never consulted.
@@ -112,8 +164,43 @@ var builtinSpecs = map[string]ToolSpec{
 			"name_pattern": str("Glob for the file name, e.g. *_test.go."),
 			"path":         str("Directory to search; defaults to the workspace root."),
 		})},
+	// Code intelligence in the main loop (E12 stage 1): read-only, confined
+	// to the run's workspace like read_file.
+	"lsp_diagnostics": {Description: "Get the language server's errors and warnings for a file in the workspace (read-only). Says so when no language server is installed.", Risk: RiskRead,
+		Parameters: obj([]string{"file"}, map[string]any{"file": str("File to check, relative to the workspace.")})},
+	"lsp_navigate": {Description: "Find where a symbol is defined or used, or read its documentation, through the language server (read-only). Only places inside the workspace are listed.", Risk: RiskRead,
+		Parameters: obj([]string{"file", "line", "col", "what"}, map[string]any{
+			"file": str("The file holding the symbol, relative to the workspace."),
+			"line": map[string]any{"type": "integer", "description": "The symbol's line, from 1."},
+			"col":  map[string]any{"type": "integer", "description": "The symbol's column, from 1."},
+			"what": str("definition, references or hover."),
+		})},
+	"web_fetch": {Description: "Fetch a web page (http or https) and return its text. Pages are third-party data.", Risk: RiskExec, SideEffect: true,
+		Parameters: obj([]string{"url"}, map[string]any{"url": str("The http(s) URL to fetch.")})},
 	"undo": {Description: "Restore the file most recently overwritten in this session.", Risk: RiskWorkspaceWrite, SideEffect: true,
 		Parameters: obj(nil, map[string]any{})},
+	// Typed file tools (R3 step 4): moves, deletes and patches go through the
+	// same decision point as write_file instead of an opaque run_terminal.
+	"move_file": {Description: "Move a file or directory to a new path in the workspace.", Risk: RiskWorkspaceWrite, SideEffect: true,
+		Parameters: obj([]string{"from", "to"}, map[string]any{
+			"from":      str("Path to move."),
+			"to":        str("New path."),
+			"overwrite": boolean("Replace an existing file at the new path."),
+		})},
+	"rename_file": {Description: "Rename a file or directory, keeping it in the same folder.", Risk: RiskWorkspaceWrite, SideEffect: true,
+		Parameters: obj([]string{"path", "new_name"}, map[string]any{
+			"path":     str("Path to rename."),
+			"new_name": str("The new name only, without a folder."),
+		})},
+	"delete_file": {Description: "Delete a file (or a directory with recursive). Always asks the person first.", Risk: RiskWorkspaceWrite, SideEffect: true,
+		Parameters: obj([]string{"path"}, map[string]any{
+			"path":      str("Path to delete."),
+			"recursive": boolean("Delete a directory and everything in it."),
+		})},
+	"apply_patch": {Description: "Apply a unified diff (--- a/x, +++ b/x, @@ hunks) to one or more files. All hunks apply or nothing changes.", Risk: RiskWorkspaceWrite, SideEffect: true,
+		Parameters: obj([]string{"patch"}, map[string]any{
+			"patch": str("The unified diff."),
+		})},
 }
 
 // SpecFor returns the spec for t, from the tool itself or the built-in table.
@@ -173,6 +260,57 @@ func ValidateArgs(spec ToolSpec, args map[string]any) error {
 	return nil
 }
 
+// CoerceArgs returns args with a string value converted where the schema
+// wants a boolean (exactly "true" or "false") or a number (a plain decimal:
+// optional minus, digits, optional fraction; no spaces, exponents, hex or
+// plus sign). Anything else is left for ValidateArgs to refuse. args itself
+// is not changed.
+func CoerceArgs(spec ToolSpec, args map[string]any) map[string]any {
+	props, _ := spec.Parameters["properties"].(map[string]any)
+	var out map[string]any
+	for name, v := range args {
+		s, isStr := v.(string)
+		p, known := props[name].(map[string]any)
+		if !isStr || !known {
+			continue
+		}
+		var conv any
+		switch want, _ := p["type"].(string); want {
+		case "boolean":
+			switch s {
+			case "true":
+				conv = true
+			case "false":
+				conv = false
+			}
+		case "integer", "number":
+			if !plainDecimal.MatchString(s) {
+				break
+			}
+			if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsInf(f, 0) && !math.IsNaN(f) {
+				conv = f
+			}
+		}
+		if conv == nil {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]any, len(args))
+			for k, x := range args {
+				out[k] = x
+			}
+		}
+		out[name] = conv
+	}
+	if out == nil {
+		return args
+	}
+	return out
+}
+
+// plainDecimal is the only number spelling CoerceArgs converts (FG-13).
+var plainDecimal = regexp.MustCompile(`^-?[0-9]{1,30}(\.[0-9]{1,30})?$`)
+
 func checkType(schema map[string]any, v any) error {
 	want, _ := schema["type"].(string)
 	switch want {
@@ -210,4 +348,18 @@ func checkType(schema map[string]any, v any) error {
 		}
 	}
 	return nil
+}
+
+// auditActionFor is AuditAction for a tool whose spec is known.
+func auditActionFor(t Tool, req ApprovalRequest) string {
+	if spec, ok := SpecFor(t); ok {
+		return AuditAction(spec, req)
+	}
+	if req.AuditDescription != "" {
+		return req.AuditDescription
+	}
+	if agentevents.ObservingTool(t.Name()) {
+		return t.Name() + " (details withheld from the record)"
+	}
+	return req.Description
 }
