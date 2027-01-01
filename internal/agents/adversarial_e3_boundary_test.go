@@ -173,7 +173,7 @@ func TestE3_Boundary_DeleteOrMoveAnAncestorOfProtectedPaths(t *testing.T) {
 			"(config: %v, state: %v; tool err %v). D18 says approval doesn't lift the boundary", serr, statErr(state), err)
 	}
 	// Recreate and try a move of the ancestor.
-	ws, home, cfg, _ = e3Protected(t)
+	ws, _, cfg, _ = e3Protected(t)
 	mv := MoveFileTool{cfg: LocalFSConfig{Root: ws}}
 	_, err = mv.Execute(context.Background(), map[string]any{"from": "gubernhome", "to": "moved-away"})
 	if _, serr := os.Stat(cfg); serr != nil {

@@ -109,15 +109,19 @@ func (c *Coordinator) handleTeamLoop(ctx context.Context, sessionID, goal string
 			Session:    sessionID,
 			Timeout:    AgentRunTimeout - 5*time.Second,
 			MaxTokens:  250_000,
-			Emit:       emit,
-			AfterStep:  afterStep,
+			// A team run obeys the emergency stop and the removal of its
+			// workspace at every step, like any other run.
+			Halted:        c.Halted,
+			WorkspaceOpen: func() error { return c.workspaceOpen(workDir) },
+			Emit:          emit,
+			AfterStep:     afterStep,
 		}, task)
 		if res.Stop == LoopDone {
 			emit(res.Answer)
 			closing = append(closing, res.Answer)
 		} else {
 			line := fmt.Sprintf("Stopped (%s): %s", res.Stop, errString(res.Err))
-			emit(line)
+			serverLine(ctx, emit, line)
 			closing = append(closing, line)
 		}
 		steps += len(res.Steps)
@@ -178,13 +182,13 @@ func (c *Coordinator) handleTeamLoop(ctx context.Context, sessionID, goal string
 	changes := strings.Contains(strings.ToUpper(reviewer.Answer), "VERDICT: CHANGES REQUESTED")
 	switch {
 	case check != "" && tester.Checked && tester.Verified && !changes:
-		emit("✓ Verified: " + check + " passed, and the reviewer approved")
+		serverLine(ctx, emit, "✓ Verified: "+check+" passed, and the reviewer approved")
 		return finish("completed", "the check passed and the reviewer approved")
 	case check != "" && tester.Checked && tester.Verified:
-		emit("✓ Verified: " + check + " passed; the reviewer requested changes")
+		serverLine(ctx, emit, "✓ Verified: "+check+" passed; the reviewer requested changes")
 		return finish("partial", "the check passed but the reviewer requested changes")
 	case check != "":
-		emit("✗ Not verified: " + check + " still fails")
+		serverLine(ctx, emit, "✗ Not verified: "+check+" still fails")
 		return finish("partial", "the completion check didn't pass")
 	case changes:
 		return finish("partial", "the reviewer requested changes")

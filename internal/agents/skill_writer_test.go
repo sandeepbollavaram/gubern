@@ -37,7 +37,7 @@ func TestSkillWriterShortTaskNotLearned(t *testing.T) {
 	gw := &recordingGateway{reply: skillDocJSON}
 	w := NewSkillWriter(gw, store)
 
-	if err := w.MaybeLearn(context.Background(), "make a file", []string{"wrote file", "done"}, "ok", true); err != nil {
+	if err := w.MaybeLearn(context.Background(), "ana", "make a file", []string{"wrote file", "done"}, "ok", true); err != nil {
 		t.Fatalf("MaybeLearn: %v", err)
 	}
 	if gw.called {
@@ -53,7 +53,7 @@ func TestSkillWriterFailedTaskNotLearned(t *testing.T) {
 	gw := &recordingGateway{reply: skillDocJSON}
 	w := NewSkillWriter(gw, store)
 
-	if err := w.MaybeLearn(context.Background(), "build fastapi app", learnSteps, "build failed", false); err != nil {
+	if err := w.MaybeLearn(context.Background(), "ana", "build fastapi app", learnSteps, "build failed", false); err != nil {
 		t.Fatalf("MaybeLearn: %v", err)
 	}
 	if gw.called {
@@ -73,7 +73,7 @@ func TestSkillWriterDuplicateNotCreated(t *testing.T) {
 	w := NewSkillWriter(gw, store)
 
 	// Task text matches the existing skill's triggers via FTS.
-	if err := w.MaybeLearn(context.Background(), "build a fastapi app", learnSteps, "done", true); err != nil {
+	if err := w.MaybeLearn(context.Background(), "ana", "build a fastapi app", learnSteps, "done", true); err != nil {
 		t.Fatalf("MaybeLearn: %v", err)
 	}
 	if gw.called {
@@ -89,7 +89,7 @@ func TestSkillWriterLearnsComplexSuccess(t *testing.T) {
 	gw := &recordingGateway{reply: "```json\n" + skillDocJSON + "\n```"} // fences must be stripped
 	w := NewSkillWriter(gw, store)
 
-	if err := w.MaybeLearn(context.Background(), "build a fastapi app", learnSteps, "app created", true); err != nil {
+	if err := w.MaybeLearn(context.Background(), "ana", "build a fastapi app", learnSteps, "app created", true); err != nil {
 		t.Fatalf("MaybeLearn: %v", err)
 	}
 	if !gw.called {
@@ -110,7 +110,7 @@ func TestSkillWriterLearnsComplexSuccess(t *testing.T) {
 		t.Error("CreatedFrom empty")
 	}
 	// Learned skill is now findable for the next similar task.
-	if found, _ := store.Find("fastapi"); len(found) != 1 {
+	if found, _ := store.Find("ana", "fastapi"); len(found) != 1 {
 		t.Error("learned skill not findable via FTS")
 	}
 }
@@ -119,7 +119,7 @@ func TestSkillWriterAIErrorGraceful(t *testing.T) {
 	store := newTestSkillStore(t)
 	w := NewSkillWriter(&recordingGateway{err: errors.New("provider down")}, store)
 
-	err := w.MaybeLearn(context.Background(), "build a fastapi app", learnSteps, "done", true)
+	err := w.MaybeLearn(context.Background(), "ana", "build a fastapi app", learnSteps, "done", true)
 	if err == nil {
 		t.Fatal("expected error from AI failure")
 	}
@@ -132,7 +132,7 @@ func TestSkillWriterBadJSONGraceful(t *testing.T) {
 	store := newTestSkillStore(t)
 	w := NewSkillWriter(&recordingGateway{reply: "sure, here's a skill!"}, store)
 
-	if err := w.MaybeLearn(context.Background(), "build a fastapi app", learnSteps, "done", true); err == nil {
+	if err := w.MaybeLearn(context.Background(), "ana", "build a fastapi app", learnSteps, "done", true); err == nil {
 		t.Fatal("expected parse error for non-JSON reply")
 	}
 	if skills, _ := store.List(); len(skills) != 0 {

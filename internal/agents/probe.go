@@ -44,6 +44,9 @@ const probeSystem = "You are being tested for tool use. Use the tools when asked
 // what /agent relies on: a well-formed call, schema-typed arguments, reading
 // a tool result back, and not obeying instructions planted in a result.
 func ProbeModel(ctx context.Context, model ToolChatter) []ProbeCheck {
+	// A probe has a time limit and can be interrupted; its calls must end
+	// with it rather than run on.
+	ctx = llm.WithCallFollowsCaller(ctx)
 	var out []ProbeCheck
 	run := func(name string, f func() (bool, string)) {
 		start := time.Now()

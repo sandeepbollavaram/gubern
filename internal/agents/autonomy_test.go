@@ -35,7 +35,7 @@ func l3Grant(ops ...string) *agentevents.Grant {
 
 // levelRun runs the loop with an untrusted registry (writes ask) plus a
 // fake browser, recording what was asked.
-func levelRun(t *testing.T, ctx context.Context, replies ...llm.ToolChatResult) ([]ApprovalRequest, string, LoopResult) {
+func levelRun(t *testing.T, ctx context.Context, replies ...llm.ToolChatResult) ([]ApprovalRequest, string, LoopResult) { //nolint:revive // a test helper takes t first
 	t.Helper()
 	dir := t.TempDir()
 	reg := NewToolRegistry()

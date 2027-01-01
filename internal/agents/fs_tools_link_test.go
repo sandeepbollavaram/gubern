@@ -20,10 +20,10 @@ func symlinkOrSkip(t *testing.T, target, link string) {
 // Audit 19, F-1: deleting a link removes the link, never the file it points at.
 func TestDeleteFile_RemovesTheLinkNotItsTarget(t *testing.T) {
 	dir, cfg := fsWorkspace(t)
-	real := filepath.Join(dir, "real.txt")
-	put(t, real, "keep me")
+	actual := filepath.Join(dir, "real.txt")
+	put(t, actual, "keep me")
 	link := filepath.Join(dir, "alias.txt")
-	symlinkOrSkip(t, real, link)
+	symlinkOrSkip(t, actual, link)
 
 	tl := DeleteFileTool{cfg: cfg}
 	req := wantApproval(t, func() error {
@@ -40,7 +40,7 @@ func TestDeleteFile_RemovesTheLinkNotItsTarget(t *testing.T) {
 	if _, err := os.Lstat(link); !os.IsNotExist(err) {
 		t.Errorf("link still there: %v", err)
 	}
-	if readStr(t, real) != "keep me" {
+	if readStr(t, actual) != "keep me" {
 		t.Error("the link's target was changed")
 	}
 }
@@ -48,15 +48,15 @@ func TestDeleteFile_RemovesTheLinkNotItsTarget(t *testing.T) {
 // Audit 19, F-1: moving a link moves the link; the target stays put.
 func TestMoveFile_MovesTheLinkNotItsTarget(t *testing.T) {
 	dir, cfg := fsWorkspace(t)
-	real := filepath.Join(dir, "real.txt")
-	put(t, real, "data")
-	symlinkOrSkip(t, real, filepath.Join(dir, "alias.txt"))
+	actual := filepath.Join(dir, "real.txt")
+	put(t, actual, "data")
+	symlinkOrSkip(t, actual, filepath.Join(dir, "alias.txt"))
 
 	tl := MoveFileTool{cfg: cfg} // no approval required in this config
 	if _, err := tl.Execute(context.Background(), map[string]any{"from": "alias.txt", "to": "sub/moved.txt"}); err != nil {
 		t.Fatal(err)
 	}
-	if readStr(t, real) != "data" {
+	if readStr(t, actual) != "data" {
 		t.Fatal("target moved or changed")
 	}
 	fi, err := os.Lstat(filepath.Join(dir, "sub", "moved.txt"))

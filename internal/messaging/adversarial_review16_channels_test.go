@@ -61,8 +61,8 @@ func TestRR16_VerbatimFenceVariants(t *testing.T) {
 	// A zero-width character between backticks is escaped before wrapping
 	// (approvalPrompt escapes the whole prompt), so it can't form a fence
 	// the platform sees.
-	p := approvalPrompt(approvals.Approval{ID: "0123456789abcdef", Tool: "x", Description: "``​`", ActionHash: strings.Repeat("a", 64)})
-	if strings.Contains(p, "​") {
+	p := approvalPrompt(approvals.Approval{ID: "0123456789abcdef", Tool: "x", Description: "``\u200b`", ActionHash: strings.Repeat("a", 64)})
+	if strings.Contains(p, "\u200b") {
 		t.Errorf("FINDING: approvalPrompt leaves a zero-width space between backticks: %q", p)
 	}
 	// Two backticks ending the card, one starting the closing fence line:
@@ -79,7 +79,7 @@ func TestRR16_VerbatimFenceVariants(t *testing.T) {
 func TestRR16_ChannelApproveNoIDReachesDeciderUnbound(t *testing.T) {
 	var gotID string
 	var called bool
-	ca := NewChannelApprovals(func(_ context.Context, _ string, id string, approve bool, _ approvals.Decider) (string, error) {
+	ca := NewChannelApprovals(func(_ context.Context, _ string, id string, _ bool, _ approvals.Decider) (string, error) {
 		called, gotID = true, id
 		return "", nil
 	})

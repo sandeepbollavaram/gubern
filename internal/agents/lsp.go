@@ -82,10 +82,10 @@ var ErrNoReportYet = errors.New("the language server hasn't reported on this fil
 // diagSettle how long it then waits for a later one (servers may report in
 // waves: syntax first, types after).
 var (
-	diagWait   = 20 * time.Second
+	diagWait = 20 * time.Second
 	// callWait bounds one request. A server answering its first question on
 	// an empty cache is still loading the workspace (gopls: about 25 s).
-	callWait = 30 * time.Second
+	callWait   = 30 * time.Second
 	diagSettle = 400 * time.Millisecond
 )
 

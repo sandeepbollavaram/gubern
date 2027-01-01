@@ -175,6 +175,18 @@ func (h *HealthBalancer) RecordResult(addr string, success bool, latency time.Du
 	}
 }
 
+// Abandon ends a request that says nothing about its backend: the caller went
+// away or gave it no time. It counts neither for nor against the backend; if
+// the request was the trial after an ejection, the next one is.
+func (h *HealthBalancer) Abandon(addr string) {
+	h.inner.RecordResult(addr, true, 0)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if st := h.state[addr]; st != nil {
+		st.trial = false
+	}
+}
+
 // RecordError keeps a short reason for the last failure (shown in the UI).
 func (h *HealthBalancer) RecordError(addr, reason string) {
 	h.mu.Lock()

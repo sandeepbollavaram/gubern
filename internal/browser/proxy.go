@@ -322,7 +322,7 @@ func (p *proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 	}
 	// Every tunnel is inspected (mitm.go): the browser's TLS ends here and
 	// each request is decided; nothing is relayed blind.
-	var conn net.Conn = client
+	conn := client
 	if buf != nil {
 		conn = &bufConn{Conn: client, r: buf.Reader}
 	}

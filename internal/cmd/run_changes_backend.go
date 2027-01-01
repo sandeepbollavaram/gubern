@@ -28,6 +28,9 @@ type runChangesBackend struct {
 	// rewrites and removes workspace files, so it never runs while the stop
 	// is on (ninth E3 review, R9-3).
 	stopped func() bool
+	// open says why a folder may not be written any more (nil: always may):
+	// its workspace may have been removed since the run, or since the card.
+	open func(dir string) error
 }
 
 func (b runChangesBackend) List(ctx context.Context, dir, runID string) ([]api.RunCheckpointInfo, error) {
@@ -134,6 +137,16 @@ func (b runChangesBackend) restore(a approvals.Approval, dir, runID string, step
 	if b.stopped != nil && b.stopped() {
 		b.log.Warn("checkpoint restore not run: the emergency stop is on", "run", runID, "approval", a.ID)
 		return
+	}
+	if b.open != nil {
+		if err := b.open(dir); err != nil {
+			b.log.Warn("checkpoint restore not run", "run", runID, "approval", a.ID, "err", err)
+			if b.audit != nil {
+				detail["error"] = err.Error()
+				_ = b.audit.Append(ctx, a.DecidedBy, "run.restore_refused", runID, detail)
+			}
+			return
+		}
 	}
 	if b.audit != nil {
 		if err := b.audit.Append(ctx, a.DecidedBy, "run.restore.intent", runID, detail); err != nil {

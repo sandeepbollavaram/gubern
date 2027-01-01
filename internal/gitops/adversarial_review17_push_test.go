@@ -53,7 +53,7 @@ func TestRR17_PushDestinationIgnoresURLScopedSettings(t *testing.T) {
 // plain-key helper is bound.
 func TestRR17_ApprovedPushRunsURLScopedCredentialHelper(t *testing.T) {
 	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 		w.Header().Set("WWW-Authenticate", `Basic realm="rr17"`)
 		w.WriteHeader(http.StatusUnauthorized)

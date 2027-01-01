@@ -118,9 +118,9 @@ func TestRR10_SkillWriterGivenCommandOutputAndKeepsIt(t *testing.T) {
 	b, _ := os.ReadFile(dbPath)
 	w, _ := os.ReadFile(dbPath + "-wal")
 	if strings.Contains(gw.prompt, canary) && strings.Contains(string(b)+string(w), canary) {
-		t.Errorf("FINDING (Low): maybeLearn sends a /run transcript's step lines (here a command's stdout) to a summarising model "+
-			"and stores its reply in skills.db; a summary that quotes the input keeps observed content (this stand-in model quotes "+
-			"one step line, as a model distilling \"steps\" plausibly does). Option 3 judged these summaries the agent's words, but "+
+		t.Errorf("FINDING (Low): maybeLearn sends a /run transcript's step lines (here a command's stdout) to a summarising model " +
+			"and stores its reply in skills.db; a summary that quotes the input keeps observed content (this stand-in model quotes " +
+			"one step line, as a model distilling \"steps\" plausibly does). Option 3 judged these summaries the agent's words, but " +
 			"the input is tool output, not the agent's reply.")
 	}
 }

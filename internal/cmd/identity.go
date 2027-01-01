@@ -71,6 +71,29 @@ func bindKeys(st *identity.Store, keyStore *auth.APIKeyStore, log *slog.Logger) 
 	return nil
 }
 
+// onlyPerson is the one person this install has ever had, or "" when there is
+// none or there are several, disabled ones included.
+func onlyPerson(ids *identity.Store) string {
+	if ids == nil {
+		return ""
+	}
+	ps, err := ids.Principals()
+	if err != nil {
+		return ""
+	}
+	person := ""
+	for _, p := range ps {
+		if p.Kind != authz.Person {
+			continue
+		}
+		if person != "" {
+			return ""
+		}
+		person = p.ID
+	}
+	return person
+}
+
 func legacyKeys(ks *auth.APIKeyStore) []identity.LegacyKey {
 	var out []identity.LegacyKey
 	for _, k := range ks.All() {

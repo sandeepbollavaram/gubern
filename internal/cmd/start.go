@@ -193,7 +193,7 @@ func wireKeyRotation(ctx context.Context, apiSrv *api.Server, gw *messaging.AIGa
 		log.Warn("key rotation unavailable: could not derive keystore key", "err", err)
 		return
 	}
-	store, err := gateway.NewKeyStore(keystorePath(), encKey)
+	store, err := gateway.NewKeyStoreWithMark(keystorePath(), encKey, keystoreMarkPath())
 	if err != nil {
 		log.Warn("key rotation unavailable: could not open key store", "err", err)
 		return
@@ -807,7 +807,8 @@ func runStart(ctx context.Context, pidfile string) error {
 	apiSrv.SetLSP(wsLSP)
 	mgr.OnShutdown("studio-language-servers", func(context.Context) error { wsLSP.Close(); return nil })
 	// Runs' git checkpoints: diffs, and restores behind an approval.
-	apiSrv.SetRunChanges(runChangesBackend{approvals: approvalSvc, audit: auditLog, log: log, stopped: haltFileStopped(emergencyStopPath(keyStorePath))})
+	apiSrv.SetRunChanges(runChangesBackend{approvals: approvalSvc, audit: auditLog, log: log, stopped: haltFileStopped(emergencyStopPath(keyStorePath)),
+		open: newWorkspacesBackend(workDir, userdir.Config()).Registered})
 	pusher := gitPushBackend{approvals: approvalSvc, audit: auditLog, log: log, stopped: haltFileStopped(emergencyStopPath(keyStorePath))}
 	apiSrv.SetGitPusher(pusher)
 	// Push approvals a previous process left behind are acted on (approved)
@@ -1352,18 +1353,6 @@ func runStart(ctx context.Context, pidfile string) error {
 	// up (R3 G-2); children is filled in after buildAgentRuntime.
 	children := &childRunnerRef{}
 	orchestrateFn := buildOrchestration(ctx, gateway, msg, apiSrv, log, researchFn, devopsFn, pipelineFn, metrics, orchStore, children)
-	// Durable workflow store (upgrade 4 — crash recovery): opened here so the
-	// startup resume below can notify via the messaging router.
-	bootSteps.step("workflow store")
-	var workflowStore *agents.WorkflowStore
-	if cacheDir, cerr := os.UserCacheDir(); cerr == nil {
-		wfDB := filepath.Join(userdir.App(cacheDir), "memory", "workflows.db")
-		if ws, werr := agents.NewWorkflowStore(wfDB); werr != nil {
-			log.Warn("workflow store unavailable, crash recovery disabled", "err", werr)
-		} else {
-			workflowStore = ws
-		}
-	}
 	if forgeJobs != nil {
 		forgeJobs.SetSandbox(localFS.Sandbox, localFS.SandboxConfig) // Forge builds too (Phase 4)
 	}
@@ -1382,6 +1371,15 @@ func runStart(ctx context.Context, pidfile string) error {
 			agentRuntime.Coordinator().SetRunTree(eventLog)
 		}
 		agentRuntime.Coordinator().SetLegacyDispatch(cfg.Agents.Legacy())
+		// A chat bot's users have no sign-in here, so with one set up the
+		// earlier procedures may be theirs.
+		if person := onlyPerson(idStore); person != "" && msg.telegram == nil && msg.whatsapp == nil && msg.slack == nil && msg.discord == nil {
+			if n, err := agentRuntime.Coordinator().AdoptSkills(person); err != nil {
+				log.Warn("couldn't assign earlier learned procedures; they stay unused", "err", err)
+			} else if n > 0 {
+				log.Info("earlier learned procedures now belong to this install's one person", "count", n)
+			}
+		}
 		// Memory engine M1: each turn's prompt from the context compiler
 		// within the model's window, or every message (legacy).
 		agentRuntime.Coordinator().SetMemoryCompiler(cfg.Agents.MemoryCompiler, contextWindowOf(msg.gateway))
@@ -1434,7 +1432,6 @@ func runStart(ctx context.Context, pidfile string) error {
 			return agentRuntime.Stop(c)
 		})
 		display.Step("Agent runtime", "8 slots ready")
-		resumeInterruptedWorkflows(ctx, workflowStore, agentRuntime, msg.router, log)
 
 		// Aggregate agent-plane health into /ready (production audit I3): report
 		// not-ready when the submit queue is deeply backed up, so an orchestration
@@ -1684,7 +1681,7 @@ func buildTLSManager(cfg *config.Config, log *slog.Logger) (*vtls.Manager, error
 func tlsRouteHosts(cfg *config.Config, log *slog.Logger) []string {
 	var hosts []string
 	for _, r := range cfg.Routes {
-		if r.Protocol != "https" && r.Protocol != "h3" {
+		if r.Protocol != "https" && r.Protocol != "h3" && r.Protocol != "grpc" {
 			continue
 		}
 		if strings.TrimSpace(r.Host) == "" {
@@ -1701,7 +1698,7 @@ func tlsRouteHosts(cfg *config.Config, log *slog.Logger) []string {
 // needsTLS reports whether any route uses a TLS-bearing protocol.
 func needsTLS(cfg *config.Config) bool {
 	for _, r := range cfg.Routes {
-		if r.Protocol == "https" || r.Protocol == "h3" {
+		if r.Protocol == "https" || r.Protocol == "h3" || r.Protocol == "grpc" {
 			return true
 		}
 	}
@@ -1913,17 +1910,22 @@ func buildCluster(ctx context.Context, cfg *config.Config, log *slog.Logger, sto
 		raftDir = filepath.Join(userdir.App(userdir.Cache()), "raft", cfg.Cluster.Name)
 	}
 
+	if cfg.Cluster.ForwardTransport != cluster.ForwardMTLS {
+		log.Warn("cluster members send writes to the leader signed but readable on the network; set cluster.forward_transport to \"mtls\" on every member to encrypt them")
+	}
 	mgr, err := cluster.NewManager(cluster.Config{
-		Node:        node,
-		RaftPort:    cfg.Cluster.RaftPort,
-		RaftDataDir: raftDir,
-		GossipPort:  cfg.Cluster.GossipPort,
-		Bootstrap:   bootstrap,
-		SecretKey:   secret,
-		APIAddr:     apiAddr,
-		Stores:      stores,
-		Peers:       peersExcludingSelf(cfg.Cluster.Nodes, bindAddr),
-		Logger:      log,
+		ForwardTransport: cfg.Cluster.ForwardTransport,
+		ForwardPort:      cfg.Cluster.ForwardPort,
+		Node:             node,
+		RaftPort:         cfg.Cluster.RaftPort,
+		RaftDataDir:      raftDir,
+		GossipPort:       cfg.Cluster.GossipPort,
+		Bootstrap:        bootstrap,
+		SecretKey:        secret,
+		APIAddr:          apiAddr,
+		Stores:           stores,
+		Peers:            peersExcludingSelf(cfg.Cluster.Nodes, bindAddr),
+		Logger:           log,
 	})
 	if err != nil {
 		return nil, err
@@ -2296,53 +2298,6 @@ func atoiDefault(s string, def int) int {
 	return n
 }
 
-// resumeInterruptedWorkflows finds workflows left incomplete by a crash and
-// resubmits their goals to the agent runtime in the background (upgrade 4),
-// notifying via the messaging router when one is configured. Each interrupted
-// workflow is marked terminal first so the resubmission (which records a fresh
-// workflow) cannot be re-resumed forever on subsequent restarts.
-func resumeInterruptedWorkflows(ctx context.Context, store *agents.WorkflowStore, rt *agents.Runtime, router *messaging.Router, log *slog.Logger) {
-	if store == nil || rt == nil {
-		return
-	}
-	incomplete, err := store.ListIncomplete()
-	if err != nil {
-		log.Warn("workflow recovery check failed", "err", err)
-		return
-	}
-	log.Info("workflow recovery checked", "interrupted", len(incomplete))
-	if len(incomplete) == 0 {
-		return
-	}
-	log.Info("resuming interrupted workflows", "count", len(incomplete))
-	for _, wf := range incomplete {
-		wf := wf
-		_ = store.Fail(wf.ID, "interrupted by shutdown; resubmitted on startup")
-		if router != nil {
-			_ = router.Send(ctx, messaging.SeverityInfo, "Gubern",
-				fmt.Sprintf("🔄 Resuming interrupted task:\n%s (step %d of %d)",
-					wf.Goal, wf.CurrentStep+1, len(wf.Steps)+1))
-		}
-		go func() {
-			defer func() {
-				if r := recover(); r != nil {
-					log.Error("workflow resume panic recovered", "panic", r)
-				}
-			}()
-			ch, serr := rt.Submit(ctx, "/orchestrate "+wf.Goal, wf.SessionID)
-			if serr != nil {
-				log.Warn("workflow resume submit failed", "goal", wf.Goal, "err", serr)
-				return
-			}
-			// Drain the full response (which may now arrive as multiple
-			// streamed chunks) so the producer goroutine can finish and
-			// release its concurrency slot.
-			for range ch { //nolint:revive // intentional drain
-			}
-		}()
-	}
-}
-
 // buildAgentRuntime constructs and starts the agent runtime: a message bus, a
 // sandboxed tool registry wired to the audit log, a coordinator (using the
 // given AI gateway and approval function), and the supervising runtime. It
@@ -2436,6 +2391,7 @@ func buildAgentRuntime(ctx context.Context, log *slog.Logger, apiAddr string, au
 			}
 			return reg, nil
 		})
+		coord.SetWorkspaceCheck(newWorkspacesBackend(workingDir, userdir.Config()).Registered)
 	}
 
 	// SQLite conversation store (M20): supersedes the JSON memory directory for
@@ -2681,7 +2637,11 @@ func (a *routerNotify) Send(ctx context.Context, severity, title, body string) e
 	case "warn":
 		sev = messaging.SeverityWarn
 	}
-	return a.router.Send(ctx, sev, title, body)
+	sent, err := a.router.Deliver(ctx, sev, title, body)
+	if err == nil && sent == 0 {
+		return healing.ErrNotDelivered
+	}
+	return err
 }
 
 // buildResearch constructs the M15 research pipeline and returns a ResearchFunc
@@ -3024,7 +2984,9 @@ func buildHealing(ctx context.Context, cfg *config.Config, apiSrv *api.Server,
 			case <-ctx.Done():
 				return
 			case ev := <-monitor.Events():
-				_ = recovery.Handle(ctx, ev)
+				if err := recovery.Handle(ctx, ev); err != nil {
+					log.Warn("self-healing action failed", "check", ev.Name, "err", err)
+				}
 			}
 		}
 	}()
@@ -3059,7 +3021,7 @@ func healingStatus(monitor *healing.Monitor, recovery *healing.RecoveryManager, 
 	return api.HealingStatus{
 		Healthy: monitor.Healthy(), Checks: checks, SLOAlerts: alerts,
 		RecoveryStats: api.HealingRecoveryStats{
-			TotalEvents: st.TotalEvents, ActionsExecuted: st.ActionsExecuted,
+			TotalEvents: st.TotalEvents, ActionsExecuted: st.ActionsExecuted, ActionsFailed: st.ActionsFailed,
 		},
 	}
 }
@@ -3944,4 +3906,3 @@ func removeOwnPIDFile(path string) error {
 	}
 	return pidfile.Remove(path)
 }
-

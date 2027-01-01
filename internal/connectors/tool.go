@@ -53,7 +53,7 @@ func (t *agentTool) SideEffecting() bool { return true }
 // (owner decision 2026-11-15, doc 38 §13.5). The "allow" policy no longer
 // waives that; it only keeps the tool offered, like "ask". The approval is
 // human-only (approvals.HumanOnlyTool), so auto-approve can't decide it.
-func (t *agentTool) Execute(ctx context.Context, params map[string]any) (any, error) {
+func (t *agentTool) Execute(_ context.Context, params map[string]any) (any, error) {
 	args := callArgs(params)
 	return nil, &agents.ApprovalError{Request: agents.ApprovalRequest{
 		Tool:        t.Name(),

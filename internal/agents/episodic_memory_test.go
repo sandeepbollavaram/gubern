@@ -195,13 +195,13 @@ func TestCoordinatorRecallsMemoriesIntoPrompt(t *testing.T) {
 		t.Fatalf("HandleMessage: %v", err)
 	}
 	var found bool
-	for _, p := range gw.prompts() {
+	for _, p := range gw.requests() {
 		if strings.Contains(p, "Relevant memories:") && strings.Contains(p, "prefers Python") {
 			found = true
 		}
 	}
 	if !found {
-		t.Error("recalled memory not included in system prompt")
+		t.Error("recalled memory not included with the request")
 	}
 }
 
@@ -221,7 +221,7 @@ func TestCoordinatorRecallIsScopedToSession(t *testing.T) {
 	if _, err := c.HandleMessage(context.Background(), "what is the staging mirror password", "whatsapp:+15559999"); err != nil {
 		t.Fatalf("HandleMessage: %v", err)
 	}
-	for _, p := range gw.prompts() {
+	for _, p := range append(gw.requests(), gw.prompts()...) {
 		if strings.Contains(p, "DUMMY-TOK-777") {
 			t.Fatalf("another session's episode leaked into the prompt: %s", p)
 		}

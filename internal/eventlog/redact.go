@@ -129,7 +129,7 @@ var (
 // ("require_auth: false", "skip_auth=true", "max_token=4096") rather than
 // a credential (tenth E3 review, R10-8).
 func plainSetting(prefix, value string) bool {
-	name := strings.ToLower(strings.TrimRight(prefix, ` \t:="'\\>`))
+	name := strings.ToLower(strings.TrimRight(prefix, " \t:=\"'\\>"))
 	if !(strings.HasSuffix(name, "auth") || strings.HasSuffix(name, "token") || strings.HasSuffix(name, "pass") || strings.HasSuffix(name, "pwd")) {
 		return false
 	}

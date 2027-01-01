@@ -53,7 +53,7 @@ func TestRR18_DiscordApproveFromAnotherChannelPassesShownCheck(t *testing.T) {
 // characters stay inside the block.
 func TestRR18_VerbatimHasNoBreakout(t *testing.T) {
 	for _, card := range []string{
-		"a ``` b", "````", "x\n```\ny", "``" + "`", " ```js", "~~~\nfoo\n~~~", "``​`", "｀｀｀",
+		"a ``` b", "````", "x\n```\ny", "``" + "`", " ```js", "~~~\nfoo\n~~~", "``\u200b`", "｀｀｀",
 		"ends with ``", "`` starts", "back\\\n", "``\n`",
 	} {
 		shown := approvals.VisibleText(card)

@@ -137,6 +137,9 @@ func NewManager(cfg ManagerConfig) (*Manager, error) {
 
 // buildRoute constructs the listener closure and stats accessor for one route.
 func (m *Manager) buildRoute(rc config.Route) (*route, error) {
+	if rc.IdleTimeout != "" && rc.Protocol != "grpc" {
+		return nil, errors.New("idle_timeout is for grpc routes only")
+	}
 	switch rc.Protocol {
 	case "tcp":
 		return m.buildTCP(rc)
@@ -148,6 +151,8 @@ func (m *Manager) buildRoute(rc config.Route) (*route, error) {
 		return m.buildHTTP(rc, true)
 	case "h3":
 		return m.buildH3(rc)
+	case "grpc":
+		return m.buildGRPC(rc)
 	default:
 		return nil, fmt.Errorf("unknown protocol %q", rc.Protocol)
 	}
@@ -282,6 +287,79 @@ func (m *Manager) buildHTTP(rc config.Route, useTLS bool) (*route, error) {
 		},
 		health:  handler.BackendHealth,
 		traffic: handler.Traffic,
+	}, nil
+}
+
+// buildGRPC is an https listener for gRPC: TLS and HTTP/2 on the edge,
+// cleartext HTTP/2 to the backends, with the same edge, rate limit, metrics,
+// policy and mTLS chain as any other L7 route. Refusals are answered as gRPC
+// statuses, and calls are not bound by the server's read and write timeouts.
+func (m *Manager) buildGRPC(rc config.Route) (*route, error) {
+	if m.cfg.TLS == nil {
+		return nil, errors.New("grpc route requires a TLS manager")
+	}
+	// Plugin hooks read the request body before forwarding, which would hold
+	// a stream up forever. Refuse rather than skip them silently.
+	if len(rc.Plugins) > 0 {
+		return nil, errors.New("plugins are not supported on grpc routes")
+	}
+	proxy, err := proxygateway.NewGRPCProxy(proxygateway.GRPCProxyConfig{
+		Backends: routeToHTTPBackends(rc.Backends),
+		// Only an explicit timeout applies: the default would cut streams.
+		Timeout:     parseTimeout(rc.Timeout),
+		IdleTimeout: parseTimeout(rc.IdleTimeout),
+		Logger:      m.log,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	router := proxyhttp.NewRouter()
+	router.Handle(routePattern(rc), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !proxygateway.IsGRPC(r) {
+			http.Error(w, "this route serves gRPC only", http.StatusUnsupportedMediaType)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+
+	tc, err := m.l7TLSConfig(rc)
+	if err != nil {
+		return nil, err
+	}
+	srvCfg := proxyhttp.ServerConfig{Addr: m.listenAddr(rc.Listen), Router: router, TLSConfig: tc}
+	if m.cfg.PolicyEngine != nil {
+		srvCfg.PolicyMiddleware = routePolicyMiddleware(m.cfg.PolicyEngine, rc.Name)
+	}
+	edge := m.edgeMiddleware(rc)
+	statuses := proxygateway.GRPCStatusMiddleware()
+	srvCfg.EdgeMiddleware = func(next http.Handler) http.Handler {
+		if edge != nil {
+			next = edge(next)
+		}
+		return statuses(next)
+	}
+	if m.cfg.Metrics != nil {
+		srvCfg.ObsMiddleware = m.obsMiddleware(rc.Name)
+	}
+	srv := proxyhttp.NewServer(srvCfg)
+
+	return &route{
+		cfg: rc, protocol: "grpc", listen: srvCfg.Addr, backends: len(rc.Backends),
+		run: func(ctx context.Context) error {
+			if rc.HealthCheck != nil {
+				iv, _ := time.ParseDuration(rc.HealthCheck.Interval)
+				go proxy.RunHealthChecks(ctx, iv)
+			}
+			defer proxy.Close()
+			return srv.ListenAndServe(ctx)
+		},
+		stats: func() (int64, int64) {
+			s := srv.Stats()
+			return s.ActiveConns, s.TotalReqs
+		},
+		health:  proxy.BackendHealth,
+		traffic: proxy.Traffic,
 	}, nil
 }
 

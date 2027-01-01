@@ -6,6 +6,7 @@ package audit
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -89,7 +90,7 @@ func TestFG_NormalizedDetailVerifies(t *testing.T) {
 	l, p := fgLog(t)
 	for _, d := range []map[string]any{
 		{"big": int64(9007199254740993), "u": uint64(18446744073709551615)},
-		{"f": 1.5, "neg": -0.0, "e": 1e21, "s": "\xff\xfe", "\xff": 1, "\xfe": 2},
+		{"f": 1.5, "neg": math.Copysign(0, -1), "e": 1e21, "s": "\xff\xfe", "\xff": 1, "\xfe": 2},
 		{"nested": map[string]any{"x": []any{1, "2", true, nil}}},
 	} {
 		if err := l.Append(context.Background(), "a", "x", "r", d); err != nil {

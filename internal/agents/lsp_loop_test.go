@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // E12 stage 1: lsp_diagnostics is a typed read tool of the main loop (and
@@ -111,7 +112,19 @@ func TestLSPDiagnostics_RealServerFreshResults(t *testing.T) {
 		t.Fatalf("first check: %d %q", n, msgs)
 	}
 	_ = os.WriteFile(main, []byte("package main\n\nimport \"fmt\"\n\nfunc main() {\n\tx := 1\n\tfmt.Println(x)\n}\n"), 0o644)
-	if n, msgs := check(); n != 0 {
+	// A check that gives up before the server answers says so, and the next
+	// one gets the answer: it is neither lost nor taken from before the change.
+	wait := diagWait
+	diagWait = time.Millisecond
+	n, msgs = check()
+	diagWait = wait
+	if n > 0 {
+		t.Fatalf("right after the fix: %d %q (stale diagnostics)", n, msgs)
+	}
+	for i := 0; n == -1 && i < 4; i++ {
+		n, msgs = check()
+	}
+	if n != 0 {
 		t.Fatalf("after the fix: %d %q (stale diagnostics?)", n, msgs)
 	}
 }

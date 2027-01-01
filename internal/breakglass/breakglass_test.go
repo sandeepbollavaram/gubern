@@ -157,7 +157,7 @@ func TestJournal_FailedWriteRolledBack(t *testing.T) {
 	m, j, path, c := fixture(t)
 	inc, _ := m.Start(owner(c))
 	_ = m.Permit(inc.ID, hashA, "x", owner(c))
-	j.sync = func(f *os.File) error {
+	j.sync = func(_ *os.File) error {
 		j.sync = func(f *os.File) error { return f.Sync() } // the rollback's own flush succeeds
 		return errors.New("disk full")
 	}

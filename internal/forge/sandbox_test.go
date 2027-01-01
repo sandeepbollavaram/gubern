@@ -30,9 +30,11 @@ func TestSandboxPlan(t *testing.T) {
 	if err != nil || box == nil || label != "fake-contained" || p.Writable != "/w" || p.Network != sandbox.NetworkOn || len(env) != 0 {
 		t.Errorf("contained flutter: %v %+v %v %q", box, p, env, label)
 	}
-	// Isolated: go builds get their caches in the private home...
+	// Isolated: go builds get their caches in a private home that no workspace
+	// shares...
 	box, p, env, label, err = sandboxSet{box: fakeBox{sandbox.LevelIsolated}, cfg: cfg}.plan("go", "/w")
-	if err != nil || box == nil || label != "fake-isolated" || !strings.Contains(strings.Join(env, " "), "GOMODCACHE="+filepath.Join(home, "go", "pkg", "mod")) {
+	if err != nil || box == nil || label != "fake-isolated" || !strings.Contains(strings.Join(env, " "), "GOMODCACHE="+filepath.Join(p.Home, "go", "pkg", "mod")) ||
+		filepath.Dir(p.Home) != filepath.Clean(home) || p.Home == cfg.Limits.ForWorkspace("/w").Home {
 		t.Errorf("isolated go: %v %+v %v %q", box, p, env, label)
 	}
 	// ...flutter builds can't be isolated, and the label says why.

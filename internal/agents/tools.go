@@ -601,7 +601,7 @@ func (t RunCommandTool) Execute(ctx context.Context, params map[string]any) (any
 		defer func() { _ = live.Close() }()
 	}
 	runErr := runContained(ctx, cmd, t.Sandbox, sandbox.Policy{
-		Writable: t.SandboxDir, Dir: t.SandboxDir, Network: t.SandboxConfig.Network, Limits: t.SandboxConfig.Limits,
+		Writable: t.SandboxDir, Dir: t.SandboxDir, Network: t.SandboxConfig.Network, Limits: t.SandboxConfig.Limits.ForWorkspace(t.SandboxDir),
 	})
 	exit := 0
 	if runErr != nil {

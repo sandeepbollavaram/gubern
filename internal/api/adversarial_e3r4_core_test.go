@@ -68,7 +68,7 @@ func TestE3R4_AuthZ_ReservedSessionSpellings(t *testing.T) {
 			t.Errorf("FINDING: reserved session %q was claimable: %d", sid, rec.Code)
 		}
 	}
-	for _, sid := range []string{"devops:x", "sandbox:abc", "devops ", " devops", "devops​", "system:1"} {
+	for _, sid := range []string{"devops:x", "sandbox:abc", "devops ", " devops", "devops\u200b", "system:1"} {
 		rec := f.do(http.MethodPost, "/api/agents/submit", op, fmt.Sprintf(`{"message":"hi","session_id":%q}`, sid))
 		if rec.Code < 400 {
 			t.Errorf("FINDING: session %q accepted: %d", sid, rec.Code)

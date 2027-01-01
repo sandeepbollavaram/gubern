@@ -617,6 +617,38 @@ func (s *Store) Revoke(id, by string) (Record, error) {
 	return s.grantLocked(id)
 }
 
+// RevokeWorkspace ends every grant for work in dir, as told by same (two
+// spellings can be one folder), and reports how many it ended.
+func (s *Store) RevokeWorkspace(same func(dir string) bool, by string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`SELECT ` + grantCols + ` FROM grants WHERE revoked_at IS NULL`)
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		r, err := scanGrant(rows)
+		if err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		if r.Workspace != "" && same(r.Workspace) {
+			ids = append(ids, r.ID)
+		}
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for i, id := range ids {
+		if _, err := s.db.Exec(`UPDATE grants SET revoked_at = ?, revoked_by = ? WHERE id = ? AND revoked_at IS NULL`, s.now().UnixMilli(), by, id); err != nil {
+			return i, err
+		}
+	}
+	return len(ids), nil
+}
+
 // Renew extends an active L4 schedule (from now, at most MaxL4Window).
 func (s *Store) Renew(id string, window time.Duration) (Record, error) {
 	s.mu.Lock()

@@ -123,7 +123,7 @@ func (fakeAsker) Execute(context.Context, map[string]any) (any, error) {
 	return nil, &ApprovalError{Request: ApprovalRequest{Tool: "ask_first", Description: "do the thing"}}
 }
 
-func taintRun(t *testing.T, ctx context.Context, cfgMod func(*LoopConfig), replies ...llm.ToolChatResult) ([]ApprovalRequest, string) {
+func taintRun(t *testing.T, ctx context.Context, cfgMod func(*LoopConfig), replies ...llm.ToolChatResult) ([]ApprovalRequest, string) { //nolint:revive // a test helper takes t first
 	t.Helper()
 	reg, dir := trustedRegistry(t)
 	_ = reg.Register(fakeMCP{})

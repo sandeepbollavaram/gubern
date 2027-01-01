@@ -119,7 +119,7 @@ func TestAIGateway_BreakerSkipsAFailingProvider(t *testing.T) {
 		http.Error(w, "upstream overloaded", http.StatusServiceUnavailable)
 	}))
 	defer failing.Close()
-	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"fallback"}}],"usage":{"total_tokens":5}}`)
 	}))
 	defer ok.Close()

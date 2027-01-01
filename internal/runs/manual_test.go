@@ -17,7 +17,7 @@ type localProposer struct {
 }
 
 func (p localProposer) NodeID() string { return p.id }
-func (p localProposer) Propose(_ context.Context, store, op string, args any) ([]byte, error) {
+func (p localProposer) Propose(_ context.Context, _, op string, args any) ([]byte, error) {
 	b, err := json.Marshal(args)
 	if err != nil {
 		return nil, err

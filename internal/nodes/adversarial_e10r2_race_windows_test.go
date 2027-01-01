@@ -36,8 +36,8 @@ func r2Junction(link, target string) error {
 	}
 	defer windows.CloseHandle(h)
 	sub := utf16.Encode([]rune(`\??\` + target))
-	print := utf16.Encode([]rune(target))
-	subBytes, printBytes := len(sub)*2, len(print)*2
+	show := utf16.Encode([]rune(target))
+	subBytes, printBytes := len(sub)*2, len(show)*2
 	buf := make([]byte, 8+8+subBytes+2+printBytes+2)
 	binary.LittleEndian.PutUint32(buf[0:], 0xA0000003) // IO_REPARSE_TAG_MOUNT_POINT
 	binary.LittleEndian.PutUint16(buf[4:], uint16(len(buf)-8))
@@ -51,7 +51,7 @@ func r2Junction(link, target string) error {
 		off += 2
 	}
 	off += 2
-	for _, u := range print {
+	for _, u := range show {
 		binary.LittleEndian.PutUint16(buf[off:], u)
 		off += 2
 	}

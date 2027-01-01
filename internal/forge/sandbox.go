@@ -73,7 +73,7 @@ func (s sandboxSet) plan(command, dir string) (sandbox.Sandbox, sandbox.Policy, 
 		return nil, sandbox.Policy{}, nil, "none", nil
 	}
 	info := s.box.Info()
-	p := sandbox.Policy{Writable: dir, Dir: dir, Network: sandbox.NetworkOn, Limits: s.cfg.Limits}
+	p := sandbox.Policy{Writable: dir, Dir: dir, Network: sandbox.NetworkOn, Limits: s.cfg.Limits.ForWorkspace("forge builds")}
 	if info.Level != sandbox.LevelIsolated {
 		return s.box, p, nil, info.Adapter, nil
 	}

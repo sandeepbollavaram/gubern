@@ -156,8 +156,13 @@ type VortexProcess struct {
 	// apiListen is the host:port this process's management API binds
 	// (GUBERN_API_LISTEN); APIAddr is the same address as a URL.
 	apiListen string
-	stopped   bool
-	logBuf     syncBuffer
+	// Env is added to the child's environment (and to Run's).
+	Env []string
+	// dir is the child's working folder ("" = the test's). The pidfile is
+	// kept there, so two servers running at once need one each.
+	dir     string
+	stopped bool
+	logBuf  syncBuffer
 }
 
 // env returns the child environment with the isolated config home applied.
@@ -165,7 +170,7 @@ type VortexProcess struct {
 // both must be redirected or the child shares the developer's real
 // %LocalAppData%\vortex (memory, default apikeys path, audit) across tests.
 func (p *VortexProcess) env() []string {
-	return append(os.Environ(),
+	return append(append(os.Environ(),
 		"XDG_CONFIG_HOME="+p.ConfigHome,
 		"XDG_CACHE_HOME="+p.ConfigHome,
 		"AppData="+p.ConfigHome,
@@ -177,7 +182,7 @@ func (p *VortexProcess) env() []string {
 		// Windows Firewall prompt per freshly built binary).
 		"GUBERN_API_LISTEN="+p.apiListen,
 		"GUBERN_EDGE_BIND_HOST=127.0.0.1",
-	)
+	), p.Env...)
 }
 
 // Logs returns the child process's captured stdout+stderr so far.
@@ -212,7 +217,15 @@ func StartVortex(t *testing.T, bin, configPath string) *VortexProcess {
 // StartVortexWithArgs is StartVortex with extra start flags (e.g. "--team").
 func StartVortexWithArgs(t *testing.T, bin, configPath string, extraArgs ...string) *VortexProcess {
 	t.Helper()
-	return startWithHome(t, bin, configPath, t.TempDir(), freeLoopbackAddr(t), extraArgs...)
+	return startWithHome(t, bin, configPath, t.TempDir(), freeLoopbackAddr(t), nil, "", extraArgs...)
+}
+
+// StartVortexMember starts one member of a cluster: its API listens on
+// apiListen, env is added to its environment, and it runs in a folder of its
+// own. bin and configPath must be absolute.
+func StartVortexMember(t *testing.T, bin, configPath, apiListen string, env []string) *VortexProcess {
+	t.Helper()
+	return startWithHome(t, bin, configPath, t.TempDir(), apiListen, env, t.TempDir())
 }
 
 // Kill ends the server abruptly (SIGKILL / TerminateProcess): no shutdown
@@ -232,10 +245,10 @@ func (p *VortexProcess) Kill(t *testing.T) {
 // clients keep the same URL. p must have stopped.
 func (p *VortexProcess) Restart(t *testing.T, extraArgs ...string) *VortexProcess {
 	t.Helper()
-	return startWithHome(t, p.BinaryPath, p.ConfigPath, p.ConfigHome, p.apiListen, extraArgs...)
+	return startWithHome(t, p.BinaryPath, p.ConfigPath, p.ConfigHome, p.apiListen, p.Env, p.dir, extraArgs...)
 }
 
-func startWithHome(t *testing.T, bin, configPath, home, apiListen string, extraArgs ...string) *VortexProcess {
+func startWithHome(t *testing.T, bin, configPath, home, apiListen string, env []string, dir string, extraArgs ...string) *VortexProcess {
 	t.Helper()
 	// Wait until this server's own port can be bound, so this process (not a
 	// lingering predecessor; Restart reuses the port) answers /health.
@@ -255,8 +268,10 @@ func startWithHome(t *testing.T, bin, configPath, home, apiListen string, extraA
 		BinaryPath: bin,
 		ConfigHome: home,
 		apiListen:  apiListen,
+		Env:        env,
+		dir:        dir,
 	}
-	cmd.Env = p.env()
+	cmd.Env, cmd.Dir = p.env(), dir
 	// Tee child output to both os.Stderr (visible while debugging) and an
 	// in-memory buffer so tests can assert on startup log lines.
 	out := io.MultiWriter(os.Stderr, &p.logBuf)

@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -111,5 +115,92 @@ func TestForward_NonLeaderAnswersConflict(t *testing.T) {
 	_, err := fwd(context.Background(), "F", []byte(`{"store":"kv","op":"put","args":{"K":"a","V":"b"}}`))
 	if !errors.Is(err, ErrNotLeader) {
 		t.Fatalf("err = %v, want ErrNotLeader", err)
+	}
+}
+
+// A captured write can't be played to another member, such as the next leader,
+// nor to the same one after it restarts and has forgotten the nonces it saw.
+func TestForward_WriteIsForOneMemberAndRun(t *testing.T) {
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	leader, follower, srv := twoNodes(t, secret, secret)
+	n := 0
+	send := func(url, to, run string) (int, string) {
+		n++
+		body := []byte(`{"store":"kv","op":"put","args":{"K":"for-` + to + `","V":"x"}}`)
+		ts, nonce := strconv.FormatInt(time.Now().Unix(), 10), fmt.Sprintf("%032d", n)
+		req, _ := http.NewRequest(http.MethodPost, url+ApplyPath, bytes.NewReader(body))
+		req.Header.Set(hdrTime, ts)
+		req.Header.Set(hdrNonce, nonce)
+		req.Header.Set(hdrSig, forwardMAC(secret, "http", forRun(to, run), ts, nonce, body))
+		if run != "" {
+			req.Header.Set(hdrRun, run)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode, resp.Header.Get(hdrRun)
+	}
+	if code, run := send(srv.URL, "OLD", ""); code != http.StatusUnauthorized || run != "" {
+		t.Errorf("a write for another member: status %d, run %q; want 401 and nothing said", code, run)
+	}
+	if _, ok := leader.kv.get("for-OLD"); ok {
+		t.Error("it was applied")
+	}
+	code, run := send(srv.URL, "L", "")
+	if code != http.StatusPreconditionRequired || len(run) != 32 {
+		t.Fatalf("a write for no run in particular: status %d, run %q", code, run)
+	}
+	if _, ok := leader.kv.get("for-L"); ok {
+		t.Error("it was applied")
+	}
+	// The same process started again: what was signed for the earlier run is
+	// refused, though this run has never seen the nonce.
+	again := httptest.NewServer(ApplyHandler(secret, leader.rep))
+	defer again.Close()
+	if code, next := send(again.URL, "L", run); code != http.StatusPreconditionRequired || next == run {
+		t.Errorf("a write for an earlier run: status %d, run %q", code, next)
+	}
+	if _, ok := leader.kv.get("for-L"); ok {
+		t.Error("it was applied")
+	}
+	if code, _ := send(srv.URL, "L", run); code != http.StatusOK {
+		t.Errorf("a write for this member and run: status %d", code)
+	}
+	// A real follower finds its way by itself, also after the restart.
+	url := srv.URL
+	fwd := HTTPForwarder(secret, func(string) string { return strings.TrimPrefix(url, "http://") }, nil)
+	for i, at := range []string{srv.URL, srv.URL, again.URL} {
+		url = at
+		if _, err := fwd(context.Background(), "L", []byte(`{"store":"kv","op":"put","args":{"K":"real","V":"`+strconv.Itoa(i)+`"}}`)); err != nil {
+			t.Errorf("forward %d: %v", i, err)
+		}
+		if v, _ := leader.kv.get("real"); v != strconv.Itoa(i) {
+			t.Errorf("forward %d left %q", i, v)
+		}
+	}
+	_ = follower
+}
+
+// Forwarded writes never use the environment's proxy.
+func TestForward_IgnoresProxy(t *testing.T) {
+	if os.Getenv("FORWARD_PROXY_HELPER") == "1" {
+		fwd := HTTPForwarder(make([]byte, 32), func(string) string { return "10.200.200.200:9090" }, nil)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, _ = fwd(ctx, "L", []byte(`{}`))
+		return
+	}
+	var hits atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) { hits.Add(1) }))
+	defer proxy.Close()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestForward_IgnoresProxy$")
+	cmd.Env = append(os.Environ(), "FORWARD_PROXY_HELPER=1", "HTTP_PROXY="+proxy.URL, "http_proxy="+proxy.URL, "NO_PROXY=", "no_proxy=")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("helper: %v %s", err, out)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("the proxy saw %d requests", n)
 	}
 }

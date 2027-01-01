@@ -114,7 +114,17 @@ func NewManager(cfg Config) (*Manager, error) {
 		return nil, err
 	}
 
+	// With no secret (only possible in tests) gossip is open as well.
+	var raftIdentity *forwardingTLS
+	if len(cfg.SecretKey) > 0 {
+		raftIdentity, err = newForwardingTLS(cfg.SecretKey, raftDomain(cfg.Node.ClusterName), cfg.Node.NodeID, time.Now, func(string) bool { return true })
+		if err != nil {
+			_ = gossip.Shutdown()
+			return nil, err
+		}
+	}
 	raftNode, err := NewRaftNode(RaftConfig{
+		identity:  raftIdentity,
 		NodeID:    cfg.Node.NodeID,
 		DataDir:   cfg.RaftDataDir,
 		BindAddr:  fmt.Sprintf("%s:%d", cfg.Node.BindAddr, cfg.RaftPort),
@@ -289,7 +299,7 @@ func (m *Manager) forwardSecure(ctx context.Context, leader string, cmd []byte) 
 	// No proxy, connection reuse or fallback to the management API.
 	tr := &http.Transport{TLSClientConfig: m.identity.config(leader), DisableKeepAlives: true, TLSHandshakeTimeout: 5 * time.Second}
 	client := &http.Client{Transport: tr, Timeout: 15 * time.Second}
-	return sendForward(ctx, client, "https", m.forwardAddr(leader), m.cfg.SecretKey, cmd, m.identity.now())
+	return sendForward(ctx, client, "https", m.forwardAddr(leader), leader, m.cfg.SecretKey, cmd, m.identity.now())
 }
 
 // listenSecure binds synchronously so Start cannot report a partial startup.

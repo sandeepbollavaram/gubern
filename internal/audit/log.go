@@ -136,7 +136,7 @@ func (l *Log) entryHash(prevHash string, e Entry) (string, error) {
 			return "", err
 		}
 		mac := hmac.New(sha256.New, key)
-		const sep = ""
+		const sep = "\x1f"
 		mac.Write([]byte("v3" + sep + e.KID + sep + prevHash + sep +
 			strconv.FormatUint(e.Seq, 10) + sep +
 			strconv.FormatInt(e.Timestamp.UTC().UnixNano(), 10) + sep +

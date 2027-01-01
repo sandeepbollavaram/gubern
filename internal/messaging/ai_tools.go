@@ -131,7 +131,7 @@ func (g *AIGateway) EachProvider() []ProviderTools {
 // and measures it for the registry.
 func (g *AIGateway) chatToolsProvider(ctx context.Context, p AIProvider, system string, msgs []ChatMessage, tools []ToolDef) (ToolChatResult, error) {
 	start := g.now()
-	res, err := guardedCall(g, ctx, p, func() (ToolChatResult, error) { return g.chatToolsDirect(ctx, p, system, msgs, tools) })
+	res, err := guardedCall(ctx, g, p, func() (ToolChatResult, error) { return g.chatToolsDirect(ctx, p, system, msgs, tools) })
 	g.recordModelCall(modelID(p, g.modelOf(p)), g.now().Sub(start), err)
 	return res, err
 }

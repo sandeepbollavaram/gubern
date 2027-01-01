@@ -41,7 +41,7 @@ func TestFG_F8_GrantCommandLookalikesStillAsk(t *testing.T) {
 	g := &agentevents.Grant{ID: "g1", Level: agentevents.LevelL3, Commands: []string{"go test ./..."}, Operations: []string{"run_terminal", "node_run", "build_app"}}
 	for _, cmd := range []string{
 		"GO test ./...", "go  test ./...", "go test ./…", "ｇｏ test ./...", "go test ./... && del x",
-		"go test ./...;rm -rf ~", "go\ttest ./...", "go test ./...​", "‮go test ./...",
+		"go test ./...;rm -rf ~", "go\ttest ./...", "go test ./...\u200b", "\u202ego test ./...",
 	} {
 		if !mandatoryApproval("run_terminal", spec, g, map[string]any{"command": cmd}) {
 			t.Errorf("lookalike %q of an exact grant command ran without a person", cmd)

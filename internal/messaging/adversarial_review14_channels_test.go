@@ -110,7 +110,7 @@ func TestRR14_ApprovalPromptStillCutsWithButtons(t *testing.T) {
 func TestRR14_VerbatimFenceVariants(t *testing.T) {
 	cards := []string{
 		"a ` b", "a `` b", "a ```` b", "a ````` b", "end with `", "end with ``", "`` `", "~~~\nx\n~~~",
-		approvals.VisibleText("``​`"), approvals.VisibleText("`⁠``"), approvals.VisibleText("``­`"),
+		approvals.VisibleText("``\u200b`"), approvals.VisibleText("`\u2060``"), approvals.VisibleText("``\u00ad`"),
 		"```js\nx", "line\n```", "｀｀｀ fullwidth",
 	}
 	for _, c := range cards {

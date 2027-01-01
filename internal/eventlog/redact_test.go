@@ -58,3 +58,15 @@ func TestRedact_LeavesOrdinaryText(t *testing.T) {
 		}
 	}
 }
+
+// A tab before the colon or equals sign is spacing, not part of the name.
+func TestRedact_PlainSettingsWithTabs(t *testing.T) {
+	for _, in := range []string{"require_auth\t: false", "skip_auth\t= true", "max_token\t:\t4096"} {
+		if got := Redact(in); got != in {
+			t.Errorf("Redact(%q) = %q, want it unchanged", in, got)
+		}
+	}
+	if got := Redact("password\t: hunter2-canary"); strings.Contains(got, "canary") {
+		t.Errorf("a password after a tab was kept: %q", got)
+	}
+}

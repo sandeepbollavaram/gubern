@@ -50,14 +50,14 @@ func codeHash(code string) string {
 
 // IssueEnrollCode writes a new code to path (replacing any earlier one) and
 // returns it. It is shown once and never stored.
-func IssueEnrollCode(path string, recover bool, now time.Time) (string, error) {
+func IssueEnrollCode(path string, recovery bool, now time.Time) (string, error) {
 	b := make([]byte, 10) // 80 bits
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
 	raw := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b) // 16 chars
 	code := raw[0:4] + "-" + raw[4:8] + "-" + raw[8:12] + "-" + raw[12:16]
-	ec := enrollCode{Hash: codeHash(code), Recover: recover, Created: now.UTC(), Expires: now.Add(CodeTTL).UTC()}
+	ec := enrollCode{Hash: codeHash(code), Recover: recovery, Created: now.UTC(), Expires: now.Add(CodeTTL).UTC()}
 	codeMu.Lock()
 	defer codeMu.Unlock()
 	if err := writeCode(path, ec); err != nil {

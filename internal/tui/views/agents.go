@@ -148,13 +148,6 @@ var approvalMarker = regexp.MustCompile(`\[APPROVAL_REQUIRED(?:\|([^|]*)\|([^\]]
 // output, file contents) is text (doc 38 §13.21 R14-3).
 var approvalLineRe = regexp.MustCompile(`(?m)^\[APPROVAL_REQUIRED(?:\|[^|\n]*\|[^\]\n]*)?\][^\n]*\(action ([0-9a-f]{16})\)[ \t\r]*$`)
 
-// lastActionID returns the newest approval action id in s ("" if none):
-// a transcript can hold earlier, already-resolved approvals.
-func lastActionID(s string) string {
-	_, _, id := splitApproval(s)
-	return id
-}
-
 // splitApproval splits s at its newest approval line: the text before it
 // (ordinary output) and the box (that line and its preview lines). The box
 // is built from the approval alone, never from earlier output (doc 38

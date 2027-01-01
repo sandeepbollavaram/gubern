@@ -40,7 +40,7 @@ func TestRR17_VisibleTextTagsAndStackedMarks(t *testing.T) {
 		t.Errorf("FINDING: tag characters pass: %q", got)
 	}
 	zalgo := "a" + strings.Repeat("̶⃝ः҉", 10)
-	got := []rune(VisibleText(zalgo))
+	got := VisibleText(zalgo)
 	marks := 0
 	for _, r := range got {
 		if unicode.In(r, unicode.Mn, unicode.Me, unicode.Mc) {

@@ -90,7 +90,7 @@ func newPresenceCommand() *cobra.Command {
 		Use:   "presence",
 		Short: "At-PC confirmation with Windows Hello (WebAuthn): enrollment codes and credentials",
 	}
-	var recover bool
+	var recovery bool
 	code := &cobra.Command{
 		Use:   "enroll-code",
 		Short: "Issue a one-time code to enroll an authenticator (or, with --recover, replace all of them)",
@@ -106,18 +106,18 @@ func newPresenceCommand() *cobra.Command {
 			// a pipe or an agent's command. This raises the bar; a program
 			// running as this user can still write the code file itself
 			// (doc 36 §7.2).
-			if recover {
+			if recovery {
 				if fi, err := os.Stdin.Stat(); err != nil || fi.Mode()&os.ModeCharDevice == 0 {
 					return errors.New("presence: a recovery code is issued only in an interactive terminal")
 				}
 			}
 			_, codePath := presencePaths(dataKeyStorePath())
-			v, err := presence.IssueEnrollCode(codePath, recover, time.Now())
+			v, err := presence.IssueEnrollCode(codePath, recovery, time.Now())
 			if err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
-			if recover {
+			if recovery {
 				_, _ = fmt.Fprintln(out, "RECOVERY code: enrolling with it revokes every existing authenticator.")
 			}
 			_, _ = fmt.Fprintf(out, "Enrollment code (valid 10 minutes, single use): %s\n", v)
@@ -125,7 +125,7 @@ func newPresenceCommand() *cobra.Command {
 			return nil
 		},
 	}
-	code.Flags().BoolVar(&recover, "recover", false, "replace every enrolled authenticator (lost or broken device)")
+	code.Flags().BoolVar(&recovery, "recover", false, "replace every enrolled authenticator (lost or broken device)")
 	list := &cobra.Command{
 		Use:   "list",
 		Short: "List enrolled authenticators",

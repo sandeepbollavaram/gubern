@@ -85,8 +85,8 @@ var (
 var hashRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // validField reports whether s is short printable ASCII.
-func validField(s string, max int) bool {
-	if s == "" || len(s) > max {
+func validField(s string, limit int) bool {
+	if s == "" || len(s) > limit {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
@@ -99,12 +99,12 @@ func validField(s string, max int) bool {
 
 // clip returns valid UTF-8 of at most max bytes, cut at a character
 // boundary (review N1: a split character made the record's MAC unverifiable).
-func clip(s string, max int) string {
+func clip(s string, limit int) string {
 	s = strings.ToValidUTF8(s, "\uFFFD")
-	if len(s) <= max {
+	if len(s) <= limit {
 		return s
 	}
-	cut := max
+	cut := limit
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}

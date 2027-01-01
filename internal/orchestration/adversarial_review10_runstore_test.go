@@ -31,7 +31,7 @@ type rr10Model struct {
 }
 
 func (m *rr10Model) Complete(context.Context, string, string) (string, error) { return "no plan", nil }
-func (m *rr10Model) ChatWithTools(_ context.Context, _ string, msgs []llm.ChatMessage, _ []llm.ToolDef) (llm.ToolChatResult, error) {
+func (m *rr10Model) ChatWithTools(_ context.Context, _ string, _ []llm.ChatMessage, _ []llm.ToolDef) (llm.ToolChatResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.n++

@@ -68,7 +68,7 @@ func (r *rr6Px) tunnel(t *testing.T, hostport, sni string) (net.Conn, *bufio.Rea
 	}
 	fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", hostport, hostport)
 	br := bufio.NewReader(c)
-	resp, err := http.ReadResponse(br, nil)
+	resp, err := http.ReadResponse(br, nil) //nolint:bodyclose // the test's connection or server is closed instead
 	if err != nil {
 		c.Close()
 		return nil, nil, err
@@ -460,7 +460,7 @@ func TestRR6_CertificatesAndKeys(t *testing.T) {
 	}
 }
 
-func selfSigned(t *testing.T) tls.Certificate {
+func selfSigned(_ *testing.T) tls.Certificate {
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: "127.0.0.1"}, NotBefore: time.Now().Add(-time.Hour),
 		NotAfter: time.Now().Add(time.Hour), IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
@@ -589,19 +589,19 @@ func TestRR6_StreamingLargeAndConcurrent(t *testing.T) {
 	big := strings.Repeat("A", 8<<20)
 	var hits atomic.Int64
 	mux := http.NewServeMux()
-	mux.HandleFunc("/sse", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/sse", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "data: one\n\n")
 		w.(http.Flusher).Flush()
 		time.Sleep(3 * time.Second)
 		fmt.Fprint(w, "data: two\n\n")
 	})
-	mux.HandleFunc("/big", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, big) })
+	mux.HandleFunc("/big", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, big) })
 	mux.HandleFunc("/up", func(w http.ResponseWriter, r *http.Request) {
 		n, _ := io.Copy(io.Discard, r.Body)
 		fmt.Fprint(w, n)
 	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { hits.Add(1); fmt.Fprint(w, "ok") })
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { hits.Add(1); fmt.Fprint(w, "ok") })
 	srv := httptest.NewUnstartedServer(mux)
 	srv.TLS = &tls.Config{Certificates: []tls.Certificate{ca.serverCert(t)}}
 	srv.StartTLS()
@@ -616,7 +616,7 @@ func TestRR6_StreamingLargeAndConcurrent(t *testing.T) {
 	fmt.Fprintf(conn, "GET /sse HTTP/1.1\r\nHost: %s\r\n\r\n", hp)
 	start := time.Now()
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	resp, err := http.ReadResponse(br, nil)
+	resp, err := http.ReadResponse(br, nil) //nolint:bodyclose // the test's connection or server is closed instead
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -674,8 +674,8 @@ func TestRR6_CAKeyZeroing(t *testing.T) {
 	if _, err := ca.leafFor("example.com"); err != nil { // signs: fills the fips140 key cache
 		t.Fatal(err)
 	}
-	keyWords := ca.key.D.Bits()
-	leafWords := ca.leafKey.D.Bits()
+	keyWords := ca.key.D.Bits()      //nolint:staticcheck // the test checks that this memory is zeroed
+	leafWords := ca.leafKey.D.Bits() //nolint:staticcheck // as above
 	before := fmt.Sprint(keyWords)
 	ca.destroy()
 	nonzero := func(ws []big.Word) bool {
@@ -709,12 +709,12 @@ func TestRR6_RefusedConnectNotRecorded(t *testing.T) {
 		defer c.Close()
 		fmt.Fprint(c, "CONNECT never-approved.example:80 HTTP/1.1\r\nHost: never-approved.example:80\r\n\r\n")
 		br := bufio.NewReader(c)
-		resp, err := http.ReadResponse(br, nil)
+		resp, err := http.ReadResponse(br, nil) //nolint:bodyclose // the test's connection or server is closed instead
 		if err != nil || resp.StatusCode != 200 {
 			return -1
 		}
 		fmt.Fprint(c, req)
-		resp, err = http.ReadResponse(br, nil)
+		resp, err = http.ReadResponse(br, nil) //nolint:bodyclose // the test's connection or server is closed instead
 		if err != nil {
 			return 0
 		}

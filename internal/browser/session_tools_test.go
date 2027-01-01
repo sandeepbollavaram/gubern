@@ -32,7 +32,7 @@ func toolByName(t *testing.T, m *Manager, name string) agents.Tool {
 
 // approve runs the approval-gated flow the loop runs: Execute must only ask;
 // the request's Params are what runs.
-func approveAndRun(t *testing.T, ctx context.Context, tl agents.Tool, params map[string]any) (agents.ApprovalRequest, map[string]any, error) {
+func approveAndRun(t *testing.T, ctx context.Context, tl agents.Tool, params map[string]any) (agents.ApprovalRequest, map[string]any, error) { //nolint:revive // a test helper takes t first
 	t.Helper()
 	_, err := tl.Execute(ctx, params)
 	var ae *agents.ApprovalError

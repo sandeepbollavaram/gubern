@@ -24,7 +24,7 @@ import (
 // tests fail and received their requests.
 func TestHarness_NeverTalksToAServerOnTheDefaultPort(t *testing.T) {
 	var hits atomic.Int64
-	impostor := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	impostor := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok","cluster_name":"impostor"}`))

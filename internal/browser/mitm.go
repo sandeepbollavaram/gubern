@@ -152,12 +152,14 @@ func (ca *sessionCA) destroy() {
 	}
 	ca.destroyed = true
 	for _, k := range []*ecdsa.PrivateKey{ca.key, ca.leafKey} {
-		if k != nil && k.D != nil {
-			words := k.D.Bits()
-			for i := range words {
-				words[i] = 0
-			}
-			k.D.SetInt64(0)
+		if k == nil {
+			continue
+		}
+		// The raw value is touched on purpose: to overwrite it. The key is
+		// never used again.
+		if d := k.D; d != nil { //nolint:staticcheck // see above
+			clear(d.Bits())
+			d.SetInt64(0)
 		}
 	}
 	for h, c := range ca.leaves {

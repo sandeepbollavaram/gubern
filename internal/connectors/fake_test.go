@@ -70,7 +70,9 @@ func fakeServer() *mcp.Server {
 		})
 	s.AddTool(&mcp.Tool{Name: "nested", Description: "Takes objects.",
 		InputSchema: obj(map[string]any{"items": map[string]any{"type": "array", "items": map[string]any{"type": "object"}}})},
-		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) { return text("unreachable"), nil })
+		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return text("unreachable"), nil
+		})
 	s.AddTool(&mcp.Tool{Name: "fail", Description: "Always fails.", InputSchema: obj(map[string]any{})},
 		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			r := text("it broke")

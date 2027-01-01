@@ -197,7 +197,7 @@ func (g *AIGateway) guarded(ctx context.Context, p AIProvider, call func() (stri
 		text   string
 		tokens int
 	}
-	r, err := guardedCall(g, ctx, p, func() (out, error) {
+	r, err := guardedCall(ctx, g, p, func() (out, error) {
 		t, n, err := call()
 		return out{t, n}, err
 	})
@@ -205,7 +205,7 @@ func (g *AIGateway) guarded(ctx context.Context, p AIProvider, call func() (stri
 }
 
 // guardedCall is guarded for any result type (the tool-calling path).
-func guardedCall[T any](g *AIGateway, ctx context.Context, p AIProvider, call func() (T, error)) (T, error) {
+func guardedCall[T any](ctx context.Context, g *AIGateway, p AIProvider, call func() (T, error)) (T, error) {
 	if g.breakers == nil { // a gateway built without NewAIGateway (tests)
 		return call()
 	}

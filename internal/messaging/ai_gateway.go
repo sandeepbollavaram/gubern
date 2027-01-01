@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	neturl "net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -435,7 +434,7 @@ func (g *AIGateway) callGemini(ctx context.Context, p AIProvider, prompt, system
 	if model == "" {
 		model = "gemini-1.5-flash"
 	}
-	url := fmt.Sprintf("%s/v1beta/models/%s:generateContent", base, neturl.PathEscape(model))
+	addr := fmt.Sprintf("%s/v1beta/models/%s:generateContent", base, url.PathEscape(model))
 
 	var out struct {
 		Candidates []struct {
@@ -449,7 +448,7 @@ func (g *AIGateway) callGemini(ctx context.Context, p AIProvider, prompt, system
 			TotalTokenCount int `json:"totalTokenCount"`
 		} `json:"usageMetadata"`
 	}
-	_, err := g.doJSON(ctx, url, geminiHeaders(p), map[string]any{
+	_, err := g.doJSON(ctx, addr, geminiHeaders(p), map[string]any{
 		"contents": []map[string]any{
 			{"parts": []map[string]any{{"text": prompt}}},
 		},

@@ -232,12 +232,12 @@ func TestE10R2_DispatchPollRevokeStopStorm(t *testing.T) {
 		// every dispatch record is followed by something or a result
 		if len(acts) == 1 && acts[0] == "node.call.dispatch" && n == 0 {
 			var sawResult bool
-			results.Range(func(_, v any) bool { sawResult = true; return false })
+			results.Range(func(_, _ any) bool { sawResult = true; return false })
 			_ = sawResult
 		}
 	}
 	// No dispatch error may claim "unknown outcome" for a call that no node received.
-	results.Range(func(k, v any) bool {
+	results.Range(func(_, v any) bool {
 		if err, _ := v.(error); err != nil && errors.Is(err, ErrUnknownOutcome) && !strings.Contains(err.Error(), "may or may not") {
 			t.Errorf("odd unknown-outcome error: %v", err)
 		}

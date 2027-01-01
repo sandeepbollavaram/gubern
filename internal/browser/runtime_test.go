@@ -39,7 +39,7 @@ const homePage = `<!doctype html><title>Home</title>
 func newSites(t *testing.T) *sites {
 	t.Helper()
 	st := &sites{}
-	st.b = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	st.b = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprint(w, `<!doctype html><title>Other</title><p>other site</p>`)
 	}))
 	st.a = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

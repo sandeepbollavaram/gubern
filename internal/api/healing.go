@@ -38,6 +38,7 @@ type HealingSLOAlert struct {
 type HealingRecoveryStats struct {
 	TotalEvents     int64 `json:"total_events"`
 	ActionsExecuted int64 `json:"actions_executed"`
+	ActionsFailed   int64 `json:"actions_failed"`
 }
 
 // SetHealingProvider wires the GET /api/healing/status data source. When nil,

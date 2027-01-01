@@ -114,7 +114,7 @@ func TestOfflineGuard(t *testing.T) {
 	c := &http.Client{Transport: g}
 
 	// Off: the inner transport, proxy and all.
-	if _, err := c.Get(local.URL); err != nil || proxied.Load() != 1 {
+	if _, err := c.Get(local.URL); err != nil || proxied.Load() != 1 { //nolint:bodyclose // the test's connection or server is closed instead
 		t.Fatalf("off: %v (proxied %d)", err, proxied.Load())
 	}
 	on.Store(true)
@@ -133,7 +133,7 @@ func TestOfflineGuard(t *testing.T) {
 		_ = resp.Body.Close()
 	}
 	for _, u := range []string{"http://93.184.216.34:9/", "https://api.anthropic.com/v1/messages", "http://rebind.example:" + port + "/", "http://169.254.169.254/latest/meta-data/"} {
-		_, err := c.Get(u)
+		_, err := c.Get(u) //nolint:bodyclose // the test's connection or server is closed instead
 		if !errors.Is(err, ErrOffline) {
 			t.Errorf("%s: %v (want ErrOffline)", u, err)
 		}

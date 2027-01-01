@@ -61,7 +61,7 @@ func TestGrant_Verify(t *testing.T) {
 			g.ExpiresAt = now.Add(time.Hour + time.Minute).UnixMilli()
 		}, ErrExpired},
 		"too long":     {func(g *Grant) { g.ExpiresAt = now.Add(time.Hour).UnixMilli() }, ErrExpired},
-		"wrong prefix": {func(g *Grant) {}, ErrSignature},
+		"wrong prefix": {func(_ *Grant) {}, ErrSignature},
 	} {
 		g := good
 		tc.change(&g)

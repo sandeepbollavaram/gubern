@@ -165,7 +165,7 @@ func (l *Ledger) Entries() []Entry {
 // Digest is the ledger for the model's prompt (context tier 3): verified
 // facts, then uncertain ones (flagged), then inferred, then a count of
 // observations; at most max bytes, verified first so they survive.
-func (l *Ledger) Digest(max int) string {
+func (l *Ledger) Digest(limit int) string {
 	es := l.Entries()
 	rank := map[Status]int{Verified: 0, Uncertain: 1, Inferred: 2}
 	claims := make([]Entry, 0, len(es))
@@ -182,7 +182,7 @@ func (l *Ledger) Digest(max int) string {
 	b.WriteString("Run ledger:\n")
 	for _, e := range claims {
 		line := fmt.Sprintf("- [%s] %s: %s\n", e.Status, e.Subject, e.Claim)
-		if b.Len()+len(line) > max {
+		if b.Len()+len(line) > limit {
 			b.WriteString("- (more claims not shown)\n")
 			break
 		}

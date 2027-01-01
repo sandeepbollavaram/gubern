@@ -17,9 +17,12 @@
 package sandbox
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -69,6 +72,17 @@ type Limits struct {
 	// commands so tool caches survive; never the user's real home. Empty
 	// gives each command a fresh, empty one.
 	Home string
+}
+
+// ForWorkspace is l with a private home of ws's own inside l.Home. A home
+// shared by every workspace would let a command in one leave settings behind
+// (a git or npm configuration) that run in another.
+func (l Limits) ForWorkspace(ws string) Limits {
+	if l.Home != "" {
+		sum := sha256.Sum256([]byte(filepath.Clean(ws)))
+		l.Home = filepath.Join(l.Home, hex.EncodeToString(sum[:8]))
+	}
+	return l
 }
 
 // Policy is the boundary for one command.
@@ -122,6 +136,20 @@ type Sandbox interface {
 type GrantRevoker interface {
 	RevokeWorkspace(ws string) error
 }
+
+// WorkspaceRetirer is a GrantRevoker that can also keep a removed workspace
+// closed. A run that was already going when the workspace was removed would
+// otherwise get its folder permission back with its next command.
+type WorkspaceRetirer interface {
+	GrantRevoker
+	// RetireWorkspace revokes ws and refuses its commands from then on.
+	RetireWorkspace(ws string) error
+	// AdmitWorkspace lets a folder that is registered again be used.
+	AdmitWorkspace(ws string)
+}
+
+// ErrWorkspaceRemoved means the command's workspace was removed from Gubern.
+var ErrWorkspaceRemoved = errors.New("sandbox: this workspace was removed from Gubern")
 
 // Process is one prepared command.
 type Process interface {

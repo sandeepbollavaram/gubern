@@ -170,15 +170,6 @@ func (s *Session) resolve(c context.Context, a Action, ref string) (Target, stri
 	return t, raw, nil
 }
 
-func hasAttr(n *cdp.Node, name string) bool {
-	for i := 0; i < len(n.Attributes); i += 2 {
-		if strings.EqualFold(n.Attributes[i], name) {
-			return true
-		}
-	}
-	return false
-}
-
 // pageHasPassword reports whether the page has a password field anywhere:
 // the whole tree, shadow roots (closed ones too) and frames included (a
 // sign-in or sign-up context; doc 38 BR-L2).

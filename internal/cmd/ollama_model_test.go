@@ -8,7 +8,7 @@ import (
 
 // The local model is one the server has installed, unless the owner names one.
 func TestOllamaModel_UsesAnInstalledModel(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"models":[{"name":"nomic-embed-text:latest"},{"name":"llama3.1:8b"}]}`))
 	}))
 	defer srv.Close()
@@ -39,7 +39,7 @@ func TestOllamaInstalled_LocalOnlyAndStrict(t *testing.T) {
 	if got, err := ollamaInstalled(redirect.URL); err == nil {
 		t.Errorf("a redirect was followed or accepted: %v", got)
 	}
-	fail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte(`{"models":[{"name":"x"}]}`))
 	}))

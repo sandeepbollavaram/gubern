@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -139,7 +140,7 @@ func (cfg LocalFSConfig) sandboxPolicy(dir string) sandbox.Policy {
 	if ws == "" {
 		ws = dir
 	}
-	return sandbox.Policy{Writable: ws, Dir: dir, Network: cfg.SandboxConfig.Network, Limits: cfg.SandboxConfig.Limits}
+	return sandbox.Policy{Writable: ws, Dir: dir, Network: cfg.SandboxConfig.Network, Limits: cfg.SandboxConfig.Limits.ForWorkspace(ws)}
 }
 
 // resolveLocal resolves p to an absolute path. Relative paths resolve against
@@ -804,9 +805,13 @@ func lspRoot(cfg LocalFSConfig) string {
 // (the human already approved the overall team task), but RunTerminalTool
 // keeps its approval gate because arbitrary command execution stays dangerous
 // even mid-task. git_commit also keeps approval (it mutates history).
+//
+// Nobody is asked before these writes, so the tools always stay in one folder:
+// TrustedRoot, or the work folder (Root) when it is unset.
 func NewTrustedLocalTools(cfg LocalFSConfig) []Tool {
 	cfg.RequireApproval = false
 	cfg.GateSensitive = true
+	cfg.TrustedRoot = cmp.Or(cfg.TrustedRoot, cfg.Root, ".")
 	tools := []Tool{
 		ListDirectoryTool{cfg: cfg},
 		ReadLocalFileTool{cfg: cfg},

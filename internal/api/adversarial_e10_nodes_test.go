@@ -179,7 +179,7 @@ func TestE10_EnrolmentRaceAndRateLimit(t *testing.T) {
 func TestE10_NodeKeyReachesNothingElse(t *testing.T) {
 	r := newNodeRig(t)
 	reached := false
-	r.f.s.SetStudioHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { reached = true }))
+	r.f.s.SetStudioHandler(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) { reached = true }))
 	st := e10Enrol(t, r, "lab")
 	local := reqOpt{bearer: st.Key, remote: atPCLocal.remote, host: atPCLocal.host, guard: true}
 	for _, c := range []struct{ method, path string }{

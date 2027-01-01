@@ -202,7 +202,7 @@ func (m configMaintenance) auditDone(ctx context.Context, a approvals.Approval, 
 // then refused; a person approves only what they can see (doc 38 §13.21
 // R14-4). Lines the two share at the start and end are skipped first, so a
 // small edit to a large file still diffs.
-func lineDiff(a, b string, max int) string {
+func lineDiff(a, b string, limit int) string {
 	al, bl := strings.Split(a, "\n"), strings.Split(b, "\n")
 	for len(al) > 0 && len(bl) > 0 && al[0] == bl[0] {
 		al, bl = al[1:], bl[1:]
@@ -243,7 +243,7 @@ func lineDiff(a, b string, max int) string {
 			out.WriteString("- " + al[i] + "\n")
 			i++
 		}
-		if out.Len() > max {
+		if out.Len() > limit {
 			return ""
 		}
 	}

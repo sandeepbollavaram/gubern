@@ -51,7 +51,7 @@ func e3r9BrokenAudit(t *testing.T) *audit.Log {
 // what agents can reach, enabling it, runs with the audit log down.
 func TestE3R9_D19_MCPEnableAfterApprovalRunsWithAuditDown(t *testing.T) {
 	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 		http.Error(w, "no", http.StatusTeapot)
 	}))

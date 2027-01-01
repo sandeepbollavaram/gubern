@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 
+	"github.com/sandeepbollavaram/vortex/internal/pathguard"
 	"github.com/sandeepbollavaram/vortex/internal/sandbox"
 )
 
@@ -61,7 +63,11 @@ type revokingWorkspaces struct {
 func (b *revokingWorkspaces) Add(name, path string) (WorkspaceInfo, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.WorkspacesBackend.Add(name, path)
+	ws, err := b.WorkspacesBackend.Add(name, path)
+	if r, ok := b.revoker.(sandbox.WorkspaceRetirer); ok && err == nil {
+		r.AdmitWorkspace(ws.Path)
+	}
+	return ws, err
 }
 
 func (b *revokingWorkspaces) removeAndRevoke(name string) (removeErr, revokeErr error) {
@@ -81,6 +87,14 @@ func (b *revokingWorkspaces) removeAndRevoke(name string) (removeErr, revokeErr 
 	}
 	if lookupErr != nil || path == "" {
 		return nil, errors.New("workspace removed but its path was unavailable for grant cleanup")
+	}
+	// Another entry for the same folder (the default one, say) keeps it in
+	// use: its permission is renewed by that workspace's next command.
+	shared := slices.ContainsFunc(list, func(ws WorkspaceInfo) bool {
+		return ws.Name != name && pathguard.SameFolder(ws.Path, path)
+	})
+	if r, ok := b.revoker.(sandbox.WorkspaceRetirer); ok && !shared {
+		return nil, r.RetireWorkspace(path)
 	}
 	return nil, b.revoker.RevokeWorkspace(path)
 }
@@ -150,6 +164,8 @@ func (s *Server) handleWorkspaceRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
+	// Removing the entry forgets the folder, which the grants are found by.
+	before, _ := s.workspaces.List()
 	var err, cleanupErr error
 	store, revocable := s.workspaces.(*revokingWorkspaces)
 	if revocable {
@@ -168,7 +184,9 @@ func (s *Server) handleWorkspaceRemove(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "removing the workspace failed", http.StatusInternalServerError)
 		return
 	}
-	detail := map[string]any{"grants_revoked": revocable && cleanupErr == nil, "error": ""}
+	ended, endErr := s.endWorkspaceGrants(before, name, principalID(r))
+	cleanupErr = errors.Join(cleanupErr, endErr)
+	detail := map[string]any{"grants_revoked": revocable && cleanupErr == nil, "autonomy_grants_ended": ended, "error": ""}
 	if cleanupErr != nil {
 		detail["error"] = cleanupErr.Error()
 	}
@@ -180,4 +198,23 @@ func (s *Server) handleWorkspaceRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// endWorkspaceGrants ends the L3 and L4 grants for work in the removed
+// workspace's folder: a schedule keeps the folder it was approved for, and
+// would go on working there. A folder that is another workspace too keeps
+// its grants.
+func (s *Server) endWorkspaceGrants(before []WorkspaceInfo, name, by string) (int, error) {
+	if s.autonomy == nil {
+		return 0, nil
+	}
+	i := slices.IndexFunc(before, func(ws WorkspaceInfo) bool { return ws.Name == name })
+	if i < 0 {
+		return 0, errors.New("the workspace's schedules couldn't be looked up; check them on the Automations page")
+	}
+	path := before[i].Path
+	if slices.ContainsFunc(before, func(ws WorkspaceInfo) bool { return ws.Name != name && pathguard.SameFolder(ws.Path, path) }) {
+		return 0, nil
+	}
+	return s.autonomy.RevokeWorkspace(func(dir string) bool { return pathguard.SameFolder(dir, path) }, by)
 }

@@ -49,8 +49,8 @@ func TestRR16_StoredCardHashesAsShown(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer svc.Close()
-	in := Action{Tool: "run_terminal", Params: map[string]any{"command": "echo a‮b"},
-		Command: "echo a‮b", Description: "run: echo a‮b​", Preview: "$ echo a‮b" + strings.Repeat("́", 7)}
+	in := Action{Tool: "run_terminal", Params: map[string]any{"command": "echo a\u202eb"},
+		Command: "echo a\u202eb", Description: "run: echo a\u202eb\u200b", Preview: "$ echo a\u202eb" + strings.Repeat("́", 7)}
 	a, err := svc.Create(context.Background(), CreateRequest{SessionID: "s", Action: in})
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +60,7 @@ func TestRR16_StoredCardHashesAsShown(t *testing.T) {
 		t.Errorf("FINDING: the stored (shown) card hashes differently from the approval's hash")
 	}
 	for _, f := range []string{a.Command, a.Description, a.Preview} {
-		if VisibleText(f) != f || strings.ContainsAny(f, "‮​") {
+		if VisibleText(f) != f || strings.ContainsAny(f, "\u202e\u200b") {
 			t.Errorf("FINDING: a stored card field is not escaped: %q", f)
 		}
 	}

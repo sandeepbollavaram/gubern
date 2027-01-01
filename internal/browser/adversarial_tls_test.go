@@ -307,7 +307,7 @@ func TestTLS_ProxyRefusals(t *testing.T) {
 	px.roots = ca.pool
 	var mu sync.Mutex
 	var recs []string
-	px.onRecord = func(kind, status, origin, u, detail string) {
+	px.onRecord = func(kind, status, _, _, _ string) {
 		mu.Lock()
 		recs = append(recs, kind+"/"+status)
 		mu.Unlock()
@@ -323,7 +323,7 @@ func TestTLS_ProxyRefusals(t *testing.T) {
 		}
 		fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", hostport, hostport)
 		br := bufio.NewReader(c)
-		resp, err := http.ReadResponse(br, nil)
+		resp, err := http.ReadResponse(br, nil) //nolint:bodyclose // the test's connection or server is closed instead
 		if err != nil || resp.StatusCode != 200 {
 			c.Close()
 			return nil, fmt.Errorf("connect: %v %v", resp, err)
@@ -338,7 +338,7 @@ func TestTLS_ProxyRefusals(t *testing.T) {
 		}
 		defer tc.Close()
 		_, _ = io.WriteString(tc, req)
-		resp, err := http.ReadResponse(bufio.NewReader(tc), nil)
+		resp, err := http.ReadResponse(bufio.NewReader(tc), nil) //nolint:bodyclose // the test's connection or server is closed instead
 		if err != nil {
 			return 0
 		}
@@ -375,11 +375,11 @@ func TestTLS_ProxyRefusals(t *testing.T) {
 	c, _ := net.Dial("tcp", px2.addr())
 	fmt.Fprintf(c, "CONNECT 10.255.255.1:443 HTTP/1.1\r\nHost: 10.255.255.1:443\r\n\r\n")
 	br := bufio.NewReader(c)
-	if resp, err := http.ReadResponse(br, nil); err == nil && resp.StatusCode == 200 {
+	if resp, err := http.ReadResponse(br, nil); err == nil && resp.StatusCode == 200 { //nolint:bodyclose // the test's connection or server is closed instead
 		tc := tls.Client(c, &tls.Config{ServerName: "10.255.255.1", RootCAs: func() *x509.CertPool { p := x509.NewCertPool(); p.AddCert(px2.ca.cert); return p }()})
 		if tc.Handshake() == nil {
 			_, _ = io.WriteString(tc, "GET / HTTP/1.1\r\nHost: 10.255.255.1\r\n\r\n")
-			if r2, err := http.ReadResponse(bufio.NewReader(tc), nil); err == nil && r2.StatusCode != http.StatusBadGateway {
+			if r2, err := http.ReadResponse(bufio.NewReader(tc), nil); err == nil && r2.StatusCode != http.StatusBadGateway { //nolint:bodyclose // the test's connection or server is closed instead
 				t.Errorf("a private address got %d", r2.StatusCode)
 			}
 		}

@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sandeepbollavaram/vortex/internal/agentevents"
 )
 
 func newTestCoordinator(t *testing.T, gw AIGateway) *Coordinator {
@@ -1069,12 +1071,14 @@ func fmtID(i int) string { return fmt.Sprintf("s%d", i) }
 // skillCapturingGateway records every system prompt it receives and answers
 // intent, skill-extraction, and direct-answer prompts appropriately.
 type skillCapturingGateway struct {
-	mu         sync.Mutex
-	sysPrompts []string
+	mu          sync.Mutex
+	sysPrompts  []string
+	userPrompts []string
 }
 
-func (g *skillCapturingGateway) Complete(_ context.Context, _, systemPrompt string) (string, error) {
+func (g *skillCapturingGateway) Complete(_ context.Context, prompt, systemPrompt string) (string, error) {
 	g.mu.Lock()
+	g.userPrompts = append(g.userPrompts, prompt)
 	g.sysPrompts = append(g.sysPrompts, systemPrompt)
 	g.mu.Unlock()
 	low := strings.ToLower(systemPrompt)
@@ -1087,6 +1091,14 @@ func (g *skillCapturingGateway) Complete(_ context.Context, _, systemPrompt stri
 	return "done", nil
 }
 
+// requests are the user turns, where recalled material belongs.
+func (g *skillCapturingGateway) requests() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.userPrompts...)
+}
+
+// prompts are the system prompts.
 func (g *skillCapturingGateway) prompts() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1096,7 +1108,8 @@ func (g *skillCapturingGateway) prompts() []string {
 func saveSkillWithRecord(t *testing.T, store *SkillStore, name string, trigger []string, rate float64, used int) *Skill {
 	t.Helper()
 	sk := &Skill{
-		Name: name, Description: "proven procedure for " + name,
+		Owner: "session:s1",
+		Name:  name, Description: "proven procedure for " + name,
 		Trigger:     trigger,
 		Steps:       []SkillStep{{Description: "step one"}, {Description: "step two"}},
 		SuccessRate: rate, UsedCount: used,
@@ -1118,13 +1131,18 @@ func TestHandleMessage_SkillIncludedInPrompt(t *testing.T) {
 		t.Fatalf("HandleMessage: %v", err)
 	}
 	var found bool
-	for _, p := range gw.prompts() {
+	for _, p := range gw.requests() {
 		if strings.Contains(p, "proven skill") && strings.Contains(p, sk.Name) {
 			found = true
 		}
 	}
 	if !found {
-		t.Error("skill block not included in any system prompt")
+		t.Error("skill block not included with any request")
+	}
+	for _, p := range gw.prompts() {
+		if strings.Contains(p, sk.Name) {
+			t.Error("model-written text reached a system prompt")
+		}
 	}
 	// The skill-guided answer succeeded, so its record was updated.
 	skills, _ := store.List()
@@ -1143,7 +1161,7 @@ func TestHandleMessage_LowSuccessRateSkillIgnored(t *testing.T) {
 	if _, err := c.HandleMessage(context.Background(), "how do I set up a fastapi project?", "s1"); err != nil {
 		t.Fatalf("HandleMessage: %v", err)
 	}
-	for _, p := range gw.prompts() {
+	for _, p := range gw.requests() {
 		if strings.Contains(p, "proven skill") {
 			t.Error("low success rate skill was included in prompt")
 		}
@@ -1166,7 +1184,7 @@ func TestHandleMessage_HighSuccessRateSkillPreferred(t *testing.T) {
 		t.Fatalf("HandleMessage: %v", err)
 	}
 	var sawGood, sawBad bool
-	for _, p := range gw.prompts() {
+	for _, p := range gw.requests() {
 		if strings.Contains(p, good.Name) {
 			sawGood = true
 		}
@@ -1176,6 +1194,33 @@ func TestHandleMessage_HighSuccessRateSkillPreferred(t *testing.T) {
 	}
 	if !sawGood || sawBad {
 		t.Errorf("prompt skill selection: good=%v bad=%v, want good only", sawGood, sawBad)
+	}
+}
+
+// What one person taught never reaches another's run, in either prompt.
+func TestHandleMessage_SkillsStayWithTheirOwner(t *testing.T) {
+	gw := &skillCapturingGateway{}
+	c := newTestCoordinator(t, gw)
+	store := newTestSkillStore(t)
+	c.SetSkillStore(store)
+	sk := saveSkillWithRecord(t, store, "Ana's FastAPI canary", []string{"fastapi"}, 1.0, 5)
+	sk.Owner = "ana"
+	if err := store.Save(sk); err != nil {
+		t.Fatal(err)
+	}
+	ask := func(person, session string) bool {
+		before := len(gw.requests())
+		ctx := agentevents.WithPrincipal(context.Background(), person)
+		if _, err := c.HandleMessage(ctx, "how do I set up a fastapi project?", session); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(strings.Join(append(gw.requests()[before:], gw.prompts()...), "\n"), "canary")
+	}
+	if ask("ben", "s1") || ask("", "s1") {
+		t.Error("another person's procedure was recalled")
+	}
+	if !ask("ana", "s2") {
+		t.Error("ana's own procedure wasn't recalled in her other chat")
 	}
 }
 
@@ -1228,8 +1273,8 @@ func TestSetSkillStoreNilDisables(t *testing.T) {
 	store := newTestSkillStore(t)
 	c.SetSkillStore(store)
 	c.SetSkillStore(nil)
-	if sk := c.findSkill("anything"); sk != nil {
+	if sk := c.findSkill("ana", "anything"); sk != nil {
 		t.Errorf("findSkill after disable = %v, want nil", sk)
 	}
-	c.maybeLearn(context.Background(), "task", []string{"a", "b", "c"}, "done", true) // must not panic
+	c.maybeLearn(context.Background(), "ana", "task", []string{"a", "b", "c"}, "done", true) // must not panic
 }

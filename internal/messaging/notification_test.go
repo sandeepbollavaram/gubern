@@ -126,3 +126,11 @@ func TestRouter_ConfiguredChannels(t *testing.T) {
 		t.Errorf("ConfiguredChannels = %v, want [telegram]", got)
 	}
 }
+
+// Deliver tells a notification that reached nobody from one that did.
+func TestRouter_DeliverCountsChannels(t *testing.T) {
+	r := NewRouter(NotificationConfig{Rules: []NotificationRule{{Severity: SeverityCritical, Channels: []string{ChannelTelegram, ChannelSlack}}}})
+	if n, err := r.Deliver(context.Background(), SeverityCritical, "t", "b"); n != 0 || err != nil {
+		t.Errorf("with no channel set up: %d, %v", n, err)
+	}
+}

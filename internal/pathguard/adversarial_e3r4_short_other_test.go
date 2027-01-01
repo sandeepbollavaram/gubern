@@ -2,4 +2,4 @@
 
 package pathguard
 
-func shortPath(p string) string { return "" }
+func shortPath(_ string) string { return "" }

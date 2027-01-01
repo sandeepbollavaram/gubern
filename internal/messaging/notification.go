@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -94,16 +95,26 @@ func (r *Router) silencedNow(channel string) bool {
 // matching rule or no configured channel) and a combined error if any send
 // fails.
 func (r *Router) Send(ctx context.Context, severity Severity, title, body string) error {
+	_, err := r.Deliver(ctx, severity, title, body)
+	return err
+}
+
+// Deliver is Send that also reports how many channels took the notification:
+// none when no channel is set up for the severity, or all are silenced.
+func (r *Router) Deliver(ctx context.Context, severity Severity, title, body string) (int, error) {
 	var errs []error
+	sent := 0
 	for _, ch := range r.channelsFor(severity) {
-		if r.silencedNow(ch) {
+		if r.silencedNow(ch) || !slices.Contains(r.ConfiguredChannels(), ch) {
 			continue
 		}
 		if err := r.sendTo(ctx, ch, severity, title, body); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", ch, err))
+			continue
 		}
+		sent++
 	}
-	return errors.Join(errs...)
+	return sent, errors.Join(errs...)
 }
 
 // sendTo delivers a single notification to one channel.

@@ -154,7 +154,7 @@ func TestForwardMTLS(t *testing.T) {
 		nonce := hex.EncodeToString(randBytes())
 		r.Header.Set(hdrTime, ts)
 		r.Header.Set(hdrNonce, nonce)
-		r.Header.Set(hdrSig, forwardMAC(secret, "https", ts, nonce, body))
+		r.Header.Set(hdrSig, forwardMAC(secret, "https", leader.rep.NodeID(), ts, nonce, body))
 		return r
 	}
 	// Clone the exact request for controls so refusal cannot be attributed
@@ -316,7 +316,7 @@ func TestForwardMTLS(t *testing.T) {
 		srv.StartTLS()
 		defer srv.Close()
 		c := &http.Client{Transport: &http.Transport{TLSClientConfig: follower.identity.config("leader"), DisableKeepAlives: true}, Timeout: 5 * time.Second}
-		_, err := sendForward(ctx, c, "https", srv.Listener.Addr().String(), secret, []byte("{}"), now())
+		_, err := sendForward(ctx, c, "https", srv.Listener.Addr().String(), "leader", secret, []byte("{}"), now())
 		if err == nil || !strings.Contains(err.Error(), "307") || calls.Load() != 1 {
 			t.Fatal("expected a single authenticated request and refused redirect")
 		}

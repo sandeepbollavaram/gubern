@@ -81,7 +81,7 @@ func TestRR18_PushDestinationIgnoresResolveCAPathAndSubmoduleSettings(t *testing
 // approval; the bound destination still matches, so PushApproved runs.
 func TestRR18_ApprovedPushRedirectedByCurloptResolve(t *testing.T) {
 	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 		http.Error(w, "nope", http.StatusForbidden)
 	}))

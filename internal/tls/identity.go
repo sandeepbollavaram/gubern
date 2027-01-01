@@ -33,12 +33,26 @@ type NodeIdentity struct {
 	TrustDomain string // <cluster-name>.vortex (or vortex.local)
 }
 
+// NodeNameEnv names this machine when its hostname isn't unique.
+const NodeNameEnv = "GUBERN_NODE_NAME"
+
+// NodeName is what this machine's node ID is made from, for its certificates
+// and for the cluster alike: GUBERN_NODE_NAME, else the hostname. Two cluster
+// members with one name have one ID and can't form a cluster, and rented
+// servers are often all called the same.
+func NodeName() (string, error) {
+	if name := strings.TrimSpace(os.Getenv(NodeNameEnv)); name != "" {
+		return name, nil
+	}
+	return os.Hostname()
+}
+
 // NewNodeIdentity derives this node's identity from the cluster name and the
 // host's name. The node ID is the first 16 hex characters of
 // SHA-256(clusterName + "/" + hostname); the trust domain is
 // clusterName + ".vortex" (or "vortex.local" when clusterName is empty).
 func NewNodeIdentity(clusterName string) (*NodeIdentity, error) {
-	hostname, err := os.Hostname()
+	hostname, err := NodeName()
 	if err != nil {
 		return nil, fmt.Errorf("vtls identity: resolving hostname: %w", err)
 	}

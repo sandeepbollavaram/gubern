@@ -12,7 +12,7 @@ import (
 // isn't.
 func TestDrainSmallBody(t *testing.T) {
 	var left int
-	h := drainSmallBody(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := drainSmallBody(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden) // refuses without reading
 	}))
 	small := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(`{"reason":"x"}`))

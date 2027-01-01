@@ -59,7 +59,7 @@ func rr7Connect(t *testing.T, px *proxy, hostport string) (net.Conn, *bufio.Read
 	}
 	fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", hostport, hostport)
 	br := bufio.NewReader(c)
-	resp, err := http.ReadResponse(br, nil)
+	resp, err := http.ReadResponse(br, nil) //nolint:bodyclose // the test's connection or server is closed instead
 	if err != nil || resp.StatusCode != 200 {
 		c.Close()
 		t.Fatalf("CONNECT %s: %v %v", hostport, resp, err)
@@ -87,7 +87,7 @@ func TestRR7_LocalProcessUsesProxyWithForgedOrigin(t *testing.T) {
 	c, br := rr7Connect(t, px, hp)
 	defer c.Close()
 	fmt.Fprintf(c, "POST /transfer HTTP/1.1\r\nHost: %s\r\nOrigin: http://%s\r\nContent-Length: 3\r\n\r\nabc", hp, hp)
-	resp, err := http.ReadResponse(br, nil)
+	resp, err := http.ReadResponse(br, nil) //nolint:bodyclose // the test's connection or server is closed instead
 	t.Logf("local client POST: %v %v; site writes %d; records %q", resp != nil && resp.StatusCode == 200, err, writes.Load(), recs())
 	if err == nil && resp.StatusCode == 200 && writes.Load() == 1 {
 		t.Logf("OBSERVED (Low): an unauthenticated local process relays a write through the session proxy to an approved origin by forging Origin")
@@ -109,12 +109,12 @@ func TestRR7_RefusalRecordsNotBounded(t *testing.T) {
 		for _, req := range []string{ws, post} {
 			c, br := rr7Connect(t, px, "b.example:80")
 			fmt.Fprintf(c, req, "b.example")
-			_, _ = http.ReadResponse(br, nil)
+			_, _ = http.ReadResponse(br, nil) //nolint:bodyclose // the test's connection or server is closed instead
 			c.Close()
 		}
 		c, br := rr7Connect(t, px, fmt.Sprintf("h%d.example:80", i))
 		fmt.Fprintf(c, "GET / HTTP/1.1\r\nHost: h%d.example\r\n\r\n", i)
-		_, _ = http.ReadResponse(br, nil)
+		_, _ = http.ReadResponse(br, nil) //nolint:bodyclose // the test's connection or server is closed instead
 		c.Close()
 	}
 	time.Sleep(200 * time.Millisecond)
@@ -168,7 +168,7 @@ func TestRR7_SNITextReachesRecord(t *testing.T) {
 // CONNECT) puts the request's raw Origin header into the record detail.
 func TestRR7_PlainPathRawOriginInRecord(t *testing.T) {
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") })}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })}
 	go func() { _ = srv.Serve(ln) }()
 	defer srv.Close()
 	s, px, recs := rr7Session(t)
@@ -183,7 +183,7 @@ func TestRR7_PlainPathRawOriginInRecord(t *testing.T) {
 			t.Fatal(err)
 		}
 		fmt.Fprintf(c, req, hp, hp)
-		_, _ = http.ReadResponse(bufio.NewReader(c), nil)
+		_, _ = http.ReadResponse(bufio.NewReader(c), nil) //nolint:bodyclose // the test's connection or server is closed instead
 		c.Close()
 	}
 	time.Sleep(200 * time.Millisecond)
@@ -227,7 +227,7 @@ func TestRR7_StalledUpstreamOutlivesClose(t *testing.T) {
 	fmt.Fprintf(c1, "GET /slow HTTP/1.1\r\nHost: %s\r\n\r\n", hp)
 	c2, br2 := rr7Connect(t, px, hp)
 	fmt.Fprintf(c2, "GET /ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: http://%s\r\n\r\n", hp, hp)
-	if r, err := http.ReadResponse(br2, nil); err != nil || r.StatusCode != 101 {
+	if r, err := http.ReadResponse(br2, nil); err != nil || r.StatusCode != 101 { //nolint:bodyclose // the test's connection or server is closed instead
 		t.Fatalf("ws: %v %v", r, err)
 	}
 	time.Sleep(300 * time.Millisecond)

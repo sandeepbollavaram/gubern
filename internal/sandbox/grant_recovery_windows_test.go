@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -90,7 +91,10 @@ func TestGrantCorruptJournalModes(t *testing.T) {
 	}
 }
 
-func TestGrantReconcileContinuesAndRevocationRecordsOrphan(t *testing.T) {
+// A granted folder that was moved, with another put in its place: the
+// permission is found on the moved folder and taken off there, and the
+// replacement is left alone.
+func TestGrantReconcileAndRevocationFollowAMovedFolder(t *testing.T) {
 	f := newGrantFixture(t)
 	if err := f.prepare(); err != nil {
 		t.Fatal(err)
@@ -127,26 +131,118 @@ func TestGrantReconcileContinuesAndRevocationRecordsOrphan(t *testing.T) {
 	box := b.(*appContainerSandbox)
 	box.profilePrefix = f.box.profilePrefix
 	f.box = box
-	if box.grantState(moved.key()) != "pending" || box.grantState(other.key()) != "applied" {
-		t.Fatal("pending records not reconciled independently")
-	}
-	if err := box.RevokeWorkspace(f.p.Dir); !errors.Is(err, errReplaced) || !strings.Contains(err.Error(), "orphaned") {
-		t.Fatalf("missing orphan warning: %v", err)
-	}
-	if err := box.readGrants(); err != nil {
-		t.Fatal(err)
-	}
-	if box.grantState(moved.key()) != "orphaned" || len(box.records(f.name)) != 1 {
-		t.Fatal("orphan lost on replay")
+	if box.grantState(moved.key()) != "applied" || box.grantState(other.key()) != "applied" {
+		t.Fatal("pending records not reconciled")
 	}
 	if err := box.RevokeWorkspace(f.p.Dir); err != nil {
 		t.Fatal(err)
 	}
+	if err := box.readGrants(); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(box.records(f.name)); n != 0 {
+		t.Fatalf("%d records left", n)
+	}
 	if fgSDDL(t, moved.Path) != before {
 		t.Fatal("replacement ACL changed")
 	}
-	if _, n := grantACL(t, dest, f.sid); n == 0 {
-		t.Fatal("moved grant was changed")
+	if _, n := grantACL(t, dest, f.sid); n != 0 {
+		t.Fatal("the moved folder kept the permission")
+	}
+}
+
+// The same with nothing left at the old path.
+func TestGrantRevocationFollowsARenamedWorkspace(t *testing.T) {
+	f := newGrantFixture(t)
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	dest := f.p.Writable + "-renamed"
+	if err := os.Rename(f.p.Writable, dest); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dest) })
+	if err := f.box.RevokeWorkspace(f.p.Writable); err != nil {
+		t.Fatal(err)
+	}
+	if _, n := grantACL(t, dest, f.sid); n != 0 {
+		t.Fatal("the renamed workspace kept the permission")
+	}
+}
+
+// A permission that can't be taken off (its folder is on a disk that isn't
+// here) stays recorded, is reported once, and can't come back to life: the
+// workspace path gets a profile with a new identity.
+func TestGrantOrphanIsNeverRevived(t *testing.T) {
+	f := newGrantFixture(t)
+	lost := grantRecord{Profile: f.name, SID: f.sid.String(), Path: f.p.Writable, Rights: "M",
+		Identity: folderIdentity{Volume: 0xdeadbeef, Index: 42}}
+	if err := f.box.record(lost, "applied"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.box.RevokeWorkspace(f.p.Writable); !errors.Is(err, errReplaced) || !strings.Contains(err.Error(), "orphaned") {
+		t.Fatalf("missing orphan report: %v", err)
+	}
+	if err := f.box.readGrants(); err != nil {
+		t.Fatal(err)
+	}
+	if f.box.grantState(lost.key()) != "orphaned" {
+		t.Fatal("orphan lost on replay")
+	}
+	name := f.box.profileName(f.p.Writable)
+	if name == f.name || profileBase(name) != f.name {
+		t.Fatalf("profile %q after %q", name, f.name)
+	}
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	sid, err := profileSID(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, n := grantACL(t, f.p.Writable, sid); n == 0 {
+		t.Fatal("no grant for the new profile")
+	}
+	if _, n := grantACL(t, f.p.Writable, f.sid); n != 0 {
+		t.Fatal("the old identity was granted again")
+	}
+	if err := f.box.RevokeWorkspace(f.p.Writable); err != nil {
+		t.Fatalf("second removal: %v", err)
+	}
+	if _, n := grantACL(t, f.p.Writable, sid); n != 0 {
+		t.Fatal("the new profile's grant was left behind")
+	}
+}
+
+func TestProfileGenerations(t *testing.T) {
+	for name, want := range map[string]string{
+		"gubern.ws.0a1b": "gubern.ws.0a1b", "gubern.ws.0a1b.g1": "gubern.ws.0a1b", "gubern.ws.0a1b.g12": "gubern.ws.0a1b",
+		"gubern.ws.0a1b.g0": "gubern.ws.0a1b.g0", "gubern.ws.0a1b.g01": "gubern.ws.0a1b.g01", "gubern.ws.0a1b.gx": "gubern.ws.0a1b.gx",
+	} {
+		if got := profileBase(name); got != want {
+			t.Errorf("profileBase(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestPathLocksOnlyWaitForOverlap(t *testing.T) {
+	var l pathLocks
+	release := l.lock(`C:\a\b`)
+	l.lock(`C:\a\bc`)() // a sibling with the same prefix doesn't wait
+	l.lock(`D:\a\b`)()
+	for _, p := range []string{`C:\A`, `c:\a\b`, `\\?\C:\a\b\c`} {
+		got := make(chan struct{})
+		go func() { l.lock(p)(); close(got) }()
+		select {
+		case <-got:
+			t.Errorf("%s didn't wait", p)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	release()
+	l.lock(`C:\`)() // everything on the volume: waits for, then follows, the rest
+	if len(l.queue) != 0 {
+		t.Errorf("%d waiters left", len(l.queue))
 	}
 }
 
@@ -320,6 +416,53 @@ func TestGrantConcurrentSharedFolders(t *testing.T) {
 	for _, dir := range shared {
 		if got, _ := grantACL(t, dir, nil); !bytes.Equal(got, before[dir]) {
 			t.Errorf("shared folder ACL changed on %s", dir)
+		}
+	}
+}
+
+// A command of a run that was going when its workspace was removed must not
+// get the folder permission back.
+func TestRetiredWorkspaceStaysClosed(t *testing.T) {
+	f := newGrantFixture(t)
+	if err := f.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.box.RetireWorkspace(f.p.Writable); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.prepare(); !errors.Is(err, ErrWorkspaceRemoved) {
+		t.Fatalf("a command in a removed workspace: %v", err)
+	}
+	if _, n := grantACL(t, f.p.Writable, f.sid); n != 0 {
+		t.Fatal("the removed workspace has a permission again")
+	}
+	f.box.AdmitWorkspace(f.p.Writable)
+	if err := f.prepare(); err != nil {
+		t.Fatalf("registered again: %v", err)
+	}
+}
+
+// Commands racing the removal: whichever order they land in, nothing is left.
+func TestRetireRacesCommands(t *testing.T) {
+	f := newGrantFixture(t)
+	for range 10 {
+		f.box.AdmitWorkspace(f.p.Writable)
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				if err := f.prepare(); err != nil && !errors.Is(err, ErrWorkspaceRemoved) {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Go(func() {
+			if err := f.box.RetireWorkspace(f.p.Writable); err != nil {
+				t.Error(err)
+			}
+		})
+		wg.Wait()
+		if _, n := grantACL(t, f.p.Writable, f.sid); n != 0 {
+			t.Fatalf("%d entries left after the removal", n)
 		}
 	}
 }

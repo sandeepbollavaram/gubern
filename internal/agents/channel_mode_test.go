@@ -61,7 +61,7 @@ func TestChannelMode_DefaultChannelCantWrite(t *testing.T) {
 	}
 	// A sender linked to a person who chose L2: the same message writes
 	// (behind its approval); a person who chose L1 caps the channel.
-	rt.SetChannelPersonLevel(func(channel, subject string) (string, bool) {
+	rt.SetChannelPersonLevel(func(_, subject string) (string, bool) {
 		if subject == "2" {
 			return "L1", true
 		}

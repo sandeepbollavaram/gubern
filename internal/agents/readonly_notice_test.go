@@ -59,17 +59,18 @@ func TestAgentCommand_ReadOnlyFalseClaimGetsTheFact(t *testing.T) {
 	}
 }
 
-// TestAgentCommand_ReadOnlyQuestionHasNoNotice: a plain question in a
-// read-only run isn't followed by the notice.
-func TestAgentCommand_ReadOnlyQuestionHasNoNotice(t *testing.T) {
+// TestAgentCommand_ReadOnlyQuestionHasTheLine: the statement follows a plain
+// question too. A list of words can't tell which answers claim a change, and
+// a text channel has nothing but the reply.
+func TestAgentCommand_ReadOnlyQuestionHasTheLine(t *testing.T) {
 	m := &scriptedModel{replies: []llm.ToolChatResult{{Text: "This folder is empty."}}}
 	c, _ := agentCoord(t, toolGateway{m}, nil)
 	reply, err := c.HandleMessage(context.Background(), "/agent --read-only what is in this folder?", "ro3")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(reply, ReadOnlyNoticeText) {
-		t.Errorf("notice on a plain question: %q", reply)
+	if strings.Count(reply, ReadOnlyNoticeText) != 1 {
+		t.Errorf("want the line once: %q", reply)
 	}
 }
 

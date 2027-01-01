@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"time"
@@ -31,6 +30,9 @@ type RaftConfig struct {
 	// Stores are the replicated stores. They are registered before Raft
 	// starts, so entries replayed at startup reach them.
 	Stores map[string]Applier
+	// identity makes the members prove they hold the cluster secret
+	// (raft_tls.go). The Manager always sets it.
+	identity *forwardingTLS
 }
 
 // RaftNode wraps a hashicorp/raft instance plus its transport and FSM, providing
@@ -63,11 +65,7 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 	rc.LocalID = raft.ServerID(cfg.NodeID)
 	rc.LogOutput = io.Discard
 
-	advertise, err := net.ResolveTCPAddr("tcp", bindAddr)
-	if err != nil {
-		return nil, fmt.Errorf("cluster: resolving raft bind addr: %w", err)
-	}
-	trans, err := raft.NewTCPTransport(bindAddr, advertise, 3, 10*time.Second, io.Discard)
+	trans, err := newRaftTransport(bindAddr, cfg.identity, io.Discard)
 	if err != nil {
 		return nil, fmt.Errorf("cluster: creating raft transport: %w", err)
 	}

@@ -69,6 +69,9 @@ type LoopConfig struct {
 	// Halted, when set and true, stops the run at its next step and refuses
 	// side-effecting tools (emergency stop, decision D42).
 	Halted func() bool
+	// WorkspaceOpen, when set, says why the run's folder may no longer be
+	// used (its workspace was removed); the run then stops the same way.
+	WorkspaceOpen func() error
 	// MaxTokens caps tokens reported by the model across the run; 0 = no cap
 	// (the gateway's daily budget still applies). Checked after each turn.
 	MaxTokens int
@@ -390,9 +393,9 @@ func RunLoop(ctx context.Context, cfg LoopConfig, request string) LoopResult {
 			res.Stop, res.Err = ctxStop(ctx), ctx.Err()
 			return res
 		}
-		if cfg.Halted != nil && cfg.Halted() {
+		if stop := cfg.stopped(); stop != nil {
 			// Emergency stop: no further step.
-			res.Stop, res.Err = LoopCancelled, ErrHalted
+			res.Stop, res.Err = LoopCancelled, stop
 			return res
 		}
 		res.Turns++
@@ -653,10 +656,10 @@ func runLoopCall(ctx context.Context, cfg LoopConfig, specs map[string]ToolSpec,
 	}
 	ctx = agentevents.WithStep(ctx, cfg.Session, stepID)
 	// Emergency stop: no side effects, even within a turn already started.
-	if spec.SideEffect && cfg.Halted != nil && cfg.Halted() {
-		step.Outcome, step.Observed = "refused", "error: "+ErrHalted.Error()
-		say("⛔ " + ErrHalted.Error())
-		stepEnd("failed", ErrHalted.Error())
+	if stop := cfg.stopped(); spec.SideEffect && stop != nil {
+		step.Outcome, step.Observed = "refused", "error: "+stop.Error()
+		say("⛔ " + stop.Error())
+		stepEnd("failed", stop.Error())
 		return step
 	}
 	// Decision D19: a consequential action runs only once its audit record
@@ -767,11 +770,11 @@ func runLoopCall(ctx context.Context, cfg LoopConfig, specs map[string]ToolSpec,
 			stepEnd("failed", "rejected")
 			return step
 		}
-		if cfg.Halted != nil && cfg.Halted() {
+		if stop := cfg.stopped(); stop != nil {
 			// The stop arrived while the person was deciding: don't act.
-			step.Outcome, step.Observed = "refused", "error: "+ErrHalted.Error()
-			say("⛔ " + ErrHalted.Error())
-			stepEnd("failed", ErrHalted.Error())
+			step.Outcome, step.Observed = "refused", "error: "+stop.Error()
+			say("⛔ " + stop.Error())
+			stepEnd("failed", stop.Error())
 			return step
 		}
 		onExec(true)
@@ -814,9 +817,9 @@ func askThenRun(ctx context.Context, cfg LoopConfig, tool Tool, call llm.ToolCal
 		stepEnd("failed", "rejected")
 		return step
 	}
-	if cfg.Halted != nil && cfg.Halted() {
-		step.Outcome, step.Observed = "refused", "error: "+ErrHalted.Error()
-		stepEnd("failed", ErrHalted.Error())
+	if stop := cfg.stopped(); stop != nil {
+		step.Outcome, step.Observed = "refused", "error: "+stop.Error()
+		stepEnd("failed", stop.Error())
 		return step
 	}
 	onExec(true)
@@ -907,6 +910,17 @@ func boundObservation(s string, limit int) string {
 	return s[:limit] + fmt.Sprintf("\n[output truncated: showing %d of %d bytes]", limit, len(s))
 }
 
+// stopped is why the run must not take another step, or nil.
+func (cfg *LoopConfig) stopped() error {
+	if cfg.Halted != nil && cfg.Halted() {
+		return ErrHalted
+	}
+	if cfg.WorkspaceOpen != nil {
+		return cfg.WorkspaceOpen()
+	}
+	return nil
+}
+
 // readOnlySystemNote is added to a read-only run's instructions.
 const readOnlySystemNote = "This run is READ ONLY: your tools can read and search, nothing else. " +
 	"You cannot create, edit, move or delete files, run commands or change anything. " +
@@ -919,24 +933,42 @@ const readOnlySystemNote = "This run is READ ONLY: your tools can read and searc
 // nothing.
 var changeIntent = regexp.MustCompile(`(?i)\b(create[ds]?|creating|write|wrote|written|writing|edit(ed|s|ing)?|modif(y|ied|ies|ying)|updat(e|ed|es|ing)|delet(e|ed|es|ing)|remov(e|ed|es|ing)|renam(e|ed|es|ing)|mov(e|ed|es|ing)|sav(e|ed|es|ing)|install(ed|s|ing)?|fix(ed|es|ing)?|chang(e|ed|es|ing)|add(ed|s|ing)?|run|ran|running|execut(e|ed|es|ing)|commit(ted|s)?|push(ed|es)?|appl(y|ied|ies)|set|sets|setting|make|made|makes|replac(e|ed|es|ing)|turn(ed|s)?|enabl(e|ed|es)|disabl(e|ed|es)|switch(ed|es)?|done)\b`)
 
-// readOnlyAsk matches a request that only asks to be told something: a
-// question, or one of the reading verbs. Anything else is treated as a
-// request that may want a change.
-var readOnlyAsk = regexp.MustCompile(`(?is)^\s*((what|why|how|where|when|which|who|whose|is|are|was|were|does|do|did|can|could|should|would|will|explain|describe|summari[sz]e|show|list|find|search|read|look|tell|count|compare|review|check|analy[sz]e)\b.*|.*\?\s*)$`)
+// A request is plainly a question when it opens with a question word, or
+// with a reading verb and holds no second instruction. "Can you ...?" asks
+// for something, so what follows it decides. Anything else, other languages
+// included, may want a change.
+var (
+	politeAsk    = regexp.MustCompile(`(?i)^\s*(please\s+)?((can|could|would|will)\s+(you|we)\s+)?(please\s+)?`)
+	questionWord = regexp.MustCompile(`(?i)^(what|why|how|where|when|which|who|whose|is|are|was|were|does|do|did)\b`)
+	readingVerb  = regexp.MustCompile(`(?i)^(explain|describe|summari[sz]e|show|list|find|search|read|look|tell|count|compare|review|check|analy[sz]e)\b`)
+	secondStep   = regexp.MustCompile(`(?i)[\n;]|\b(and|then|but|also)\b`)
+	afterAsk     = regexp.MustCompile(`\?\s*\S`)
+)
 
-// ReadOnlyNoticeDue reports whether a read-only run's "nothing was changed"
-// statement should be prominent (a card offering to allow changes, and a
-// line on every channel): the model asked for a tool it wasn't offered, the
+func plainQuestion(request string) bool {
+	r := strings.TrimSpace(request[len(politeAsk.FindString(request)):])
+	switch {
+	case questionWord.MatchString(r):
+		return !afterAsk.MatchString(r)
+	case readingVerb.MatchString(r):
+		return !secondStep.MatchString(r)
+	}
+	return false
+}
+
+// ReadOnlyNoticeDue reports whether clients should offer to allow changes
+// after a read-only run: the model asked for a tool it wasn't offered, the
 // request or the answer talks about a change, or the request isn't plainly a
-// question. Keyword lists miss claims, so the default is to show it (FG-4);
-// the statement itself is sent after every read-only run either way.
+// question. It decides only that offer. The statement that nothing was
+// changed follows every read-only run on every channel, because no list of
+// words catches every claim a model can make (FG-4).
 func ReadOnlyNoticeDue(request string, res LoopResult) bool {
 	for _, s := range res.Steps {
 		if s.Outcome == "denied" {
 			return true
 		}
 	}
-	return changeIntent.MatchString(request) || changeIntent.MatchString(res.Answer) || !readOnlyAsk.MatchString(request)
+	return changeIntent.MatchString(request) || changeIntent.MatchString(res.Answer) || !plainQuestion(request)
 }
 
 // ReadOnlyNoticeText is the server's statement after such a run.

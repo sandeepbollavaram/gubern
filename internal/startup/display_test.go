@@ -70,7 +70,7 @@ func TestReadyPrintsDashboardURL(t *testing.T) {
 		"http://localhost:9090/dashboard",
 		"gubern ui",
 		"gubern code",
-		"https://vortex.run/docs",
+		"https://github.com/sandeepbollavaram/gubern/blob/main/docs",
 		"cluster prod",
 		"AI deepseek",
 		"2 routes",

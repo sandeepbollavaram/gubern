@@ -42,7 +42,7 @@ func (f *fx) open() *Service {
 		Port:      testPort,
 		StorePath: filepath.Join(f.dir, "presence.json"),
 		CodePath:  filepath.Join(f.dir, "presence-enroll.json"),
-		Audit: func(actor, action, resource string, detail map[string]any) error {
+		Audit: func(_, action, _ string, _ map[string]any) error {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			f.audits = append(f.audits, action)
@@ -69,9 +69,9 @@ func (f *fx) audited(action string) bool {
 	return false
 }
 
-func (f *fx) code(recover bool) string {
+func (f *fx) code(recovery bool) string {
 	f.t.Helper()
-	c, err := IssueEnrollCode(f.s.cfg.CodePath, recover, f.now)
+	c, err := IssueEnrollCode(f.s.cfg.CodePath, recovery, f.now)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -80,13 +80,13 @@ func (f *fx) code(recover bool) string {
 
 // enroll runs a whole enrollment; with an existing credential, confirmer
 // confirms it first.
-func (f *fx) enroll(a *presencetest.Authenticator, owner, nonce string, confirmer *presencetest.Authenticator, recover bool) (CredentialView, error) {
+func (f *fx) enroll(a *presencetest.Authenticator, owner, nonce string, confirmer *presencetest.Authenticator, recovery bool) (CredentialView, error) {
 	f.t.Helper()
 	info, err := f.s.NewRequest(EnrollOperation(owner, "laptop", "first setup"), nonce)
 	if err != nil {
 		return CredentialView{}, err
 	}
-	code := f.code(recover)
+	code := f.code(recovery)
 	opts, err := f.s.beginEnroll(info.ID, code)
 	if errors.Is(err, ErrNeedAssertion) && confirmer != nil {
 		ao, aerr := f.s.beginAssert(info.ID)
@@ -500,7 +500,7 @@ func TestOperationValidation(t *testing.T) {
 		func(o *Operation) { o.Kind = "Rotate Key" },
 		func(o *Operation) { o.Owner = "" },
 		func(o *Operation) { o.Reason = "  " },
-		func(o *Operation) { o.Summary = "Rotate‮yek" },
+		func(o *Operation) { o.Summary = "Rotate\u202eyek" },
 		func(o *Operation) { o.Target = "audit\nlog" },
 		func(o *Operation) { o.Params = map[string]string{"x": strings.Repeat("a", 600)} },
 	}

@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 
 	"github.com/sandeepbollavaram/vortex/internal/agentevents"
@@ -24,12 +25,39 @@ func (c *Coordinator) SetWorkspaceTools(fn WorkspaceToolsFunc) {
 	c.workspaceRegs = map[string]*ToolRegistry{}
 }
 
+// ErrWorkspaceClosed: the run's folder isn't one of Gubern's workspaces.
+var ErrWorkspaceClosed = errors.New("agents: this folder is not (or no longer) one of Gubern's workspaces")
+
+// SetWorkspaceCheck installs the test for whether a folder is still a
+// workspace (ErrWorkspaceClosed when it isn't). A schedule, a resumed run and
+// a run already going keep the folder they started with, so each asks when it
+// starts and before every step.
+func (c *Coordinator) SetWorkspaceCheck(check func(dir string) error) {
+	c.mu.Lock()
+	c.workspaceCheck = check
+	c.mu.Unlock()
+}
+
+// workspaceOpen is why dir may not be used, or nil.
+func (c *Coordinator) workspaceOpen(dir string) error {
+	c.mu.Lock()
+	check := c.workspaceCheck
+	c.mu.Unlock()
+	if check == nil || dir == "" || filepath.Clean(dir) == filepath.Clean(c.WorkingDir()) {
+		return nil
+	}
+	return check(dir)
+}
+
 // localToolsFor returns the local tools and working folder for ctx's run:
 // the requested workspace's, or the defaults.
 func (c *Coordinator) localToolsFor(ctx context.Context) (*ToolRegistry, string, error) {
 	dir := agentevents.WorkspaceFrom(ctx)
 	if dir == "" || filepath.Clean(dir) == filepath.Clean(c.WorkingDir()) {
 		return c.cfg.LocalTools, c.WorkingDir(), nil
+	}
+	if err := c.workspaceOpen(dir); err != nil {
+		return nil, "", err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -162,7 +162,7 @@ func TestModelPolicy_StrictOffline(t *testing.T) {
 	}
 	// The network level, on its own.
 	for _, u := range []string{"https://api.anthropic.com/v1/messages", "http://93.184.216.34:9/"} {
-		if _, err := g.client.Get(u); !errors.Is(err, models.ErrOffline) {
+		if _, err := g.client.Get(u); !errors.Is(err, models.ErrOffline) { //nolint:bodyclose // the test's connection or server is closed instead
 			t.Fatalf("%s: %v", u, err)
 		}
 	}

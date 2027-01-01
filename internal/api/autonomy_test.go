@@ -24,7 +24,7 @@ type levelRuntime struct {
 
 type levelSeen struct{ msg, level, mode, grant, workspace string }
 
-func (m *levelRuntime) Submit(ctx context.Context, msg, sid string) (<-chan string, error) {
+func (m *levelRuntime) Submit(ctx context.Context, msg, _ string) (<-chan string, error) {
 	g, _ := agentevents.GrantFrom(ctx)
 	id := ""
 	if g != nil {

@@ -710,7 +710,8 @@ func New(addr string, holder *config.Holder, version string, log *slog.Logger) *
 	mux.HandleFunc("POST /api/nodes/enroll", s.handleNodeEnroll)
 	// Writes forwarded by cluster followers authenticate with an HMAC keyed
 	// by the cluster secret, not an API key (cluster.ApplyHandler checks it).
-	// On a single node the route doesn't exist (404).
+	// On a single node, and in a cluster that forwards over mTLS on its own
+	// port, the route doesn't exist (404).
 	mux.HandleFunc("POST /internal/cluster/apply", s.handleClusterApply)
 	s.route(mux, "GET /api/runs", http.HandlerFunc(s.handleRunsList))
 	s.route(mux, "GET /api/runs/{id}", http.HandlerFunc(s.handleRunGet))

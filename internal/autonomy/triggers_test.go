@@ -17,7 +17,7 @@ func l4Req() GrantRequest {
 // validated; L3 has none.
 func TestTriggers_Validation(t *testing.T) {
 	cases := map[string]func(*GrantRequest){
-		"no trigger":            func(r *GrantRequest) {},
+		"no trigger":            func(_ *GrantRequest) {},
 		"interval and cron":     func(r *GrantRequest) { r.IntervalMin, r.Cron = 15, "0 9 * * *" },
 		"cron and webhook":      func(r *GrantRequest) { r.Cron, r.EventSource = "0 9 * * *", "webhook" },
 		"too frequent cron":     func(r *GrantRequest) { r.Cron = "*/5 * * * *" },

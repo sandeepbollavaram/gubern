@@ -54,7 +54,7 @@ func hex4(r rune) string {
 func TestRR14_VisibleTextIdempotentOnMarks(t *testing.T) {
 	inputs := []string{
 		"x" + strings.Repeat("́", 9),
-		"x" + strings.Repeat("́", 3) + "‍" + strings.Repeat("́", 7),
+		"x" + strings.Repeat("́", 3) + "\u200d" + strings.Repeat("́", 7),
 		"́́́́́́ at start",
 		"a⃝⃝⃝⃝⃝⃝",
 		"\\u{0301}" + strings.Repeat("́", 6),
@@ -87,7 +87,7 @@ func TestRR14_VisibleTextIdempotentOnMarks(t *testing.T) {
 func TestRR14_ApplyCreateSkipsCardRule(t *testing.T) {
 	s, _ := open(t, Options{})
 	raw := Approval{ID: "00000000000000aa", SessionID: "s", Tool: "run_terminal",
-		Description: "safe‮", Command: "echo​", Preview: strings.Repeat("y", 3500), ActionHash: strings.Repeat("0", 64)}
+		Description: "safe\u202e", Command: "echo\u200b", Preview: strings.Repeat("y", 3500), ActionHash: strings.Repeat("0", 64)}
 	args, _ := json.Marshal(createArgs{TTLms: 60000, A: raw})
 	// Fixed (doc 38 §13.21 R14-8): the oversized card is refused by Apply
 	// too; an in-limit one is stored escaped.

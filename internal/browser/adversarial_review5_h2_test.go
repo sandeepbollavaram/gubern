@@ -32,9 +32,9 @@ func TestRR5_H2_IsolatedWorldClobbering(t *testing.T) {
 	t.Logf("main world: document.activeElement is <%s> (clobbered there if FORM)", pageEval(t, s, `String(document.activeElement && document.activeElement.tagName)`))
 	sn, _ := s.Snapshot(context.Background())
 	in := find(t, sn, "Search")
-	real, _ := ParseRef(in.Ref)
-	t.Logf("the focused input's backend node: %d", real)
-	if err == nil && id != real {
+	actual, _ := ParseRef(in.Ref)
+	t.Logf("the focused input's backend node: %d", actual)
+	if err == nil && id != actual {
 		t.Errorf("FINDING: focusedNode (isolated world) doesn't return the focused input (ref %s); a <form name=activeElement> on the page decides what it returns (backend node %d)", in.Ref, id)
 	}
 }

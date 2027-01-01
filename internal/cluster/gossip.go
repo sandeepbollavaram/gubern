@@ -27,10 +27,10 @@ func (d metaDelegate) NodeMeta(limit int) []byte {
 	}
 	return d.meta
 }
-func (metaDelegate) NotifyMsg([]byte)                           {}
-func (metaDelegate) GetBroadcasts(overhead, limit int) [][]byte { return nil }
-func (metaDelegate) LocalState(join bool) []byte                { return nil }
-func (metaDelegate) MergeRemoteState(buf []byte, join bool)     {}
+func (metaDelegate) NotifyMsg([]byte)                  {}
+func (metaDelegate) GetBroadcasts(_, _ int) [][]byte   { return nil }
+func (metaDelegate) LocalState(_ bool) []byte          { return nil }
+func (metaDelegate) MergeRemoteState(_ []byte, _ bool) {}
 
 // MemberStatus is a node's gossip-observed liveness.
 type MemberStatus string

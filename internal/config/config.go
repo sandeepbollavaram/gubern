@@ -82,6 +82,10 @@ type Cluster struct {
 	Nodes      []string `json:"nodes"`
 	GossipPort int      `json:"gossip_port"`
 	RaftPort   int      `json:"raft_port"`
+	// ForwardTransport ("http" or "mtls") and ForwardPort carry a member's
+	// writes to the leader.
+	ForwardTransport string `json:"forward_transport"`
+	ForwardPort      int    `json:"forward_port"`
 }
 
 // TLS mirrors #TLS.
@@ -120,6 +124,7 @@ type Route struct {
 	HealthCheck *HealthCheck `json:"health_check,omitempty"`
 	RateLimit   *RateLimit   `json:"rate_limit,omitempty"`
 	Timeout     string       `json:"timeout,omitempty"`
+	IdleTimeout string       `json:"idle_timeout,omitempty"`
 	MTLS        bool         `json:"mtls"`
 	Plugins     []string     `json:"plugins"`
 	NamespaceID string       `json:"namespace_id,omitempty"`
@@ -156,13 +161,22 @@ type Secrets struct {
 }
 
 // Deprecations lists settings in cfg (or the environment) that are accepted
-// for compatibility but no longer do anything, each as a message for the
-// operator. Startup logs them and `gubern check` prints them.
+// for compatibility but shouldn't be used: ones that no longer do anything,
+// and a password written in the config. Each is a message for the operator.
+// Startup logs them and `gubern check` prints them.
 func Deprecations(cfg *Config) []string {
 	var out []string
 	if cfg != nil && cfg.Secrets.DeprecatedInjectEnv != nil {
 		out = append(out, "secrets.inject_env is no longer supported and is ignored "+
 			"(Gubern never injected secrets into processes); remove it from the config")
+	}
+	if cfg != nil {
+		for _, srv := range cfg.Servers {
+			if srv.Password != "" {
+				out = append(out, fmt.Sprintf("servers: %q has its SSH password in the config file, readable by anyone who can read the file; "+
+					"set key_path to an SSH key instead (password still works, but will be removed)", srv.Name))
+			}
+		}
 	}
 	for _, name := range []string{envPrefix + "SECRETS_INJECT_ENV", "VORTEX_SECRETS_INJECT_ENV"} {
 		if _, set := os.LookupEnv(name); set {

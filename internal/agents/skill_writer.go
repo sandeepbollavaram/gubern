@@ -34,9 +34,10 @@ func NewSkillWriter(gateway AIGateway, store *SkillStore) *SkillWriter {
 // multi-step procedure not already covered by an existing skill, asks the AI
 // to distil it into a Skill and saves it. Failed tasks and short tasks are
 // ignored (learning a failed approach would make the agent worse, and trivial
-// tasks are cheaper to re-derive than to look up).
-func (w *SkillWriter) MaybeLearn(ctx context.Context, task string, steps []string, result string, success bool) error {
-	if !success || len(steps) < minSkillSteps {
+// tasks are cheaper to re-derive than to look up). The skill belongs to owner;
+// with no owner nothing is learned.
+func (w *SkillWriter) MaybeLearn(ctx context.Context, owner, task string, steps []string, result string, success bool) error {
+	if !success || owner == "" || len(steps) < minSkillSteps {
 		return nil
 	}
 	task = strings.TrimSpace(task)
@@ -45,7 +46,7 @@ func (w *SkillWriter) MaybeLearn(ctx context.Context, task string, steps []strin
 	}
 	// Don't relearn what we already know: an FTS hit on the task text means a
 	// similar skill exists (and MarkUsed keeps its stats fresh instead).
-	existing, err := w.store.Find(task)
+	existing, err := w.store.Find(owner, task)
 	if err != nil {
 		return fmt.Errorf("agents: checking for existing skill: %w", err)
 	}
@@ -87,6 +88,7 @@ func (w *SkillWriter) MaybeLearn(ctx context.Context, task string, steps []strin
 		Description: doc.Description,
 		Trigger:     doc.Triggers,
 		CreatedFrom: truncateMemoryTitle(task),
+		Owner:       owner,
 		UsedCount:   1,
 		SuccessRate: 1.0,
 	}

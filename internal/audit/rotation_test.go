@@ -223,7 +223,7 @@ func TestRotation_Tampering(t *testing.T) {
 		"modified history": func(t *testing.T, logPath, _ string) {
 			rewrite(t, logPath, func(ls []map[string]any) { ls[0]["actor"] = "mallory" })
 		},
-		"substituted key": func(t *testing.T, _, keyPath string) {
+		"substituted key": func(_ *testing.T, _, keyPath string) {
 			kf, _ := LoadKeyFile(keyPath)
 			kf.Keys[0].Key = []byte("ffffffffffffffffffffffffffffffff")
 			_ = saveKeyFile(keyPath, kf)

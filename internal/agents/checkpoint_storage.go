@@ -67,12 +67,6 @@ func withholdArgsFor(tool string, args map[string]any) map[string]any {
 	return withholdArgsKeeping(args, connectorArgKeys)
 }
 
-// withholdArgs keeps the browser keep-list (callers that know the tool use
-// withholdArgsFor).
-func withholdArgs(args map[string]any) map[string]any {
-	return withholdArgsKeeping(args, connectorArgKeys)
-}
-
 func withholdArgsKeeping(args map[string]any, keep map[string]bool) map[string]any {
 	if args == nil {
 		return nil
@@ -90,27 +84,6 @@ func withholdArgsKeeping(args map[string]any, keep map[string]bool) map[string]a
 			out[k] = "[withheld]"
 		default:
 			out[k] = v
-		}
-	}
-	return out
-}
-
-// learnableSteps keeps the action lines of a run's steps (a command run, a
-// tool called, an outcome mark), each clipped, and drops everything else
-// (command output, file text, matches).
-func learnableSteps(steps []string) []string {
-	var out []string
-	for _, s := range steps {
-		for _, line := range strings.Split(s, "\n") {
-			for _, p := range []string{"$ ", "→ ", "✓ ", "✗ ", "⛔ ", "⚠ "} {
-				if strings.HasPrefix(line, p) {
-					if r := []rune(line); len(r) > 160 {
-						line = string(r[:160]) + "…"
-					}
-					out = append(out, line)
-					break
-				}
-			}
 		}
 	}
 	return out

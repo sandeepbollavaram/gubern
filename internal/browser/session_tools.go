@@ -455,7 +455,7 @@ func (t sessionTools) finish(ctx context.Context, params map[string]any, s *Sess
 // --- approval requests ----------------------------------------------------
 
 // buildRequest is the approval a person sees for p.
-func buildRequest(tool string, params map[string]any, p Prepared, bound Bound, sessLabel string, b Binding) agents.ApprovalRequest {
+func buildRequest(tool string, params map[string]any, p Prepared, bound Bound, sessLabel string, _ Binding) agents.ApprovalRequest {
 	bj, _ := json.Marshal(bound)
 	bp := map[string]any{}
 	for k, v := range params {

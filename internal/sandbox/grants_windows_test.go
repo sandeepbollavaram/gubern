@@ -177,7 +177,8 @@ func TestGrantReplacementAndMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Retain the original object so its ID cannot be immediately reused.
-	if err := os.Rename(dir, filepath.Join(t.TempDir(), "original")); err != nil {
+	original := filepath.Join(t.TempDir(), "original")
+	if err := os.Rename(dir, original); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -194,9 +195,11 @@ func TestGrantReplacementAndMissing(t *testing.T) {
 	if n == 0 {
 		t.Fatal("replacement lacks the control ACE")
 	}
-	err = f.box.RevokeWorkspace(f.p.Dir)
-	if !errors.Is(err, errReplaced) || !strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), f.program) {
+	if err := f.box.RevokeWorkspace(f.p.Dir); err != nil {
 		t.Fatalf("replacement and missing folder: %v", err)
+	}
+	if _, left := grantACL(t, original, f.sid); left != 0 {
+		t.Fatalf("the original folder keeps %d entries where it was moved to", left)
 	}
 	after, count := grantACL(t, dir, f.sid)
 	if !bytes.Equal(before, after) || count != n {

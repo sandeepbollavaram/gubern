@@ -54,7 +54,7 @@ func TestRR16_PushDestinationIgnoresProxyAndCredentialHelper(t *testing.T) {
 // credentials (401) is enough.
 func TestRR16_ApprovedPushRunsCredentialHelper(t *testing.T) {
 	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 		w.Header().Set("WWW-Authenticate", `Basic realm="rr16"`)
 		w.WriteHeader(http.StatusUnauthorized)

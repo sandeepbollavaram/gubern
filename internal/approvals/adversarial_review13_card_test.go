@@ -21,7 +21,7 @@ func TestRR13_CreateEscapesAndBindsShownCard(t *testing.T) {
 	s, _ := open(t, Options{})
 	ctx := context.Background()
 	a, err := s.Create(ctx, CreateRequest{SessionID: "s", Action: Action{Tool: "git_push", Params: map[string]any{"b": "main"},
-		Description: "Push main to origin‮gnp.exe", Command: "git push origin​", Preview: "Latest: fix\U000E0041"}})
+		Description: "Push main to origin\u202egnp.exe", Command: "git push origin\u200b", Preview: "Latest: fix\U000E0041"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestRR13_CreateEscapesAndBindsShownCard(t *testing.T) {
 		t.Errorf("FINDING: the stored action hash is not the hash of the card as stored/shown")
 	}
 	// 400 zero-width spaces are 1.2 KB raw but 3.2 KB escaped: refused.
-	_, err = s.Create(ctx, CreateRequest{SessionID: "s", Action: Action{Tool: "run_terminal", Command: "echo " + strings.Repeat("​", 400)}})
+	_, err = s.Create(ctx, CreateRequest{SessionID: "s", Action: Action{Tool: "run_terminal", Command: "echo " + strings.Repeat("\u200b", 400)}})
 	if !errors.Is(err, ErrCardTooLarge) {
 		t.Errorf("FINDING: a card over MaxCardBytes once escaped was accepted (err %v)", err)
 	}
@@ -53,7 +53,7 @@ func TestRR13_CreateEscapesAndBindsShownCard(t *testing.T) {
 // (a command, a file's content in a preview) is ambiguous on every client.
 func TestRR13_VisibleTextNotInjective(t *testing.T) {
 	literal := `echo safe \u{202E}` // as typed: backslash, u, {, 2, 0, 2, E, }
-	raw := "echo safe ‮"
+	raw := "echo safe \u202e"
 	// Accepted (doc 38 §13.20 R13-4): VisibleText must stay idempotent
 	// (cards are escaped at several layers and hashes are rebuilt from
 	// stored, escaped fields), and an idempotent escape can't also be

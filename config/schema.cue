@@ -34,7 +34,8 @@ package vortex
 	port:     int & >0 & <=65535 | *22
 	user:     string & !=""
 	key_path: string | *""
-	// password is the literal SSH password. Prefer key_path; leave empty to use
+	// password is the literal SSH password. Deprecated: it sits in this file in
+	// plain text, and Gubern warns when it is set. Use key_path; leave empty to use
 	// a key.
 	password: string | *""
 }
@@ -50,6 +51,13 @@ package vortex
 	gossip_port: int & >0 & <=65535 | *7946
 	// raft_port is the TCP Raft consensus port — internal only, never public.
 	raft_port: int & >0 & <=65535 | *7947
+	// forward_transport is how a member sends writes to the leader: "http"
+	// (signed, but readable on the network) or "mtls" (encrypted, and both
+	// ends prove they hold the cluster secret). Every member must use the
+	// same one.
+	forward_transport: *"http" | "mtls"
+	// forward_port is the listener for "mtls" — internal only, never public.
+	forward_port: int & >0 & <=65535 | *7948
 }
 
 // #TLS configures certificate acquisition and the minimum protocol version.
@@ -107,6 +115,9 @@ package vortex
 	health_check?: #HealthCheck
 	rate_limit?:   #RateLimit
 	timeout?:      #Duration
+	// idle_timeout ends a grpc call in which nothing was sent either way for
+	// this long (default 15m). grpc routes only.
+	idle_timeout?: #Duration
 	mtls:          bool | *false
 	plugins: [...string] | *[]
 	// namespace_id assigns the route to a tenant namespace for quota

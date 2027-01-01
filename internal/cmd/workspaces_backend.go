@@ -11,7 +11,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/sandeepbollavaram/vortex/internal/agents"
 	"github.com/sandeepbollavaram/vortex/internal/api"
+	"github.com/sandeepbollavaram/vortex/internal/pathguard"
 	"github.com/sandeepbollavaram/vortex/internal/userdir"
 )
 
@@ -88,6 +90,21 @@ func (b *workspacesBackend) List() ([]api.WorkspaceInfo, error) {
 		out = append(out, api.WorkspaceInfo{Name: w.Name, Path: w.Path, Exists: isDir(w.Path)})
 	}
 	return out, nil
+}
+
+// Registered is nil while dir is one of the workspaces. When the list can't
+// be read nothing is known to be, so the run stops.
+func (b *workspacesBackend) Registered(dir string) error {
+	list, err := b.List()
+	if err != nil {
+		return fmt.Errorf("the workspace list can't be read: %w", err)
+	}
+	for _, w := range list {
+		if pathguard.SameFolder(w.Path, dir) {
+			return nil
+		}
+	}
+	return agents.ErrWorkspaceClosed
 }
 
 func (b *workspacesBackend) Resolve(name string) (string, error) {

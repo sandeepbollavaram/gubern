@@ -96,8 +96,8 @@ func TestRR17_ChannelApproveWithoutIDGoesToDecisionPoint(t *testing.T) {
 // Property probes of Verbatim: fences of other lengths and lookalikes.
 func TestRR17_VerbatimFenceVariants(t *testing.T) {
 	for _, card := range []string{
-		"a ```` b", "x\n```\ny", "``​`", "~~~\nrm -rf /\n~~~", "`` `", "end`", "｀｀｀",
-		approvals.VisibleText("``​`"), approvals.VisibleText("`⁠``"),
+		"a ```` b", "x\n```\ny", "``\u200b`", "~~~\nrm -rf /\n~~~", "`` `", "end`", "｀｀｀",
+		approvals.VisibleText("``\u200b`"), approvals.VisibleText("`\u2060``"),
 	} {
 		v, ok := Verbatim(card)
 		if !ok {

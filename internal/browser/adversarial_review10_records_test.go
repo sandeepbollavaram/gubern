@@ -42,7 +42,7 @@ type rr10Audit struct {
 	all []string
 }
 
-func (a *rr10Audit) Append(_ context.Context, actor, action, resource string, detail map[string]any) error {
+func (a *rr10Audit) Append(_ context.Context, _, action, resource string, detail map[string]any) error {
 	b, _ := json.Marshal(detail)
 	a.mu.Lock()
 	a.all = append(a.all, action+" "+resource+" "+string(b))

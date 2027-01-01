@@ -55,17 +55,17 @@ var versionRE = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]{1,4
 const maxCandidateSize = 512 << 20
 
 // readSmall reads a bundle metadata file with a size cap.
-func readSmall(path string, max int64) ([]byte, error) {
+func readSmall(path string, limit int64) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(b)) > max {
+	if int64(len(b)) > limit {
 		return nil, fmt.Errorf("%s is too large", filepath.Base(path))
 	}
 	return b, nil

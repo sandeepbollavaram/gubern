@@ -135,7 +135,7 @@ func (s *APIKeyStore) Seed(ctx context.Context, p KeyProposer) error {
 
 // Apply performs one replicated key change. Keys arrive already hashed, so
 // it is deterministic.
-func (s *APIKeyStore) Apply(op string, args []byte, at time.Time, _ string) ([]byte, error) {
+func (s *APIKeyStore) Apply(op string, args []byte, _ time.Time, _ string) ([]byte, error) {
 	switch op {
 	case "put":
 		var k APIKey

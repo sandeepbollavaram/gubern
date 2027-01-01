@@ -86,3 +86,12 @@ func unsetEnv(t *testing.T, names ...string) {
 		}
 	}
 }
+
+// An SSH password written in the config is reported, without repeating it.
+func TestServerPassword_IsReported(t *testing.T) {
+	cfg := &Config{Servers: []Server{{Name: "web", KeyPath: "/keys/web"}, {Name: "db", Password: "hunter2-canary"}}}
+	got := strings.Join(Deprecations(cfg), "\n")
+	if !strings.Contains(got, `"db"`) || strings.Contains(got, `"web"`) || strings.Contains(got, "canary") {
+		t.Fatalf("report: %q", got)
+	}
+}

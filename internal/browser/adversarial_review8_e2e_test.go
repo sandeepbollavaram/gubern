@@ -113,7 +113,7 @@ var rr8SessRE = regexp.MustCompile(`"browser_session":"(bs_[A-Za-z0-9_-]+)"`)
 
 func (g *rr8Model) Complete(context.Context, string, string) (string, error) { return "text", nil }
 
-func (g *rr8Model) ChatWithTools(ctx context.Context, _ string, msgs []llm.ChatMessage, _ []llm.ToolDef) (llm.ToolChatResult, error) {
+func (g *rr8Model) ChatWithTools(_ context.Context, _ string, msgs []llm.ChatMessage, _ []llm.ToolDef) (llm.ToolChatResult, error) {
 	g.turn++
 	last := ""
 	if n := len(msgs); n > 0 {

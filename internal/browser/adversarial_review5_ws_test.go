@@ -42,30 +42,30 @@ func TestRR5_WS_RecordedFromEveryContext(t *testing.T) {
 		return fmt.Sprintf(`try { const w = new WebSocket(%q.replace('http', 'ws') + '/ws?t=%s'); w.onopen = () => w.send('canary-%s'); } catch (e) {}`, to, tag, tag)
 	}
 	cases := []tc{
-		{"main frame (baseline)", func(a, b *rr4Srv, A, B string) string { return wsJS(B, "main") }},
-		{"dedicated worker", func(a, b *rr4Srv, A, B string) string {
+		{"main frame (baseline)", func(_, _ *rr4Srv, _, B string) string { return wsJS(B, "main") }},
+		{"dedicated worker", func(a, _ *rr4Srv, _, B string) string {
 			a.pages["/dw.js"] = wsJS(B, "dworker")
 			return `new Worker('/dw.js');`
 		}},
-		{"blob dedicated worker", func(a, b *rr4Srv, A, B string) string {
+		{"blob dedicated worker", func(_, _ *rr4Srv, _, B string) string {
 			return fmt.Sprintf(`new Worker(URL.createObjectURL(new Blob([%q], {type: 'text/javascript'})));`, wsJS(B, "blobworker"))
 		}},
-		{"shared worker", func(a, b *rr4Srv, A, B string) string {
+		{"shared worker", func(a, _ *rr4Srv, _, B string) string {
 			a.pages["/sw-shared.js"] = wsJS(B, "sharedworker")
 			return `new SharedWorker('/sw-shared.js');`
 		}},
-		{"service worker", func(a, b *rr4Srv, A, B string) string {
+		{"service worker", func(a, _ *rr4Srv, _, B string) string {
 			a.pages["/sw.js"] = `self.addEventListener('install', () => self.skipWaiting());` + wsJS(B, "serviceworker")
 			return `navigator.serviceWorker.register('/sw.js').then(() => { document.title += ' sw-registered'; }, e => { document.title += ' sw-err:' + e; });`
 		}},
-		{"srcdoc iframe", func(a, b *rr4Srv, A, B string) string {
+		{"srcdoc iframe", func(_, _ *rr4Srv, _, B string) string {
 			return fmt.Sprintf(`const f = document.createElement('iframe'); f.srcdoc = '<script>' + %q + '<\/script>'; document.body.appendChild(f);`, wsJS(B, "srcdoc"))
 		}},
-		{"cross-site frame (out of process) from the approved other origin", func(a, b *rr4Srv, A, B string) string {
+		{"cross-site frame (out of process) from the approved other origin", func(_, b *rr4Srv, A, B string) string {
 			b.pages["/wsframe"] = `<!doctype html><script>` + wsJS(A, "oopif") + `</script>`
 			return fmt.Sprintf(`const f = document.createElement('iframe'); f.src = %q + '/wsframe'; document.body.appendChild(f);`, B)
 		}},
-		{"WebSocketStream", func(a, b *rr4Srv, A, B string) string {
+		{"WebSocketStream", func(_, _ *rr4Srv, _, B string) string {
 			return fmt.Sprintf(`if (typeof WebSocketStream === 'function') { (async () => { try { const ws = new WebSocketStream(%q.replace('http', 'ws') + '/ws?t=wss'); const {writable} = await ws.opened; const w = writable.getWriter(); await w.write('canary-wsstream'); document.title += ' wss-sent'; } catch (e) { document.title += ' wss-err:' + e; } })(); } else { document.title += ' no-WebSocketStream'; }`, B)
 		}},
 	}

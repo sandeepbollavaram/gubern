@@ -24,6 +24,10 @@ const (
 	forwardDNS   = "forward.cluster.invalid"
 	leafLifetime = 24 * time.Hour
 	renewBefore  = 4 * time.Hour
+	// leafBackdate lets members whose clocks differ still know each other:
+	// renewBefore covers one that is ahead, this one that is behind. How old
+	// a forwarded write may be is a separate, far tighter check (maxSkew).
+	leafBackdate = 4 * time.Hour
 )
 
 var (
@@ -101,7 +105,7 @@ func (f *forwardingTLS) certificate() (*tls.Certificate, error) {
 		return nil, errIdentity
 	}
 	tmpl := &x509.Certificate{
-		NotBefore: now.Add(-maxSkew), NotAfter: now.Add(leafLifetime),
+		NotBefore: now.Add(-leafBackdate), NotAfter: now.Add(leafLifetime),
 		KeyUsage:    x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
 		DNSNames:    []string{forwardDNS},
@@ -122,6 +126,15 @@ func (f *forwardingTLS) certificate() (*tls.Certificate, error) {
 // Check the entire URI. Escaped paths, userinfo, ports and additional
 // identities must never be interpreted as a different gossip name.
 func (f *forwardingTLS) peer(cs tls.ConnectionState, want string) (string, error) {
+	id, err := f.identityOf(cs)
+	if err != nil || (want != "" && id != want) || !f.member(id) {
+		return "", errPeer
+	}
+	return id, nil
+}
+
+// identityOf is the node a verified certificate of this cluster names.
+func (f *forwardingTLS) identityOf(cs tls.ConnectionState) (string, error) {
 	if len(cs.VerifiedChains) == 0 || len(cs.VerifiedChains[0]) != 2 {
 		return "", errPeer
 	}
@@ -131,8 +144,7 @@ func (f *forwardingTLS) peer(cs tls.ConnectionState, want string) (string, error
 		return "", errPeer
 	}
 	id := strings.TrimPrefix(cert.URIs[0].Path, "/node/")
-	if !validNode(id) || cert.URIs[0].String() != "spiffe://"+f.domain+"/node/"+id ||
-		(want != "" && id != want) || !f.member(id) {
+	if !validNode(id) || cert.URIs[0].String() != "spiffe://"+f.domain+"/node/"+id {
 		return "", errPeer
 	}
 	return id, nil

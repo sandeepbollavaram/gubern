@@ -27,6 +27,10 @@ const LogoSmall = `▲ Gubern`
 // Tagline is the product one-liner shown beneath the logo.
 const Tagline = "One binary. Any server. Fully autonomous."
 
+// DocsURL is the documentation folder on GitHub. A link to one page adds
+// "/<page>.md".
+const DocsURL = "https://github.com/sandeepbollavaram/gubern/blob/main/docs"
+
 // Version is the brand display version.
 const Version = "v1.0.0"
 

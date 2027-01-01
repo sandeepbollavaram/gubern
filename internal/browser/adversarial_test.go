@@ -342,8 +342,7 @@ q.addEventListener('input', function(){
 		t.Fatal("a form submitted to an unapproved origin")
 	}
 	// A redirected subrequest to an unapproved origin is blocked.
-	var redir *httptest.Server
-	redir = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/r" {
 			http.Redirect(w, r, h2.b.URL+"/redirected", http.StatusFound)
 			return

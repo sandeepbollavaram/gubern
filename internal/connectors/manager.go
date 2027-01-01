@@ -74,16 +74,16 @@ const resourceTool = "read_resource"
 
 // Status is a connector's live state.
 type Status struct {
-	State        string    `json:"state"` // disabled | connecting | connected | error
-	Server       string    `json:"server,omitempty"`
-	ServerVer    string    `json:"server_version,omitempty"`
-	Protocol     string    `json:"protocol,omitempty"`
-	Tools        []Tool    `json:"tools"`
-	DiscoveredAt time.Time `json:"discovered_at,omitempty"`
-	Stderr       string    `json:"stderr,omitempty"` // tail of a local server's stderr
-	Sandbox      string    `json:"sandbox,omitempty"`
+	State        string      `json:"state"` // disabled | connecting | connected | error
+	Server       string      `json:"server,omitempty"`
+	ServerVer    string      `json:"server_version,omitempty"`
+	Protocol     string      `json:"protocol,omitempty"`
+	Tools        []Tool      `json:"tools"`
+	DiscoveredAt time.Time   `json:"discovered_at,omitempty"`
+	Stderr       string      `json:"stderr,omitempty"` // tail of a local server's stderr
+	Sandbox      string      `json:"sandbox,omitempty"`
 	Guard        GuardStatus `json:"guard"`
-	Error        string    `json:"error,omitempty"`
+	Error        string      `json:"error,omitempty"`
 }
 
 // Manager runs the enabled connectors.
@@ -92,7 +92,7 @@ type Manager struct {
 	mu     sync.Mutex
 	live   map[string]*liveConn
 	guards map[string]*guard // per connector, kept across reconnects
-	closed bool // server shutting down: no reconnects
+	closed bool              // server shutting down: no reconnects
 }
 
 type liveConn struct {
@@ -102,7 +102,7 @@ type liveConn struct {
 	pid      int    // the local server's process id (0 for http)
 	stderr   *tailBuffer
 	status   Status
-	hasRes   bool // the server offers resources
+	hasRes   bool            // the server offers resources
 	tools    map[string]Tool // by server tool name
 	sandbox  string
 	closedMu sync.Mutex
