@@ -216,6 +216,12 @@ Conversations persist in a SQLite database with full-text search. Each session
 has an ID; the coordinator includes recent turns as context. Legacy JSON
 conversations are migrated automatically on first run.
 
+The agent also keeps short facts from a conversation, recalled only in that
+conversation, and procedures it learned from completed tasks, recalled only for
+the person who ran them (or, on a chat channel with nobody signed in, only in
+that chat). Both reach the model as reference material beside the request,
+never as instructions.
+
 - List sessions: `GET /api/agents/history`
 - One session: `GET /api/agents/history/{id}`
 - Submit (SSE streaming with `Accept: text/event-stream`): `POST /api/agents/submit`

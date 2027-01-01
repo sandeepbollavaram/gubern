@@ -9,7 +9,6 @@ Default paths use the OS config and cache directories:
 |---|---|
 | Master key | `<config>/gubern/master.key` |
 | Orchestration runs | `<cache>/gubern/memory/orchestration.db` |
-| Workflows | `<cache>/gubern/memory/workflows.db` |
 | Conversations | `<cache>/gubern/memory/conversations.db` |
 
 ## First checks

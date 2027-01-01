@@ -37,6 +37,31 @@ cluster: {
 > any encryption key (see [security.md](security.md)). At-rest keys come from a
 > random master key.
 
+`cluster.forward_transport` is how a member sends its writes to the leader:
+`"http"` (the default) signs them but anyone on that network can read them;
+`"mtls"` encrypts them on a separate listener (`forward_port`, default 7948, on
+`GUBERN_CLUSTER_BIND`) where both ends prove that they belong to the cluster.
+Whoever holds the cluster secret can be any member, so guard it. Use the same
+value on every member: mixed clusters refuse each other's writes. The cluster
+name must then be 1 to 255 characters from `a-z`, `0-9`, dot, hyphen and
+underscore. Open the port between members only, and keep their clocks within a
+minute of each other: a forwarded write older than that is refused.
+Members of this version and earlier ones can't forward to each other in either
+mode, so upgrade all members together with writes paused.
+
+Raft's port (7947) always uses mutual TLS with certificates derived from
+`GUBERN_CLUSTER_SECRET`, whatever `forward_transport` says, and gossip (7946) is
+encrypted with the same secret. Still open the cluster's ports to members only.
+A member that can't prove itself is logged (`raft: refused a connection`, at most
+once a minute): check that the secret and the cluster name are the same and that
+the clocks differ by less than about four hours. A machine you take out of the
+cluster still knows the secret, so change it on the others.
+
+A member's ID comes from its hostname, and two members with one ID can't form a
+cluster. Rented servers are often all called the same: give each its own
+`GUBERN_NODE_NAME` before it first starts (it is part of the ID that the cluster
+and the machine's certificates use, so don't change it later).
+
 ### tls
 
 ```cue
@@ -66,10 +91,27 @@ routes: [
 ]
 ```
 
-Protocols: `http`, `https`, `tcp`, `udp`, `h3` (HTTP/3 over QUIC). Set
+Protocols: `http`, `https`, `tcp`, `udp`, `h3` (HTTP/3 over QUIC), `grpc`. Set
 `mtls: true` to require a client certificate from the cluster CA. It applies to
-`tcp`, `https` and `h3` routes; a plain `http` or `udp` route with `mtls: true`
+`tcp`, `https`, `h3` and `grpc` routes; a plain `http` or `udp` route with `mtls: true`
 fails to start, as does any mTLS route when no cluster mTLS config is available.
+
+A `grpc` route takes TLS and HTTP/2 on the edge and speaks cleartext HTTP/2
+(h2c) to the backends, so keep them on this machine or a private network. Calls
+are not cut by the server's ordinary timeouts: only the caller's deadline and
+the route's own `timeout` end them, or `idle_timeout` (default `15m`) when
+nothing is sent either way for that long. HTTP/2 pings don't count as use, so a
+stream that stays silent for hours needs a longer `idle_timeout`. At most 4096
+calls are open at once on a route, and 512 from one address. Refusals (rate
+limit, policy, no backend) come back as gRPC statuses. `health_check` uses the standard gRPC health
+service, and its `path` is ignored. Plugins are refused on these routes.
+
+On `https`, `http`, `h3` and `grpc` routes a caller can't tell a backend who it
+is: headers such as `X-Real-IP`, `Forwarded`, `X-Forwarded-Client-Cert`,
+`True-Client-IP` and `CF-Connecting-IP` are dropped and `X-Real-IP` is set to the
+address Gubern saw. `X-Forwarded-For` is kept as a chain with that address added
+last (on `grpc` routes it holds that address only), so trust only its last entry.
+Behind a load balancer or CDN that address is the balancer's.
 
 ### security
 

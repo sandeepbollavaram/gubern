@@ -2,7 +2,7 @@
 #
 # Gubern (formerly VORTEX) one-line installer (build plan M1.4 / M1.7).
 #
-#   curl -fsSL https://get.vortex.run | sh
+#   curl -fsSL https://raw.githubusercontent.com/sandeepbollavaram/gubern/main/scripts/install.sh | sh
 #
 # Detects OS and architecture, downloads the matching release from GitHub,
 # verifies its SHA-256 checksum against checksums.txt, installs the binary, and
@@ -34,7 +34,7 @@ else
 fi
 BIN_NAME="gubern"
 LEGACY_BIN_NAME="vortex"
-DOCS_URL="https://docs.vortex.run/install"
+DOCS_URL="https://github.com/sandeepbollavaram/gubern/blob/main/docs/install.md"
 # Ed25519 key that signs each release's checksums.txt. Must equal
 # ReleaseSigningPublicKey in internal/update/signature.go (a Go test checks).
 RELEASE_PUBKEY="YdFLEJG5dwdsibXFlQjjfpHIws49P1xPWtTxH1LTdhk="
@@ -398,7 +398,7 @@ EOF
 Gubern ${version} installed to ${target_bin}
 Config: ${cfg_file} — edit this file before starting
 Start:  ${start_hint}
-Docs:   https://docs.vortex.run
+Docs:   https://github.com/sandeepbollavaram/gubern/tree/main/docs
 EOF
 }
 

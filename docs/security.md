@@ -34,6 +34,21 @@ rotation-due secrets:
 gubern secret set jwt_secret '...' --expires-in 90d --rotate-every 30d
 ```
 
+Provider keys in the key-slot store (`gubern keys`) are sealed the same way and
+bound to their slot, provider and address, so a key that was changed, moved to
+another slot or pointed at another address no longer opens. Keys stored by
+earlier versions, which were encrypted but not authenticated, are sealed the
+first time this version opens the store; `keyslots.sealed` beside the master
+key records that, and an unsealed key is refused from then on. An earlier
+version can't read sealed keys: add the slots again if you go back, and also
+after restoring a key store that an earlier version made. A key that was stored
+under another master key can't be read and has to be added again; if none can be
+read, nothing is changed and putting the right master key back is enough.
+
+An SSH password written under `servers` in the config still works, but startup
+and `gubern check` warn about it: anyone who can read the file can read the
+password. Use `key_path`.
+
 ## API keys & RBAC
 
 API keys are bcrypt-hashed (with a SHA-256 prehash to fit bcrypt's 72-byte
@@ -435,7 +450,9 @@ project's code.
 - Local FS/terminal tools: set `agents.local_tools.trusted_root` in `gubern.cue`
   (or `GUBERN_AGENTS_LOCAL_TOOLS_TRUSTED_ROOT`) to confine paths to that
   workspace (lexical + symlink checks). When unset, absolute paths are allowed
-  after approval (approval remains the primary control). `auto_mode` may waive
+  after approval (approval remains the primary control). The agent team
+  (`gubern start --team`) writes files without asking, so it always stays in
+  `trusted_root`, or in the work folder when that is unset. `auto_mode` may waive
   repeated approval only for routine in-scope file mutations — never for shell,
   and never outside the trusted root. Defaults keep Auto Mode off globally.
   `agents.local_tools` is applied at process startup only; SIGHUP / `gubern reload`
@@ -468,10 +485,17 @@ project's code.
   fsmonitor, no repository-supplied programs, no local or file remotes).
 - **Windows AppContainer grants.** Gubern records a permission change before
   applying it and checks interrupted grants against the ACL on startup. Removing
-  a workspace through the API revokes its recorded grants and deletes its
-  profile. A missing folder needs no cleanup. A replacement folder is left
-  alone and reported. If cleanup fails, the workspace stays removed and the
-  API response and `workspace.removed` audit detail report the error.
+  a workspace through the API revokes its recorded grants, deletes its
+  profile, and refuses further commands from runs that were still using it. A
+  folder that was moved on the same disk is found by its identity and cleaned
+  where it is now; a folder put in its place is left alone. A grant that can't
+  be reached (its disk is gone) is reported, and the workspace's path gets a
+  new profile identity, so the old grant can't come back to life. Changes to
+  folders that contain one another are made one at a time. If cleanup fails,
+  the workspace stays removed and the API response and `workspace.removed`
+  audit detail report the error. Writable folders are never reached through a
+  link; read-only ones (`read_paths`, a program's folder) may be, unless the
+  link is inside a folder a command can write.
 - **MCP connectors** (`/api/mcp/connectors`) are untrusted tool providers.
   A new connector is disabled; enabling it needs `system:manage` and a
   HIGH-risk approval showing what runs. Every tool call asks the shared
@@ -615,10 +639,22 @@ waits; a minority partition can read approvals but not decide them.
 - Cluster mode needs `GUBERN_CLUSTER_SECRET` (32 random bytes as hex, the same
   on every node, e.g. `openssl rand -hex 32`); a cluster won't start without
   it. It encrypts gossip and signs writes a follower forwards to the leader
-  (`POST /internal/cluster/apply`, HMAC-SHA256 over a timestamp and the body,
-  60 s window). On a single node that route doesn't exist.
-- Forwarded writes travel over the management API in plain HTTP: they are
-  authenticated, not encrypted, so keep cluster traffic on a private network.
+  (`POST /internal/cluster/apply`, HMAC-SHA256 over the member it is for, a
+  timestamp, a single-use nonce and the body, 60 s window). Over plain HTTP a
+  write is also good for one run of the leader's process, so a captured one
+  can't be played to it again after a restart. On a single node that route
+  doesn't exist.
+- By default forwarded writes travel over the management API in plain HTTP:
+  they are authenticated, not encrypted, so keep cluster traffic on a private
+  network, or set `cluster.forward_transport: "mtls"` on every member. Writes
+  then go over TLS 1.3 to a listener of their own and the management API's
+  route answers 404. The certificates are derived from the cluster secret: they
+  prove membership, and anyone who has the secret can be any member.
+- Raft between members always runs over mutual TLS with certificates derived
+  from the cluster secret: a connection that can't prove it holds the secret
+  never reaches Raft, and connections that stay silent give way to others, so
+  they can't keep members out. Members of earlier versions, whose Raft port was open to
+  anyone who could reach it, can't join.
 
 **Identity and API keys are replicated** too: a key or paired phone works on
 every node, a revoked key is refused everywhere, and a pairing code can be
